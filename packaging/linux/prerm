@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+# An eye that is open would go on without its files.
+if [ "$1" = remove ]; then
+  for process in /proc/[0-9]*; do
+    case "$(readlink "$process/exe" 2>/dev/null)" in
+      /usr/lib/eyeline/*) kill "${process#/proc/}" 2>/dev/null || true ;;
+    esac
+  done
+fi

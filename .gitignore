@@ -1,0 +1,10 @@
+/target
+/voice/target
+/app/target*
+/dist
+.build*/
+__pycache__/
+.DS_Store
+/samples
+/models
+/dist-app

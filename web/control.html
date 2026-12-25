@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Eyeline</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%230b6b74'/%3E%3Cpath d='M14 50Q50 8 86 50Q50 92 14 50Z' fill='none' stroke='white' stroke-width='7'/%3E%3Ccircle cx='50' cy='50' r='13' fill='white'/%3E%3C/svg%3E">
+<style nonce="{{nonce}}">
+  :root {
+    --ground: #edf2f3;
+    --ink: #12242b;
+    --muted: #4a5f68;
+    --rule: #c5d2d7;
+    --iris: #0b6b74;
+    --alert: #a5123f;
+    --screen: #0a1519;
+    --bar: #d9e5e8;
+    --bar-ink: var(--ink);
+    --button: var(--ink);
+    --button-ink: #ffffff;
+    --open: 0.34;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ground: #0f1c21;
+      --ink: #e8f0f2;
+      --muted: #9db0b7;
+      --rule: #2b3e46;
+      --iris: #6fd0d6;
+      --alert: #ff9db8;
+      --screen: #050b0d;
+      --bar: #1c2f37;
+      --button-ink: #0f1c21;
+    }
+  }
+  /* The bar under the picture says at a glance whether somebody is looking. */
+  [data-status="watching"] {
+    --bar: #0b6b74; --bar-ink: #ffffff; --button: #ffffff; --button-ink: #0a4f56; --open: 1;
+  }
+  [data-status="paused"] {
+    --bar: #12242b; --bar-ink: #e8f0f2; --button: #e8f0f2; --button-ink: #12242b; --open: 0.004;
+  }
+  [data-status="no_picture"] {
+    --bar: #7d0c30; --bar-ink: #ffffff; --button: #ffffff; --button-ink: #7d0c30; --open: 0.004;
+  }
+  [data-status="gone"] { --open: 0.004; }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font: 17px system-ui, "Segoe UI", sans-serif;
+    line-height: normal;
+  }
+  h1, h2, .word, button { font-family: "Avenir Next", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
+  .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  main { max-width: 1120px; margin: 0 auto; padding: 20px 20px 40px; }
+
+  .monitor { border-radius: 16px; overflow: hidden; border: 1px solid var(--rule); }
+  #live-view {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    max-height: 64vh;
+    width: 100%;
+    background: var(--screen);
+    display: grid;
+    place-items: center;
+  }
+  #live-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  #live-note { margin: 0; padding: 20px; color: #c3d3d8; text-align: center; max-width: 34em; }
+
+  .bar {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 5px 20px;
+    align-items: center;
+    padding: 20px;
+    background: var(--bar);
+    color: var(--bar-ink);
+    transition: background-color 300ms;
+  }
+  .eye { width: 90px; height: 45px; overflow: hidden; }
+  .eye circle { fill: var(--bar-ink); }
+  .eye .lids { fill: var(--bar); transition: transform 500ms cubic-bezier(0.3, 0, 0.1, 1), fill 300ms; }
+  .eye .rim {
+    fill: none; stroke: var(--bar-ink); stroke-width: 3; vector-effect: non-scaling-stroke;
+    transition: transform 500ms cubic-bezier(0.3, 0, 0.1, 1);
+  }
+  .eye .lids, .eye .rim { transform: scaleY(var(--open)); transform-origin: 100px 50px; }
+  .word { margin: 0; font-size: 32px; font-weight: 700; letter-spacing: -0.02em; }
+  .says { margin: 0; max-width: 60ch; }
+  #steps { grid-column: 2 / -1; margin: 5px 0 0; }
+  #steps ol { margin: 5px 0; padding-left: 20px; }
+  #steps a { color: inherit; font-weight: 600; }
+  #steps li { padding: 3px 0; }
+
+  button {
+    font-size: 17px; font-weight: 600; min-height: 44px; padding: 10px 20px;
+    border-radius: 10px; border: 1px solid currentColor; background: transparent; color: var(--ink); cursor: pointer;
+  }
+  #pause {
+    min-width: 180px; min-height: 65px; font-size: 24px; border: 0;
+    background: var(--button); color: var(--button-ink);
+  }
+  button:hover { text-decoration: underline; text-underline-offset: 4px; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  :focus-visible { outline: 3px solid var(--iris); outline-offset: 3px; }
+  .bar :focus-visible { outline-color: var(--bar-ink); }
+
+  .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; padding: 30px 0; }
+  h2 { margin: 0 0 10px; font-size: 21px; font-weight: 700; letter-spacing: -0.01em; }
+  p { margin: 0 0 10px; }
+  .quiet { color: var(--muted); font-size: 15px; }
+  ul { list-style: none; margin: 0 0 10px; padding: 0; }
+  #viewers li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 20px; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+  #viewers b { overflow-wrap: anywhere; font-weight: 600; }
+  #viewers .now { color: var(--iris); font-weight: 600; }
+  .switch { font-weight: 700; }
+  .switch[data-on="true"] { color: var(--iris); }
+  #floating-bar { padding-bottom: 30px; }
+  footer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; border-top: 1px solid var(--rule); padding-top: 20px; }
+  footer p { margin: 0; }
+  #trouble { margin: 10px 0 0; color: var(--alert); font-weight: 600; }
+
+  @media (max-width: 760px) {
+    main { padding: 10px 10px 30px; }
+    .bar { grid-template-columns: auto 1fr; padding: 15px; gap: 10px 15px; }
+    .says, #steps { grid-column: 1 / -1; }
+    .eye { width: 70px; height: 35px; }
+    .word { font-size: 28px; }
+    #pause { grid-column: 1 / -1; width: 100%; }
+    .facts { grid-template-columns: 1fr; gap: 30px; }
+  }
+  @media (min-width: 761px) {
+    .eye { grid-row: 1 / 3; }
+    .word { align-self: end; }
+    .says { grid-column: 2; align-self: start; }
+    #pause { grid-column: 3; grid-row: 1 / 3; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body data-status="idle">
+<main>
+  <h1 class="unseen">Eyeline</h1>
+
+  <div class="monitor">
+    <section id="live-view" aria-label="Live view of your screen">
+      <p id="live-note">Getting the picture</p>
+      <canvas id="picture" role="img" aria-label="Your screen, live" hidden></canvas>
+    </section>
+    <section class="bar" aria-label="What Eyeline is doing">
+      <svg class="eye" viewBox="0 0 200 100" aria-hidden="true">
+        <circle cx="100" cy="50" r="22"/>
+        <path class="lids" fill-rule="evenodd" d="M-9999-19950H9999V20050H-9999ZM10 50Q100-40 190 50Q100 140 10 50Z"/>
+        <path class="rim" d="M10 50Q100-40 190 50Q100 140 10 50Z"/>
+      </svg>
+      <p class="word" id="word">Starting</p>
+      <p class="says" id="says">One moment.</p>
+      <button id="pause" type="button" disabled>Pause</button>
+      <div id="steps" hidden>
+        <ol>
+          <li><a href="x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture">Open the setting</a>.
+            By hand it is System Settings, Privacy &amp; Security, Screen &amp; System Audio Recording.</li>
+          <li>Turn on Eyeline in the list.</li>
+          <li>Quit Eyeline at the bottom of this page, then open it again.</li>
+        </ol>
+      </div>
+    </section>
+  </div>
+  <p id="heard" class="unseen" role="status"></p>
+  <p id="trouble" role="alert"></p>
+
+  <div id="controls">
+    <div class="facts">
+      <section aria-labelledby="who-title">
+        <h2 id="who-title">Who is watching</h2>
+        <ul id="viewers"></ul>
+        <p id="nobody">No AI has looked since Eyeline started.</p>
+        <p id="names-note" class="quiet" hidden>Each name is what the app calls itself.</p>
+      </section>
+      <section aria-labelledby="hands-title">
+        <h2 id="hands-title">Mouse and keyboard</h2>
+        <p><span class="switch" id="hands">Off.</span> <span id="hands-says"></span></p>
+        <button id="hand-back" type="button" hidden>Let it go on now</button>
+        <button id="allow" type="button">Let AIs use them</button>
+      </section>
+    </div>
+    <section id="floating-bar" aria-labelledby="floating-bar-title" hidden>
+      <h2 id="floating-bar-title">Floating bar</h2>
+      <p>A small bar on top of your other windows, where you talk to an AI that sees your screen.</p>
+      <button id="open-bar" type="button">Open the bar</button>
+    </section>
+    <footer>
+      <button id="quit" type="button">Quit Eyeline</button>
+      <p class="quiet">Stops Eyeline for every AI. If it was paused, it opens paused.</p>
+    </footer>
+  </div>
+</main>
+
+<script nonce="{{nonce}}">
+"use strict";
+// Names and reasons come from other programs. They only ever go in through textContent.
+const $ = (id) => document.getElementById(id);
+const say = (element, text) => { if (element.textContent !== text) element.textContent = text; };
+
+/* ---------- 1. The key, and calls to Eyeline ---------- */
+
+const KEY_NAME = "eyeline-key";
+function takeKey() {
+  const fresh = location.hash.slice(1);
+  if (fresh) {
+    sessionStorage.setItem(KEY_NAME, fresh);
+    history.replaceState(null, "", location.pathname);
+  }
+  return sessionStorage.getItem(KEY_NAME) || "";
+}
+let key = takeKey();
+
+class Locked extends Error {}
+
+async function call(path, body) {
+  const answer = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: "Bearer " + key },
+    body: body && JSON.stringify(body),
+    cache: "no-store",
+  });
+  if (answer.status === 401) throw new Locked();
+  const data = await answer.json();
+  if (!answer.ok) throw new Error(data.error);
+  return data;
+}
+
+/* ---------- 2. State: what Eyeline is doing and who is watching ---------- */
+
+const REFRESH_MS = 1500;
+const TROUBLE_MS = 10000;     // long enough to read why an order failed
+let state = null;       // the last answer of /control/state
+let troubled = 0;       // when the last order failed
+let gone = null;        // why there is no engine to talk to: "locked", "stopped" or "quit"
+
+const GONE = {
+  locked: ["Open Eyeline again", "This page works only in the window Eyeline opens, and only until Eyeline is closed."],
+  stopped: ["Not running", "Eyeline has stopped, so no AI can see your screen through it. Open Eyeline again to start it."],
+  quit: ["Closed", "Eyeline has quit. You can close this page."],
+};
+
+function describe() {
+  if (gone) return ["gone", ...GONE[gone]];
+  if (state.status === "paused") {
+    return ["paused", "Paused", "No AI can see your screen or use your mouse and keyboard until you press Resume."];
+  }
+  if (state.needs_permission) {
+    return ["no_picture", "Needs permission", "Your Mac has not allowed Eyeline to see the screen yet."];
+  }
+  if (state.status === "no_picture") {
+    return ["no_picture", "No picture", "Eyeline cannot see your screen. The reason given: " + state.problem];
+  }
+  const names = state.viewers.filter((v) => v.now).map((v) => v.name);
+  if (names.length === 0) {
+    return ["idle", "Idle", "No AI is looking at your screen." + (picture.hidden ? "" : " The picture above is only for you.")];
+  }
+  const who = names.length === 1 ? names[0] + " is"
+    : names.length === 2 ? names[0] + " and " + names[1] + " are"
+    : names[0] + " and " + (names.length - 1) + " others are";
+  return ["watching", "Watching", who + " looking at your screen."];
+}
+
+function render() {
+  const [status, word, sentence] = describe();
+  document.body.dataset.status = status;
+  document.title = word + " | Eyeline";
+  say($("word"), word);
+  say($("says"), sentence);
+  say($("heard"), word + ". " + sentence);
+  $("live-view").hidden = Boolean(gone);
+  $("controls").hidden = Boolean(gone);
+  $("pause").hidden = Boolean(gone);
+  $("pause").disabled = false;
+  $("steps").hidden = gone !== null || status !== "no_picture" || state.system !== "macos";
+  if (!gone) {
+    say($("pause"), status === "paused" ? "Resume" : "Pause");
+    renderViewers(status === "watching");
+    renderHands(status === "paused");
+    $("floating-bar").hidden = !state.bar;
+  }
+  renderLiveNote();
+}
+
+function length(seconds) {
+  if (seconds < 60) return seconds + " s";
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h " + (minutes % 60) + " min";
+}
+
+function renderViewers(seeing) {
+  const rows = state.viewers.map((v) => {
+    const row = document.createElement("li");
+    const name = document.createElement("b");
+    const when = document.createElement("span");
+    name.textContent = v.name;
+    when.className = v.now && seeing ? "now" : "quiet";
+    when.textContent = !v.now ? "Last looked " + length(v.last_s) + " ago"
+      : seeing ? "Watching for " + length(v.since_s)
+      : "Connected, sees nothing";
+    row.append(name, when);
+    return row;
+  });
+  $("viewers").replaceChildren(...rows);
+  $("nobody").hidden = rows.length > 0;
+  $("names-note").hidden = rows.length === 0;
+}
+
+function renderHands(paused) {
+  const [on, word, sentence] =
+    state.input === "disabled" ? [false, "Off.", "No AI can click, type or use your mouse."]
+    : paused ? [false, "Off while paused.", "It comes back when you press Resume."]
+    : state.input === "human" ? [true, "Waiting.", "The AI needs your mouse for a moment and waits until your hands are still. After about 10 seconds it gives up."]
+    : [true, "On.", "A connected AI can click and type. It works in the background when it can, so your pointer stays where it is. When it needs your mouse, it waits until your hands are still. Pause stops it at once."];
+  $("hands").dataset.on = on;
+  say($("hands"), word);
+  say($("hands-says"), sentence);
+  $("hand-back").hidden = state.input !== "human" || paused;
+  say($("allow"), state.input === "disabled" ? "Let AIs use them" : "Turn off");
+}
+
+let orders = 0;           // grows when an order starts and when it ends
+async function refresh() {
+  // An answer that was on its way while the owner pressed a button shows the past.
+  const before = orders;
+  const answer = await ask(() => call("/control/state"));
+  if (before === orders && before % 2 === 0 && gone !== "quit") take(answer);
+}
+
+async function order(what) {
+  orders++;
+  const answer = await ask(() => call("/control/do", { do: what }));
+  orders++;
+  take(answer, true);
+}
+
+async function ask(question) {
+  try {
+    return { state: await question() };
+  } catch (error) {
+    return { error };
+  }
+}
+
+function take({ state: fresh, error }, ordered = false) {
+  if (fresh) {
+    state = fresh;
+    gone = null;
+    if (ordered || performance.now() - troubled > TROUBLE_MS) say($("trouble"), "");
+  } else if (error instanceof Locked) {
+    gone = "locked";
+  } else if (error instanceof TypeError) {
+    gone = "stopped";
+  } else {
+    say($("trouble"), error.message);
+    troubled = performance.now();
+  }
+  if (state || gone) render();
+}
+
+$("pause").addEventListener("click", () => order(state.status === "paused" ? "resume" : "pause"));
+$("hand-back").addEventListener("click", () => order("resume_input"));
+$("allow").addEventListener("click", () => order(state.input === "disabled" ? "allow_input" : "forbid_input"));
+$("open-bar").addEventListener("click", () => order("open_bar"));
+$("quit").addEventListener("click", async () => {
+  const { error } = await ask(() => call("/control/do", { do: "quit" }));
+  if (error) return take({ error });
+  gone = "quit";
+  render();
+  stopLive();
+});
+
+/* ---------- 3. Live view: the screen as video, drawn as each picture arrives ---------- */
+
+const HEADER_BYTES = 20;
+const MAX_WAITING = 8;        // pictures the decoder may fall behind before it skips ahead
+const QUIET_MS = 2000;        // a still screen repeats a picture every 500 ms, so this long means none is coming
+const picture = $("picture");
+const pen = picture.getContext("2d", { alpha: false, desynchronized: true });
+const live = { socket: null, decoder: null, setup: "", needsKey: true, reason: "", lastPicture: -Infinity };
+
+function liveWanted() {
+  return key !== "" && gone === null && document.visibilityState === "visible";
+}
+
+function syncLive() {
+  if (!liveWanted()) return stopLive();
+  if (live.socket || !("VideoDecoder" in window)) return;
+  const socket = new WebSocket("ws://" + location.host + "/live", ["eyeline.live", "eyeline.key." + key]);
+  socket.binaryType = "arraybuffer";
+  socket.onmessage = ({ data }) => {
+    if (typeof data === "string") live.reason = JSON.parse(data).reason;
+    else takePicture(data);
+  };
+  socket.onclose = () => { if (live.socket === socket) stopLive(); };  // the next tick tries again
+  live.socket = socket;
+  live.needsKey = true;
+}
+
+function stopLive() {
+  const { socket, decoder } = live;
+  live.socket = live.decoder = null;
+  live.setup = live.reason = "";
+  live.lastPicture = -Infinity;
+  if (socket) socket.close();
+  if (decoder && decoder.state !== "closed") decoder.close();
+  renderLiveNote();
+}
+
+/** Skip pictures until one that decoding can start from, and ask for it now. */
+function loseThePlace() {
+  live.needsKey = true;
+  if (live.socket && live.socket.readyState === WebSocket.OPEN) live.socket.send("key");
+}
+
+function takePicture(data) {
+  const head = new DataView(data);
+  const isKey = (head.getUint32(0) & 1) === 1;
+  if (!live.needsKey && live.decoder.decodeQueueSize > MAX_WAITING) loseThePlace();
+  if (live.needsKey && !isKey) return;
+  const bytes = new Uint8Array(data, HEADER_BYTES);
+  try {
+    if (isKey) prepareDecoder(codecOf(bytes), head.getUint32(12), head.getUint32(16));
+    live.needsKey = false;
+    live.decoder.decode(new EncodedVideoChunk({
+      type: isKey ? "key" : "delta", timestamp: Number(head.getBigUint64(4)), data: bytes,
+    }));
+  } catch (e) {
+    loseThePlace();
+  }
+}
+
+function prepareDecoder(codec, codedWidth, codedHeight) {
+  const setup = [codec, codedWidth, codedHeight].join();
+  if (live.decoder && live.decoder.state === "configured" && live.setup === setup) return;
+  if (live.decoder && live.decoder.state !== "closed") live.decoder.close();
+  const decoder = new VideoDecoder({
+    output: showPicture,
+    error: () => { if (live.decoder === decoder) loseThePlace(); },
+  });
+  decoder.configure({ codec, codedWidth, codedHeight, optimizeForLatency: true });
+  live.decoder = decoder;
+  live.setup = setup;
+}
+
+/** The codec name spelled by the three bytes that open the sequence parameter set (NAL type 7). */
+function codecOf(bytes) {
+  for (let i = 0; i + 6 < bytes.length; i++) {
+    if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1 && (bytes[i + 3] & 31) === 7) {
+      return "avc1." + Array.from(bytes.subarray(i + 4, i + 7), (b) => b.toString(16).padStart(2, "0")).join("");
+    }
+  }
+  throw new Error("a key picture without its parameter set");
+}
+
+function showPicture(frame) {
+  if (picture.width !== frame.displayWidth || picture.height !== frame.displayHeight) {
+    picture.width = frame.displayWidth;
+    picture.height = frame.displayHeight;
+  }
+  pen.drawImage(frame, 0, 0);
+  live.lastPicture = performance.now();
+  live.reason = "";
+  if (picture.hidden) renderLiveNote();
+  frame.close();
+}
+
+/** An old picture must not pass for a live one, so it goes away when no new one comes. */
+function renderLiveNote() {
+  const fresh = performance.now() - live.lastPicture < QUIET_MS;
+  picture.hidden = !fresh || document.body.dataset.status === "paused" || gone !== null;
+  say($("live-note"),
+    gone ? "No picture"
+    : document.body.dataset.status === "paused" ? "Paused. Your screen is not being recorded."
+    : !("VideoDecoder" in window) ? "This browser cannot show live video. Open Eyeline in Chrome or Edge to see it here."
+    : live.reason ? "No picture. The reason given: " + live.reason
+    : "Getting the picture");
+}
+
+/* ---------- 4. Start and stop with the window ---------- */
+
+function tick() {
+  if (gone !== "quit" && document.visibilityState === "visible") refresh();
+  syncLive();
+  renderLiveNote();
+}
+document.addEventListener("visibilitychange", tick);
+window.addEventListener("pagehide", stopLive);
+window.addEventListener("hashchange", () => { key = takeKey(); stopLive(); tick(); });
+setInterval(tick, REFRESH_MS);
+tick();
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+# Eyeline's eye for Windows, Linux and the Mac. What each crate does: README.md
+[workspace]
+members = ["parts", "mind", "core", "sound", "eye"]
+resolver = "3"
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true

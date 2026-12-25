@@ -1,0 +1,47 @@
+[package]
+name = "eye-core"
+version.workspace = true
+license = "MIT"
+rust-version = "1.94"
+edition.workspace = true
+
+[dependencies]
+parts = { path = "../parts" }
+# Reads what the engine answers, and writes what it is asked.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# "Müller" and "Muller" are the same name for somebody who says it.
+unicode-normalization = "0.1"
+# The many ways to say "I'm talking to somebody else". The voice has it already.
+regex = "1"
+# The picture of the screen, as every AI takes it.
+base64 = "0.22"
+# The proof of the engine that it is the right one, before it gets the control key.
+sha1 = "0.10"
+
+# Which app is in front, where its programs and folders are.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSRunningApplication", "NSWorkspace", "libc"] }

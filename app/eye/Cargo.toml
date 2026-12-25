@@ -1,0 +1,43 @@
+[package]
+name = "eye"
+version.workspace = true
+license = "MIT"
+rust-version = "1.94"
+edition.workspace = true
+
+[[bin]]
+name = "eyeline-eye"
+path = "src/main.rs"
+
+[dependencies]
+parts = { path = "../parts" }
+eye-core = { path = "../core" }
+eye-mind = { path = "../mind" }
+eye-sound = { path = "../sound" }
+# Tries on an old computer whether the voice works there.
+eyeline-voice = { path = "../../voice" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Windows, the mouse and the keyboard on each system. Without Wayland: see src/system/linux.rs.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
+# Shapes with soft edges.
+tiny-skia = "0.12"
+# Words in every script, with the fonts of the system.
+cosmic-text = "0.19"
+sys-locale = "0.3"
+# Where a sentence and a letter end.
+unicode-segmentation = "1"
+# Copy and paste in the fields.
+arboard = { version = "3", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The same versions as winit's.
+objc2 = "0.5"
+objc2-foundation = { version = "0.2", features = ["NSArray", "NSGeometry", "NSString", "NSThread", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.2", features = ["NSAccessibility", "NSApplication", "NSBitmapImageRep", "NSColor", "NSEvent", "NSGraphics", "NSImage", "NSImageRep", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Diagnostics_Debug", "Win32_System_Registry", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["randr", "shape", "xfixes", "xinput"] }

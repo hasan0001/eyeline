@@ -1,0 +1,5 @@
+Eyeline comes with work of others:
+
+Parakeet Ultra (speech to text) by Moondream, based on NVIDIA Parakeet TDT 0.6b v3, built for Core ML by FluidInference.
+Licence: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. See ear/README.md. Not changed.
+Phonon 31M (voice) by Gradium. Licence: Apache 2.0, see voice/phonon/LICENSE.

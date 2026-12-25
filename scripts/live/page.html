@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Eyeline Test</title>
+<style>
+  body { font: 16px sans-serif; margin: 20px; height: 6000px }
+  button, input, textarea, canvas, #editor { display: block; width: 260px; margin: 0 0 14px }
+  #editor { min-height: 40px; border: 1px solid }
+  canvas { height: 90px; background: teal }
+</style>
+<button>Press the page</button>
+<input aria-label="One line">
+<textarea aria-label="Many lines"></textarea>
+<div id="editor" contenteditable aria-label="Editor" role="textbox"></div>
+<canvas></canvas>
+<script>
+  // Tells check.py, which serves this page, everything that the page really receives.
+  const which = new URLSearchParams(location.search).get("page");
+  document.title = `Eyeline Test ${which}`;
+  const tell = (event, more = {}) => navigator.sendBeacon("/event", JSON.stringify({ event, page: which, ...more }));
+  const at = selector => document.querySelector(selector);
+  const place = selector => {
+    const box = at(selector).getBoundingClientRect();
+    return [box.x + box.width / 2, box.y + box.height / 2, box.width];
+  };
+  at("button").onclick = e => tell("button", { trusted: e.isTrusted });
+  at("canvas").onpointerdown = e => tell("canvas", { x: e.offsetX, y: e.offsetY, trusted: e.isTrusted, button: e.button });
+  at("canvas").oncontextmenu = e => e.preventDefault();
+  for (const part of ["input", "textarea", "#editor"]) {
+    at(part).oninput = e => tell("text", { part, text: e.target.value ?? e.target.textContent, trusted: e.isTrusted });
+    at(part).onkeydown = e => tell("key", { part, key: e.key, code: e.code });
+  }
+  onscroll = () => tell("scroll", { y: scrollY });
+  onpagehide = () => tell("closed");
+  document.onvisibilitychange = () => tell(document.visibilityState);
+  onload = () => tell("loaded", { button: place("button"), canvas: place("canvas"), state: document.visibilityState });
+</script>

@@ -1,0 +1,14 @@
+Eyeline
+
+To start it, double-click "Open Eyeline" in this folder. From then on it is also in the menu of your desktop. If your files
+app asks what to do with it, choose "Run" or "Execute".
+
+You can move this folder wherever you like. Then start it once from its new place.
+
+To remove Eyeline, choose "Quit Eyeline" in the menu of the eye (right mouse button) and delete this folder. What it
+remembers, your choices and its notes, is in the hidden folder .eyeline in your home folder. Delete that too if you want
+nothing to stay.
+
+On Ubuntu, Debian and Linux Mint, the .deb file is easier: open it with a double click and press Install.
+
+The makers of the voice, the ears and everything else in here are in files/LICENSES.txt.

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Eyeline
+Comment=An eye on your screen that listens, talks back and helps
+Keywords=voice;assistant;AI;microphone;
+Exec=/usr/lib/eyeline/eyeline-eye
+TryExec=/usr/lib/eyeline/eyeline-eye
+Icon=eyeline
+Terminal=false
+Categories=Utility;Accessibility;
+StartupWMClass=eyeline

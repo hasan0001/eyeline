@@ -1,0 +1,96 @@
+{
+  "meta": {
+    "machine": "Darwin 27.3.0 arm64",
+    "cpus": 10,
+    "load_avg_end": [
+      2.47314453125,
+      2.470703125,
+      2.41943359375
+    ],
+    "binary_mb": 1.24,
+    "engine_stats_end": {
+      "capture_error": null,
+      "capture_fps_effective": 0.0,
+      "capture_running": true,
+      "clients": 0,
+      "cpu_budget_pct": 5.0,
+      "cpu_pct": 4.4,
+      "demanded_fps": null,
+      "encode_cache_hits": 1,
+      "encodes": 442,
+      "frames_captured": 543,
+      "frames_dropped_interval": 117,
+      "frames_published": 426,
+      "frames_unchanged": 0,
+      "governor_limit_fps": 2.19,
+      "input": "disabled",
+      "process_cpu_seconds": 10.22,
+      "rss_mb": 69.7
+    },
+    "secs_per_scenario": 30.0
+  },
+  "results": [
+    {
+      "scenario": "idle_no_client",
+      "rss_mb_median": 7.3,
+      "rss_mb_max": 7.3,
+      "cpu_pct": 0.0,
+      "rss_slope_mb_per_min": 0.0,
+      "samples": 30
+    },
+    {
+      "scenario": "encode_latency",
+      "p50_ms": 3.6,
+      "max_ms": 4.1,
+      "runs": 15
+    },
+    {
+      "scenario": "http_claude_1fps_on_change",
+      "rss_mb_median": 68.5,
+      "rss_mb_max": 68.6,
+      "cpu_pct": 2.01,
+      "rss_slope_mb_per_min": 5.26,
+      "samples": 30,
+      "frames": 30,
+      "jpeg_kb_avg": 80.7
+    },
+    {
+      "scenario": "ws_local_2fps",
+      "rss_mb_median": 69.2,
+      "rss_mb_max": 69.5,
+      "cpu_pct": 3.23,
+      "rss_slope_mb_per_min": 0.77,
+      "samples": 31,
+      "frames": 40,
+      "jpeg_kb_avg": 74.2
+    },
+    {
+      "scenario": "ws_stress_10fps_native",
+      "rss_mb_median": 69.5,
+      "rss_mb_max": 69.5,
+      "cpu_pct": 3.64,
+      "rss_slope_mb_per_min": 0.08,
+      "samples": 30,
+      "frames": 48,
+      "jpeg_kb_avg": 95.9
+    },
+    {
+      "scenario": "idle_after_clients",
+      "rss_mb_median": 23.2,
+      "rss_mb_max": 23.3,
+      "cpu_pct": 0.0,
+      "rss_slope_mb_per_min": -0.06,
+      "samples": 30
+    },
+    {
+      "scenario": "soak_ws_2fps",
+      "rss_mb_median": 69.6,
+      "rss_mb_max": 69.7,
+      "cpu_pct": 4.09,
+      "rss_slope_mb_per_min": 0.52,
+      "samples": 179,
+      "frames": 309,
+      "jpeg_kb_avg": 62.8
+    }
+  ]
+}

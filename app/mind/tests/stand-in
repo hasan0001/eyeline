@@ -1,0 +1,3 @@
+#!/bin/sh
+# Plays the AI's program in the tests. A test starts it by a link, and what it does stands in `script` beside the link.
+. "${0%/*}/script"

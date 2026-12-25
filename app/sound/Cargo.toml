@@ -1,0 +1,32 @@
+[package]
+name = "eye-sound"
+version.workspace = true
+license = "MIT"
+rust-version = "1.94"
+edition.workspace = true
+
+[dependencies]
+parts = { path = "../parts" }
+eye-core = { path = "../core" }
+# Phonon, the voice.
+eyeline-voice = { path = "../../voice" }
+# Microphone and loudspeakers on the three systems.
+cpal = "0.18"
+# Runs the speech model. Its library is not part of the build: it lies beside the model.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
+# Takes the voice out of what the microphone hears, as WebRTC does it. Its transform serves the ears too.
+sonora-aec3 = "0.3"
+sonora-fft = "0.3"
+# The model stays a picture of the disk instead of a gigabyte of memory. The voice has it already.
+memmap2 = "0.9"
+
+# Which programs listen to a microphone. The same versions as cpal's.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+windows-core = "0.62"

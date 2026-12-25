@@ -1,0 +1,26 @@
+# The voice of Eyeline: a program of its own, so that a fault in it cannot end the bar.
+[package]
+name = "eyeline-voice"
+version = "0.2.0"
+license = "MIT"
+rust-version = "1.94"
+edition = "2024"
+description = "Speaks for Eyeline, with Phonon by Gradium"
+
+[workspace]
+
+[dependencies]
+ptts = { version = "0.10", default-features = false, features = ["hf"] }
+# The version that ptts has: it does the counting, and is told with how many threads.
+xn = { version = "0.2", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies.ptts]
+version = "0.10"
+default-features = false
+features = ["hf", "accelerate"]
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"
+strip = true
