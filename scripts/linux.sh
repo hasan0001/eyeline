@@ -4,6 +4,7 @@
 # Usage: scripts/linux.sh [x86_64] [aarch64]     Without a word it makes both.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/plain-paths.sh
 [ $# -gt 0 ] || set -- x86_64 aarch64
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 APP_TARGET="${EYELINE_APP_TARGET:-$PWD/app/target}"

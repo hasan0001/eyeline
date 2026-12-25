@@ -4,6 +4,7 @@
 # terminal that launched it. Usage: [EYELINE_SIGN_IDENTITY="name"] scripts/macos-app.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/plain-paths.sh
 cargo build --release
 # Made and signed beside the old one, and moved into its place at the end.
 APP=target/new/Eyeline.app

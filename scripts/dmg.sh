@@ -38,7 +38,7 @@ if [ $MODELS = yes ]; then
   cp -R "$FROM/ear" "$BAR/Contents/Resources/ear"
   cp -R "$FROM/who" "$BAR/Contents/Resources/who"
   cp -R "$FROM/voice/phonon" "$BAR/Contents/Resources/voice/phonon"
-  cp packaging/mac/LICENSES.txt "$BAR/Contents/Resources/"
+  { cat packaging/mac/LICENSES.txt; python3 -I packaging/licenses.py mac; } > "$BAR/Contents/Resources/LICENSES.txt"
   # What is in the app is sealed by its signature, so both are signed again as scripts/macos-app.sh does it.
   codesign --force --sign "${EYELINE_SIGN_IDENTITY:--}" --identifier dev.eyeline.bar "$BAR"
   codesign --force --sign "${EYELINE_SIGN_IDENTITY:--}" --identifier dev.eyeline.engine "$APP"

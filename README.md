@@ -87,9 +87,36 @@ after longer jobs. It is told never to note passwords, codes, card numbers and w
 This was tried with Claude and four practice apps, where it did the saved jobs again from a new conversation. Real apps change, so
 watch it the first time.
 
-## Install it on a Mac
+## Download
 
-There is nothing ready to download yet, so you build it. You need the Xcode command line tools, with Swift
+| For | File | What to do |
+|---|---|---|
+| Windows 10 and 11 (64-bit) | [Eyeline-Setup.exe](https://github.com/hasan0001/eyeline/releases/latest/download/Eyeline-Setup.exe) | Open it. Windows says that it protected your PC: **More info**, then **Run anyway**. |
+| Mac with an Apple chip, macOS 26 or later | [Eyeline.dmg](https://github.com/hasan0001/eyeline/releases/latest/download/Eyeline.dmg) | Drag Eyeline to Applications and open it. macOS refuses the first time: System Settings, Privacy & Security, **Open Anyway**. |
+| Ubuntu, Debian, Mint | [Eyeline-x86_64.deb](https://github.com/hasan0001/eyeline/releases/latest/download/Eyeline-x86_64.deb), [for ARM](https://github.com/hasan0001/eyeline/releases/latest/download/Eyeline-aarch64.deb) | Open it. An X11 session is better than Wayland. |
+| Other Linux | [Eyeline-x86_64.tar.gz](https://github.com/hasan0001/eyeline/releases/latest/download/Eyeline-x86_64.tar.gz) | Unpack it, and open **Open Eyeline**. |
+
+Each has 600 to 700 MB, because the models that hear and speak are inside, so that your voice stays on your computer. You also need an
+AI program such as Claude Code or Codex: Eyeline asks at its first start which one to use.
+
+The warnings come because these files are not signed: a certificate costs money every year. `SHA256SUMS` beside them tells whether
+a file arrived as it was made. If you would rather not trust a file from the internet, build it yourself, as follows.
+
+### A screen of its own for your AI
+
+This one is for programmers. The [package](https://github.com/hasan0001/eyeline/pkgs/container/eyeline) is a container with a small
+Linux desktop that nobody sees, and the engine on it. Your AI looks at that screen, opens Firefox or an editor there, clicks and
+types, and nothing of it touches your own screen. For Claude Code, with Docker running:
+
+```bash
+claude mcp add screen -- docker run -i --rm --shm-size=1g ghcr.io/hasan0001/eyeline
+```
+
+Everything in it is gone when the session ends. It can reach the internet, like any container.
+
+## Build it on a Mac
+
+You need the Xcode command line tools, with Swift
 6.2 for the eye, [Rust](https://rustup.rs) 1.94 or later, and Python 3.9 or later.
 
 ```bash
@@ -144,7 +171,7 @@ turns it into the right form, for the folder `~/Library/Application Support/Eyel
 
 ### Windows and Linux
 
-The engine: `cargo build --release`. The eye and the installers are made on a Mac: see [packaging/README.md](packaging/README.md).
+Take the [download](#download). To build it yourself: the engine with `cargo build --release`; the eye and the installers are made on a Mac, see [packaging/README.md](packaging/README.md).
 
 ### Remove it
 
@@ -215,9 +242,10 @@ in [docs/api.md](docs/api.md), and `eyeline --help` lists the options.
 
 ## Thanks
 
-Eyeline speaks to these models and does not contain them: Parakeet Ultra by Moondream, made from NVIDIA's Parakeet and built for
-Core ML by FluidInference (CC BY 4.0), Phonon by Gradium (Apache 2.0), and ResNet34-LM by WeSpeaker (CC BY 4.0). The Rust crates
-it is built from are listed in the `Cargo.lock` files.
+The downloads contain these models, and this repository does not: Parakeet Ultra by Moondream, made from NVIDIA's Parakeet and
+built for Core ML by FluidInference (CC BY 4.0), Phonon by Gradium (Apache 2.0), ResNet34-LM by WeSpeaker (CC BY 4.0), and Google's
+face models from MediaPipe (Apache 2.0). ONNX Runtime by Microsoft (MIT) runs them on Windows and Linux. `LICENSES.txt` in each
+download names them all, with the Rust crates.
 
 ## Licence
 

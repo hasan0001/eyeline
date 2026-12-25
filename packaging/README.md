@@ -27,10 +27,26 @@ makers and its licence. From these and the list of Rust crates it writes `LICENS
 
 The voice comes from `~/Library/Application Support/Eyeline/voice/phonon`, where `scripts/voice.sh` puts it.
 
-ONNX Runtime needs Microsoft's C++ runtime, which not every Windows has. Those four files belong to it, and Microsoft lets
-programs bring them along. On a computer that has the "Visual C++ Redistributable for Visual Studio 2015-2022 (x64)" they lie in
+ONNX Runtime needs Microsoft's C++ runtime, which not every Windows has. Those four files belong to it. Microsoft lets those bring
+them along who have a licence for Visual Studio, so the downloads of this project are made without them
+(`EYELINE_WITHOUT_RUNTIME=1 scripts/windows.sh`). On a computer that has the "Visual C++ Redistributable for Visual Studio 2015-2022 (x64)" they lie in
 `C:\Windows\System32`. Without them the installer still works. It then looks whether the computer has them, and if not, it says
-that Eyeline cannot listen yet and offers Microsoft's page, where one needs an administrator.
+that Eyeline cannot listen or follow the eyes yet, and offers Microsoft's page, where one needs an administrator.
+
+## Making a release
+
+1. The same version in `Cargo.toml` and `app/Cargo.toml`.
+2. The files, without a certificate and without Microsoft's four files:
+
+   ```bash
+   EYELINE_WITHOUT_RUNTIME=1 scripts/windows.sh
+   scripts/linux.sh
+   scripts/macos-app.sh && scripts/dmg.sh
+   ```
+3. `gh release create vVERSION --draft`, and `gh release upload` for each file and for `SHA256SUMS`. Several at a time are much
+   quicker than one after the other.
+4. When all of them are there, the draft is published. That starts two checks on computers of GitHub: `package.yml` tries the
+   container and publishes it, and `downloads.yml` installs the files as anybody would, and tries their ears and their voice.
 
 ## Size
 

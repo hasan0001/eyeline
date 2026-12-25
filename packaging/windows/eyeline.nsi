@@ -89,7 +89,7 @@ Section
   WriteRegDWORD HKCU "${ENTRY}" "NoRepair" 1
 
 !ifndef HAS_RUNTIME
-  ; The ears need Microsoft's C++ runtime, 14.40 or later. This program has 32 bits, so the folder has this name for it.
+  ; The ears and the eyes need Microsoft's C++ runtime, 14.40 or later. This program has 32 bits, so the folder has this name for it.
   StrCpy $3 0
   ${If} ${FileExists} "$WINDIR\Sysnative\msvcp140_1.dll"
   ${AndIf} ${FileExists} "$WINDIR\Sysnative\vcruntime140_1.dll"
@@ -100,7 +100,7 @@ Section
     ${EndIf}
   ${EndIf}
   ${If} $3 < 40
-    MessageBox MB_YESNO|MB_ICONINFORMATION "Eyeline can speak, but not listen yet: this computer lacks Microsoft's Visual C++ Redistributable, or has an old one.$\r$\n$\r$\nOpen Microsoft's page to get it? Choose the one for X64. It is free, and Windows asks for an administrator." /SD IDNO IDNO +2
+    MessageBox MB_YESNO|MB_ICONINFORMATION "Eyeline can speak, but not listen or follow your eyes yet: this computer lacks Microsoft's Visual C++ Redistributable, or has an old one.$\r$\n$\r$\nOpen Microsoft's page to get it? Choose the one for X64. It is free, and Windows asks for an administrator." /SD IDNO IDNO +2
     ExecShell "open" "${RUNTIME_PAGE}"
   ${EndIf}
 !endif

@@ -1,6 +1,6 @@
 [package]
 name = "eyeline"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Lets any AI on this computer see the screen and, if allowed, use the mouse and keyboard"
 license = "MIT"

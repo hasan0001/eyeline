@@ -1,6 +1,7 @@
 """Prints one text with the makers and licences of everything in a package.
 
 licenses.py SOUND TARGET     SOUND is the folder "sound" of the package, TARGET the target of Rust that it is for
+licenses.py mac              only the pieces of others' Rust in the programs for the Mac; the rest is in packaging/mac/LICENSES.txt
 """
 import subprocess
 import sys
@@ -8,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LINE = "\n" + "=" * 100 + "\n"
+RUST = "Rust crates in the programs. Each has its page, its makers and its licence at https://crates.io/crates/NAME\n\n"
 MODELS = {"ears": "The ears", "voice": "The voice", "who": "Whose voice it is", "face": "Where the eyes are"}
 
 
@@ -17,10 +19,10 @@ def without_head(text):
     return parts[2] if text.startswith("---\n") and len(parts) == 3 else text
 
 
-def crates(target):
+def crates(target, manifests=("Cargo.toml", "app/Cargo.toml")):
     """Every piece of others' Rust in the programs: its name and version, and its licence."""
     found = set()
-    for manifest in ["Cargo.toml", "app/Cargo.toml"]:
+    for manifest in manifests:
         command = ["cargo", "tree", "--manifest-path", str(ROOT / manifest), "--workspace", "--target", target]
         command += ["-e", "normal", "--prefix", "none", "--format", "{p}|{l}", "--offline"]
         for line in subprocess.run(command, check=True, capture_output=True, text=True).stdout.splitlines():
@@ -28,10 +30,12 @@ def crates(target):
             # Those with a place on this disk are Eyeline's own.
             if crate and "(/" not in crate:
                 found.add(f"{crate.replace(' (proc-macro)', '')}: {licence or 'see its page'}")
-    return sorted(found, key=str.lower)
+    return RUST + "\n".join(sorted(found, key=str.lower)) + "\n"
 
 
 def main():
+    if sys.argv[1:] == ["mac"]:
+        return sys.stdout.write(LINE + crates("aarch64-apple-darwin", ("Cargo.toml", "app/Cargo.toml", "voice/Cargo.toml")))
     sound, target = Path(sys.argv[1]), sys.argv[2]
     texts = ["Eyeline comes with work of others. Thank you to all of them.\n"]
     for folder in sorted(path for path in sound.iterdir() if path.is_dir()):
@@ -45,7 +49,7 @@ def main():
     texts.append("CC BY 4.0 is at https://creativecommons.org/licenses/by/4.0/legalcode\n")
     runtime = ROOT / "models/runtime"
     texts.append(f"ONNX Runtime 1.32.0, which runs the ears and the eyes, https://github.com/microsoft/onnxruntime\n\n{(runtime / 'LICENSE').read_text().strip()}\n")
-    texts.append("Rust crates in the programs. Each has its page, its makers and its licence at https://crates.io/crates/NAME\n\n" + "\n".join(crates(target)) + "\n")
+    texts.append(crates(target))
     texts.append(f"What ONNX Runtime itself comes with\n\n{(runtime / 'ThirdPartyNotices.txt').read_text(errors='replace').strip()}\n")
     sys.stdout.write(LINE.join(texts))
 

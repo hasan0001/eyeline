@@ -1,0 +1,76 @@
+# Takes the files of the newest release as anybody would, on computers that have never seen Eyeline: do they arrive whole, do
+# they install, and do their ears and their voice work there?
+name: Downloads
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  FROM: https://github.com/hasan0001/eyeline/releases/latest/download
+defaults:
+  run:
+    shell: bash
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, file: Eyeline-x86_64.deb }
+          - { runner: ubuntu-24.04, file: Eyeline-x86_64.tar.gz }
+          - { runner: ubuntu-24.04-arm, file: Eyeline-aarch64.deb }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - run: |
+          curl -fsSLO "$FROM/${{ matrix.file }}" && curl -fsSLO "$FROM/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+      - run: |
+          sudo apt-get update -q
+          case ${{ matrix.file }} in
+            *.deb) sudo apt-get install -y ./${{ matrix.file }}; F=/usr/lib/eyeline ;;
+            *) sudo apt-get install -y libasound2t64; tar -xzf ${{ matrix.file }}; F=$PWD/Eyeline/files ;;
+          esac
+          for program in eyeline eyeline-eye eyeline-mind; do ! ldd "$F/$program" | grep "not found"; done
+          "$F/eyeline-mind" list
+          "$F/eyeline-eye" --try-sound "$F/sound" && echo "ears and voice work"
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - run: |
+          curl -fsSLO "$FROM/Eyeline-Setup.exe" && curl -fsSLO "$FROM/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+      - shell: pwsh
+        run: |
+          Start-Process .\Eyeline-Setup.exe -ArgumentList /S -Wait
+          $d = "$env:LOCALAPPDATA\Programs\Eyeline"
+          & "$d\eyeline-mind.exe" list
+          $p = Start-Process "$d\eyeline-eye.exe" -ArgumentList '--try-sound', "`"$d\sound`"" -Wait -PassThru
+          "ears and voice: $($p.ExitCode) (0 is good)"
+          Start-Process "$d\Uninstall.exe" -ArgumentList /S -Wait
+          Start-Sleep 5
+          "gone after uninstalling: $(-not (Test-Path "$d\eyeline-eye.exe"))"
+          exit $p.ExitCode
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - run: |
+          curl -fsSLO "$FROM/Eyeline.dmg" && curl -fsSLO "$FROM/SHA256SUMS"
+          shasum -a 256 --check --ignore-missing SHA256SUMS
+          hdiutil attach -nobrowse -readonly Eyeline.dmg
+          cp -R /Volumes/Eyeline/Eyeline.app /Applications/
+          codesign --verify --deep --strict /Applications/Eyeline.app && echo "the signature is whole"
+      - run: |
+          B="/Applications/Eyeline.app/Contents/Helpers/Eyeline Bar.app/Contents"
+          "$B/MacOS/eyeline-mind" list
+          "$B/MacOS/eyeline-voice" --file said.wav "$B/Resources/voice/phonon" miles "Open the folder with the garden plans, please."
+          perl -e 'alarm 400; exec @ARGV' "$B/MacOS/eyeline-bar" --check-hearing "$PWD/said.wav" | tee heard.txt
+          grep -i "garden plans" heard.txt && echo "ears and voice work"

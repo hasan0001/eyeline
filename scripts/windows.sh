@@ -3,6 +3,7 @@
 # folder models/ (see packaging/README.md). Usage: scripts/windows.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/plain-paths.sh
 TARGET=x86_64-pc-windows-gnu
 # Without a language makensis ends with "std::bad_alloc" on a Mac.
 export LC_ALL=en_US.UTF-8
@@ -20,10 +21,13 @@ cp target/windows-engine/$TARGET/release/eyeline.exe "$APP_TARGET/$TARGET/releas
 packaging/gather.sh "$F" windows-x64 $TARGET
 python3 -I packaging/icon.py scripts/icon.svg "$F/eyeline.ico"
 
-# Microsoft's C++ runtime, which the ears need. Beside the programs it works without an administrator.
+# Microsoft's C++ runtime, which the ears and the eyes need. Beside the programs it works without an administrator. For a package
+# that others get, EYELINE_WITHOUT_RUNTIME=1 leaves it out, see packaging/README.md.
 RUNTIME=()
 C=models/runtime/windows-x64
-if [ -e $C/msvcp140.dll ] && [ -e $C/msvcp140_1.dll ] && [ -e $C/vcruntime140.dll ] && [ -e $C/vcruntime140_1.dll ]; then
+if [ -n "${EYELINE_WITHOUT_RUNTIME:-}" ]; then
+  echo "without Microsoft's C++ runtime: the installer looks whether the computer has it"
+elif [ -e $C/msvcp140.dll ] && [ -e $C/msvcp140_1.dll ] && [ -e $C/vcruntime140.dll ] && [ -e $C/vcruntime140_1.dll ]; then
   cp $C/msvcp140.dll $C/msvcp140_1.dll $C/vcruntime140.dll $C/vcruntime140_1.dll "$F/"
   RUNTIME=(-DHAS_RUNTIME)
 else
