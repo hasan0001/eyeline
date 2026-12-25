@@ -59,3 +59,19 @@ jobs:
           tags: |
             ghcr.io/hasan0001/eyeline:${{ steps.version.outputs.number }}
             ghcr.io/hasan0001/eyeline:latest
+  # What anybody gets who asks for it now, and no sign-in helps.
+  published:
+    needs: publish
+    if: ${{ !failure() && !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker pull ghcr.io/hasan0001/eyeline
+      - run: python3 packaging/container/try.py docker run -i --rm --shm-size=1g ghcr.io/hasan0001/eyeline
