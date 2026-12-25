@@ -25,6 +25,20 @@ fn keeps_what_was_said_and_done() {
     assert_eq!(Past::default().text(), "", "at the first beginning there is nothing to tell");
 }
 
+/// That a sentence was perhaps not for it is no word of the person.
+#[test]
+fn a_doubt_of_the_eye_is_not_kept() {
+    let list = format!("{CONTROLS} in the app in front: 1 button \"Back\".)");
+    for list in [list.as_str(), ""] {
+        let mut past = Past::default();
+        past.hear(&format!("The one from the left.{list}{PERHAPS} Perhaps it was said to a friend.)"));
+        past.say("A boat.");
+        past.ended();
+        let words = past.text();
+        assert!(words.contains("User: The one from the left.\nYou: A boat."), "{words}");
+    }
+}
+
 #[test]
 fn knows_by_its_name_what_was_pressed_by_its_number() {
     let mut past = Past::default();

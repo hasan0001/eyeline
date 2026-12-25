@@ -1525,6 +1525,7 @@ mod tests {
         agent.act(json!({"type": "open_app", "app": "editor"})).unwrap();
         assert!(in_front("Browser"));
         agent.refused(json!({"type": "open_app", "app": "Mail"}), &["no app called", "Mail"]);
+        agent.refused(json!({"type": "open_app", "app": "Editor", "name": "Mail"}), &["no app called", "Mail"]);
         for pushy in [false, true] {
             change(|now| {
                 now.apps.retain(|(app, _)| !app.is("Mail"));

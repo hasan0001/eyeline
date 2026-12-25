@@ -11,7 +11,7 @@ use crate::system::System;
 use std::collections::HashMap;
 use words::{Shortcut, Word, starts};
 
-pub use words::wants_hands;
+pub use words::{begins_order, wants_hands};
 
 /// Something simple that needs no AI.
 #[derive(Clone, Debug, PartialEq)]

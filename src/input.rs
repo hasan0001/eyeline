@@ -339,7 +339,11 @@ pub fn parse_items(v: &Value) -> Result<Vec<Item>, ActError> {
 }
 
 fn parse_item(v: &Value) -> Result<Item, ActError> {
-    let item: Item = serde_json::from_value(v.clone()).or_else(|e| fail(400, format!("bad action: {e}")))?;
+    let mut item: Item = serde_json::from_value(v.clone()).or_else(|e| fail(400, format!("bad action: {e}")))?;
+    // Small models say it like this, and mean nothing else by it, also when `app` says where they were before.
+    if matches!(item.action, Action::OpenApp { .. }) && item.name.as_ref().is_some_and(|name| !name.trim().is_empty()) {
+        item.app = item.name.take();
+    }
     let named = item.element.is_some() || item.name.is_some();
     match (&item.app, &item.action) {
         (Some(name), _) if name.trim().is_empty() => fail(400, "bad action: app is empty"),

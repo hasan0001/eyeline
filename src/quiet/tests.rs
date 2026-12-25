@@ -550,6 +550,24 @@ fn a_name_that_several_controls_have_is_never_guessed() {
 }
 
 #[test]
+fn the_kind_that_an_ai_gives_may_be_said_in_other_words_or_be_wrong_if_the_name_is_right() {
+    let desk = desk(vec![button("Chat", 100), button("Send", 200), button("Send later", 300), field("Message", 400)]);
+    let click = |name: &str, role: &str| json!({"type": "click", "name": name, "role": role, "app": "Mail"});
+    for (name, role) in [("Chat", "button"), ("chat", "tab"), ("Chat", "row"), ("Chat", "sidebar item")] {
+        desk.does(click(name, role), How::Sent, &["Mail got AXPress \"Chat\""]);
+    }
+    let found = |name: &str, role: &str, wants| {
+        let target = super::target(&running("Mail").unwrap(), None).unwrap();
+        desk.input.elements.named(&target, name, Some(role), wants).map(|spot| spot.called.unwrap().label)
+    };
+    assert_eq!(found("message", "text field", Wants::Text).unwrap(), "Message");
+    assert_eq!(found("Mess", "textbox", Wants::Any).unwrap(), "Message");
+    // A part of a name is not enough, and no text goes into a button.
+    desk.refuses(click("Sen", "tab"), "shows no control called");
+    assert!(found("Send", "field", Wants::Text).is_err());
+}
+
+#[test]
 fn what_a_step_names_may_still_appear_after_the_step_before_it() {
     let desk = desk(vec![button("New", 100)]);
     let appears = |after: u64| {

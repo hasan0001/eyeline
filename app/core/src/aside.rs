@@ -1,8 +1,8 @@
 //! The person talks to somebody else for a while and has said so: "Eyeline, I'm talking to my friends, you do your job". From
 //! then on only its name counts.
 
-use crate::reflexes::wants_hands;
-use crate::words::words;
+use crate::reflexes::{begins_order, wants_hands};
+use crate::words::{means_stop, words};
 use parts::{after_name, calls_by_name};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -24,6 +24,31 @@ pub fn ends(text: &str) -> bool {
     let said = plain(text);
     let is_called = |rest: Vec<String>| rest.iter().all(|word| is_filler(word)) || BACK.is_match(&said);
     YOU_AGAIN.is_match(&said) || after_name(text).is_some_and(is_called)
+}
+
+/// It sounds as if it was said to Eyeline, though other people talk too: an order, a request, or a question about what is on the
+/// screen. The words are English, so nobody can say that of another language, and it counts.
+pub fn is_meant(text: &str) -> bool {
+    let is_foreign = |letter: char| letter.is_alphabetic() && letter > '\u{24f}';
+    if calls_by_name(text) || means_stop(text) || text.contains(is_foreign) {
+        return true;
+    }
+    let all = words(text);
+    let said: Vec<&str> = all.iter().map(String::as_str).skip_while(|word| LEADS.contains(word)).collect();
+    let Some(first) = said.first() else { return false };
+    let is_question = ASKING.contains(&first.trim_end_matches("'s"));
+    begins_order(first)
+        || WORK.contains(first)
+        || REQUESTS.iter().any(|request| said.starts_with(request))
+        || (is_question && said.iter().any(|word| ON_SCREEN.contains(word)))
+}
+
+/// "Okay, great, thank you."
+pub fn is_thanks(text: &str) -> bool {
+    let said = after_name(text).unwrap_or_else(|| words(text));
+    let is_of = |all: &[&str]| said.iter().all(|word| all.contains(&word.as_str()));
+    // These say nothing alone: "So, very well, you."
+    !said.is_empty() && is_of(THANKS) && !is_of(&["you", "so", "it", "very", "that's", "well"])
 }
 
 /// "Eyeline?" and nothing else.
@@ -79,10 +104,29 @@ const FILLERS: &[&str] = &[
     "hey", "hi", "hello", "okay", "ok", "yo", "please", "now", "um", "uh", "so", "and", "yes", "yeah", "there", "are", "you",
     "again", "eyeline",
 ];
+/// What an order can begin with. Unlike in `FILLERS`, "you" and "are" are no part of these: "You look tired" is for a friend.
+#[rustfmt::skip]
+const LEADS: &[&str] = &[
+    "hey", "hi", "hello", "okay", "ok", "yo", "please", "now", "um", "uh", "so", "and", "yes", "yeah", "well", "alright", "right",
+    "then", "just", "also", "first", "next",
+];
+#[rustfmt::skip]
+const REQUESTS: &[&[&str]] = &[
+    &["can", "you"], &["could", "you"], &["would", "you"], &["will", "you"], &["i", "want", "you", "to"], &["i", "need", "you", "to"],
+    &["i'd", "like", "you", "to"], &["i", "would", "like", "you", "to"], &["let's"], &["help", "me"], &["show", "me"], &["tell", "me"],
+];
+#[rustfmt::skip]
+const THANKS: &[&str] = &[
+    "thanks", "thank", "you", "okay", "ok", "nice", "cool", "great", "good", "perfect", "awesome", "wonderful", "super", "fine",
+    "alright", "so", "very", "much", "that's", "it", "job", "well", "done", "lovely", "excellent", "hey", "a", "lot",
+];
+const ASKING: &[&str] = &["what", "where", "which", "who", "how", "when", "why", "is", "are", "does", "do"];
+const ON_SCREEN: &[&str] = &["this", "that", "here", "screen", "page", "window", "app"];
 #[rustfmt::skip]
 const WORK: &[&str] = &[
     "start", "work", "working", "make", "create", "find", "research", "prepare", "finish", "build", "design", "edit", "render",
-    "export", "organize", "summarize", "compare", "translate", "collect", "clean", "fix",
+    "export", "organize", "summarize", "compare", "translate", "collect", "clean", "fix", "explain", "remind", "print", "reload",
+    "google", "calculate", "order", "sort", "log", "continue", "define", "list", "count", "schedule", "hide",
 ];
 
 fn pattern(parts: &[&str]) -> Regex {

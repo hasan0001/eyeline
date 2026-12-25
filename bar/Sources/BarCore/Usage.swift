@@ -1,11 +1,26 @@
 import Foundation
 
-/// When the small model does the talk. The chosen one always does the big jobs.
+/// When the small model does the talk.
 public enum Saving: String, Sendable, Codable {
-    case never, whenNearlyFull, always
+    /// With a small plan always, and with a large one when it gets full.
+    case automatic
+    case never, always
+
+    /// `kept`: what was chosen earlier. Before there was `automatic` one could choose "when the plan is 90 % used".
+    public init(kept: String?) { self = kept.flatMap(Saving.init) ?? .automatic }
 
     /// For the person to read, before they choose it.
-    public static let meaning = "A small model talks. It uses much less, and now and then it misses a step."
+    public static let meaning = "Saving: a small model does it, and uses about ten times less."
+}
+
+/// What the person pays for, as their AI's own program tells it.
+public struct Account: Sendable, Equatable, Codable {
+    /// "ChatGPT Plus"
+    public var name: String
+    /// A talk with a large model would use it up within the hour.
+    public var isSmall: Bool
+
+    public init(name: String, isSmall: Bool) { (self.name, self.isSmall) = (name, isSmall) }
 }
 
 /// How much the person uses Eyeline, and how full their plan is. The plan is what the AI's own program tells: everything that
@@ -24,11 +39,15 @@ public struct Usage: Codable, Equatable, Sendable {
     private var days: [String: Day] = [:]
     /// By the name of the AI.
     private var plans: [String: [Window]] = [:]
-    /// The ends of the windows of which it has been said that they are nearly full.
+    /// By the name of the AI. Kept, so that the right model talks from the first word on.
+    private var accounts: [String: Account]?
+    /// The accounts of which it has been said that Eyeline saves for them.
+    private var saidSaves: [String]?
+    /// The windows of which it has been said how full they are: their ends, and with a half, that they are half full.
     private var said: [Double] = []
 
-    /// In percent.
-    static let nearlyFull = 90.0
+    /// In percent. From `full` on it saves with every plan.
+    static let half = 50.0, full = 75.0, nearlyFull = 90.0
 
     public init() {}
 
@@ -45,27 +64,42 @@ public struct Usage: Codable, Equatable, Sendable {
 
     mutating func sentAgain(now: Date = .now) { days[Self.name(now), default: Day()].again += 1 }
 
-    /// Gives what is to be said, once for each window that is nearly full.
+    /// Gives what is to be said: once for each window that is half used, and once more when it is nearly full.
     public mutating func learn(_ plan: [Window], of mind: String, _ saving: Saving, canSave: Bool, now: Date = .now) -> String? {
         plans[mind] = plan
         said = said.filter { $0 > now.timeIntervalSince1970 }
-        guard let window = Self.full(plan, now).first(where: { !said.contains($0.until ?? 0) }), let until = window.until else { return nil }
-        said.append(until)
-        let used = "Your \(mind) plan is \(Int(window.used)) percent used for \(window.hours == 168 ? "this week" : "these \(window.hours) hours"), until \(Self.spoken(until, now))."
-        switch saving {
-        case _ where !canSave: return used
-        case .never: return used + " If you switch on Save usage in my menu, I use much less, but now and then I miss a step."
-        case .whenNearlyFull: return used + " I save usage until then."
-        case .always: return used + " I am saving usage already."
+        // Half a week is no news, and half of five hours is.
+        let marks = plan.compactMap { window -> (Window, Double, Double)? in
+            guard let until = window.until, until > now.timeIntervalSince1970 else { return nil }
+            if window.used >= Self.nearlyFull { return (window, until, until) }
+            return window.used >= Self.half && window.hours < 168 ? (window, until, until + 0.5) : nil
         }
+        guard let (window, until, mark) = marks.first(where: { !said.contains($0.2) }) else { return nil }
+        said += [mark, until + 0.5]
+        let used = "Your \(mind) plan is \(Int(window.used)) percent used for \(window.hours == 168 ? "this week" : "these \(window.hours) hours"), until \(Self.spoken(until, now))."
+        guard canSave else { return used }
+        if saves(mind, saving, now: now) { return used + " I am saving usage already." }
+        return saving == .never ? used + " If you let me save usage, in my menu under Usage, I use much less." : used
+    }
+
+    /// Gives what is to be said, once for each account for which Eyeline saves by itself. Nil: its program does not know the plan, so
+    /// what was known of an older one is over.
+    public mutating func learn(_ account: Account?, of mind: String, _ saving: Saving, canSave: Bool) -> String? {
+        accounts = accounts ?? [:]
+        accounts![mind] = account
+        guard let account, account.isSmall, canSave, saving == .automatic, saidSaves?.contains(account.name) != true else { return nil }
+        saidSaves = (saidSaves ?? []) + [account.name]
+        return "\(account.name) is a small plan, so I use a small model, which makes it last about ten times longer. You can change that in my menu, under Usage."
     }
 
     func saves(_ mind: String, _ saving: Saving, now: Date = .now) -> Bool {
-        saving == .always || (saving == .whenNearlyFull && !Self.full(plans[mind] ?? [], now).isEmpty)
-    }
-
-    private static func full(_ plan: [Window], _ now: Date) -> [Window] {
-        plan.filter { $0.used >= nearlyFull && ($0.until ?? 0) > now.timeIntervalSince1970 }
+        switch saving {
+        case .always: true
+        case .never: false
+        case .automatic:
+            accounts?[mind]?.isSmall == true
+                || (plans[mind] ?? []).contains { $0.used >= Self.full && ($0.until ?? 0) > now.timeIntervalSince1970 }
+        }
     }
 
     // MARK: For the person to read
@@ -81,7 +115,7 @@ public struct Usage: Codable, Equatable, Sendable {
         }
         let all = [today(mind, now: now), Self.text("In 7 days", Self.week(now).compactMap { days[$0] }, mind)]
         if windows.isEmpty { return all + ["\(mind) has not told how full your plan is"] }
-        return all + ["Your \(mind) plan, with everything that uses it:"] + windows
+        return all + ["\(accounts?[mind]?.name ?? "Your \(mind) plan"), with everything that uses it:"] + windows
     }
 
     private static func text(_ when: String, _ days: [Day], _ mind: String) -> String {

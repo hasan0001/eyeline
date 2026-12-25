@@ -63,8 +63,10 @@ let names = [
         calls.start()
         conversation.setWorksAlone(UserDefaults.standard.bool(forKey: "worksAlone"))
         conversation.onWorksAlone = { UserDefaults.standard.set($0, forKey: "worksAlone") }
-        conversation.setSaving(UserDefaults.standard.string(forKey: "savesUsage").flatMap(Saving.init) ?? .never)
-        conversation.onSaving = { UserDefaults.standard.set($0.rawValue, forKey: "savesUsage") }
+        // Before it saved by itself, "never" was only what nobody had changed. So of the old choice only "always" counts.
+        let old = UserDefaults.standard.string(forKey: "savesUsage") == "always" ? "always" : nil
+        conversation.setSaving(Saving(kept: UserDefaults.standard.string(forKey: "saving") ?? old))
+        conversation.onSaving = { UserDefaults.standard.set($0.rawValue, forKey: "saving") }
     }
 
     /// Does all of it start from where it is installed? Nothing listens, speaks or asks an AI meanwhile.

@@ -14,6 +14,9 @@ pub(crate) const CONTROLS: &str = "\n(What act can use now";
 /// The same for an app that they have named and that is not in front. It stands under the other list.
 pub(crate) const ELSEWHERE: &str = "\n(And in ";
 
+/// How the eye begins to say that a sentence was perhaps not for the AI. It stands at the end.
+pub(crate) const PERHAPS: &str = "\n(This does not sound like an order.";
+
 /// For a tool of Eyeline's own. `input` is what the AI gives it.
 pub(crate) fn eyeline(tool: &str, input: &Value) -> String {
     match tool {

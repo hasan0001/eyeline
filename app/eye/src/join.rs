@@ -407,6 +407,7 @@ fn shown(state: &BarState) -> State {
         saving: state.saving,
         is_aside: state.is_aside,
         is_in_call: state.is_in_call,
+        is_unsure: state.is_unsure,
         knows_owner: state.knows_owner,
         has_learnt: state.has_learnt,
         tasks: state.tasks.clone(),
@@ -788,6 +789,12 @@ mod tests {
         eye.joined.act(use_it("claude", "opus"));
         eye.world.wait_for("ears open");
         assert_eq!(eye.world.log.lock().expect("a log")[0], "made claude opus");
+    }
+
+    #[test]
+    fn the_windows_hear_that_it_was_not_sure() {
+        let state = |is_unsure| shown(&BarState { is_unsure, ..BarState::default() });
+        assert!(state(true).is_unsure && !state(false).is_unsure);
     }
 
     #[test]

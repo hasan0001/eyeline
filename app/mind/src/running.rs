@@ -1,6 +1,7 @@
 use crate::child::Life;
 use parts::{Mind, Order};
 use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -17,6 +18,8 @@ pub(crate) enum Event {
     SignedIn(bool),
     /// The same when they have not, and the AI's program has said why.
     TurnedAway(String),
+    /// The list of models that `codex debug models` writes, made ready, if there is one.
+    Listed(Option<PathBuf>),
     /// Nobody needs the mind any more.
     Over,
 }
@@ -30,6 +33,7 @@ pub(crate) trait Adapter {
     fn ready(&mut self, _id: &str, _said: &str) {}
     fn signed_in(&mut self, _is_in: bool) {}
     fn turned_away(&mut self, _why: &str) {}
+    fn listed(&mut self, _models: Option<PathBuf>) {}
     /// How long it waits for an answer of the program. When that time comes, `late` is called.
     fn limit(&self) -> Option<Instant> {
         None
@@ -66,6 +70,7 @@ impl Running {
                     Ok(Event::Ready(id, said)) => adapter.ready(&id, &said),
                     Ok(Event::SignedIn(is_in)) => adapter.signed_in(is_in),
                     Ok(Event::TurnedAway(why)) => adapter.turned_away(&why),
+                    Ok(Event::Listed(models)) => adapter.listed(models),
                     Ok(Event::Said(..) | Event::Ended(_)) => {}
                     Err(RecvTimeoutError::Timeout) if adapter.limit().is_some_and(|limit| limit <= Instant::now()) => {
                         adapter.late();

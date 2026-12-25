@@ -47,23 +47,51 @@ pub fn has(list: &[&str], word: &str) -> bool {
     list.contains(&word)
 }
 
-/// How many words these phrases take at the beginning, the longest one first.
+/// How many words these phrases take at the beginning, the longest one first. In a phrase "a|the" is one of the two, and
+/// "new?" can be missing.
 pub fn begins(words: &[Word], phrases: &[&str]) -> Option<usize> {
-    let fits = phrases.iter().filter_map(|phrase| {
-        let phrase: Vec<&str> = phrase.split(' ').collect();
-        let is_it = words.len() >= phrase.len() && words.iter().zip(&phrase).all(|(word, own)| word.plain == **own);
-        is_it.then_some(phrase.len())
-    });
-    fits.max()
+    phrases.iter().filter_map(|phrase| takes(words, Some(phrase))).max()
 }
 
 /// One of these phrases begins like all of these words, and goes on.
 pub fn could_be(words: &[Word], phrases: &[&str]) -> bool {
-    let is_it = |phrase: &&str| {
-        let mut own = phrase.split(' ');
-        words.iter().all(|word| own.next() == Some(word.plain.as_str())) && own.next().is_some()
+    phrases.iter().any(|phrase| goes_on(words, Some(phrase)))
+}
+
+/// The first word of a phrase, and what is left of it.
+fn parted(phrase: &str) -> (&str, Option<&str>) {
+    phrase.split_once(' ').map_or((phrase, None), |(own, rest)| (own, Some(rest)))
+}
+
+fn takes(words: &[Word], phrase: Option<&str>) -> Option<usize> {
+    let Some((own, rest)) = phrase.map(parted) else { return Some(0) };
+    let with = words.first().filter(|word| is_one(word, own)).and_then(|_| takes(&words[1..], rest));
+    let without = if own.ends_with('?') { takes(words, rest) } else { None };
+    with.map(|count| count + 1).max(without)
+}
+
+fn goes_on(words: &[Word], phrase: Option<&str>) -> bool {
+    let (Some(word), Some((own, rest))) = (words.first(), phrase.map(parted)) else {
+        return words.is_empty() && phrase.is_some();
     };
-    phrases.iter().any(is_it)
+    (is_one(word, own) && goes_on(&words[1..], rest)) || (own.ends_with('?') && goes_on(words, rest))
+}
+
+fn is_one(word: &Word, own: &str) -> bool {
+    own.trim_end_matches('?').split('|').any(|own| own == word.plain)
+}
+
+/// The same without "um" and "uh". The comma around one says nothing: "open, um, YouTube".
+pub fn fluent(words: Vec<Word>) -> Vec<Word> {
+    let mut said: Vec<Word> = Vec::with_capacity(words.len());
+    for word in words {
+        if !has(HESITATES, &word.plain) || word.ends_sentence {
+            said.push(word);
+        } else if let Some(before) = said.last_mut() {
+            before.ends = before.ends_sentence;
+        }
+    }
+    said
 }
 
 /// So many of the first words are only politeness, and whether they ask for something politely.
@@ -98,9 +126,17 @@ pub fn links(words: &[Word]) -> usize {
 const LEAD_INS: &[&str] = &[
     "okay", "ok", "hey", "please", "eyeline", "claude", "codex", "now", "just", "um", "uh", "so", "alright", "well", "yes", "yeah",
     "and", "then", "also", "first", "quickly", "can you", "could you", "would you", "will you", "i want you to", "i need you to",
-    "i would like you to", "id like you to", "go ahead and", "lets",
+    "i would like you to", "id like you to", "go ahead and", "lets", "go ahead", "go and", "can we", "could we", "kindly", "oh", "hi",
+    "hello", "all right",
 ];
-const TAILS: &[&str] = &["please", "now", "for me", "thanks", "thank you", "quickly", "okay", "right now"];
+#[rustfmt::skip]
+const TAILS: &[&str] = &[
+    "please", "now", "for me", "thanks", "thank you", "quickly", "okay", "right now", "ok", "alright", "real quick", "right away",
+    "straight away", "thanks a lot", "thank you very much", "thank you so much", "if you can", "if you could", "if possible",
+    "if you dont mind", "will you", "would you", "can you", "could you", "um", "uh", "eyeline", "claude", "codex",
+];
+/// Somebody thinks, and says nothing.
+const HESITATES: &[&str] = &["um", "uh", "uhm", "umm", "uhh", "erm", "ehm", "hmm"];
 pub const LINKS: &[&str] = &["and", "then", "also"];
 pub const ARTICLES: &[&str] = &["the", "my", "a", "an", "our"];
 

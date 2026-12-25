@@ -84,6 +84,8 @@ public enum Thought: Sendable, Equatable {
     case askedNoMore(id: String)
     /// Everything that goes on in the background now.
     case background([Errand])
+    /// What they pay for, when their program tells it. It comes before the first answer.
+    case account(Account?)
     /// How full the person's plan is, when their program tells it. Everything that uses the plan counts, not only the eye.
     case plan([Window])
     /// The order is carried out and they have been told so. The AI may still have a last look by itself, until `done`. When it
@@ -138,7 +140,7 @@ public struct Errand: Sendable, Equatable, Identifiable, Decodable {
     func release()
     /// The person wants no questions: the bar says yes to all of them.
     var worksAlone: Bool { get set }
-    /// The small model does the talk, and the chosen one only the big jobs. It counts from the next sentence on.
+    /// The small model is used instead of the chosen one. It counts from the next sentence on.
     var savesUsage: Bool { get set }
     /// Eyeline knows a small model for it.
     var canSaveUsage: Bool { get }

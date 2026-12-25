@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod everyday;
+
 fn read(text: &str, is_over: bool, world: &Told) -> Reading {
     super::read(text, is_over, world, &Routines::default())
 }
@@ -21,12 +23,20 @@ impl World for Told {
         self.apps.iter().any(|app| app.eq_ignore_ascii_case(name))
     }
 
+    fn is_running(&self, name: &str) -> bool {
+        self.is_app(name)
+    }
+
     fn files(&self, name: &str) -> Found {
         files::find(name, PATIENCE)
     }
 
     fn is_folder(&self, path: &Path) -> bool {
         path.extension().is_none()
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        Some("/Users/ann".into())
     }
 }
 

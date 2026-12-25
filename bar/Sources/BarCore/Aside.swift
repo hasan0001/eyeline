@@ -20,6 +20,22 @@ enum Aside {
         return rest.allSatisfy(fillers.contains) || said.contains(back)
     }
 
+    /// It sounds as if it was said to Eyeline, though other people talk too: an order, a request, or a question about what is on the
+    /// screen. The words are English, so nobody can say that of another language, and it counts.
+    static func isMeant(_ text: String) -> Bool {
+        if callsByName(text) || meansStop(text) || text.unicodeScalars.contains(where: { $0.properties.isAlphabetic && $0.value > 0x24F }) { return true }
+        let said = Array(words(text).drop(while: leads.contains))
+        guard let first = said.first else { return false }
+        if requests.contains(where: said.starts(with:)) || Reflexes.orders.contains(first) || work.contains(first) { return true }
+        return asking.contains(first.replacing("'s", with: "")) && !onScreen.isDisjoint(with: said)
+    }
+
+    /// "Okay, great, thank you."
+    static func isThanks(_ text: String) -> Bool {
+        let said = afterName(text) ?? words(text)
+        return !said.isEmpty && said.allSatisfy(thanks.contains) && !said.allSatisfy(["you", "so", "it", "very", "that's", "well"].contains)
+    }
+
     /// "Eyeline?" and nothing else.
     static func isOnlyItsName(_ text: String) -> Bool { afterName(text)?.allSatisfy(fillers.contains) ?? false }
 
@@ -55,9 +71,25 @@ enum Aside {
     private static let fillers: Set = [
         "hey", "hi", "hello", "okay", "ok", "yo", "please", "now", "um", "uh", "so", "and", "yes", "yeah", "there", "are", "you", "again", "eyeline",
     ]
+    /// What an order can begin with. Unlike in `fillers`, "you" and "are" are no part of these: "You look tired" is for a friend.
+    private static let leads: Set = [
+        "hey", "hi", "hello", "okay", "ok", "yo", "please", "now", "um", "uh", "so", "and", "yes", "yeah", "well", "alright", "right", "then",
+        "just", "also", "first", "next",
+    ]
+    private static let requests = [
+        ["can", "you"], ["could", "you"], ["would", "you"], ["will", "you"], ["i", "want", "you", "to"], ["i", "need", "you", "to"],
+        ["i'd", "like", "you", "to"], ["i", "would", "like", "you", "to"], ["let's"], ["help", "me"], ["show", "me"], ["tell", "me"],
+    ]
+    private static let thanks: Set = [
+        "thanks", "thank", "you", "okay", "ok", "nice", "cool", "great", "good", "perfect", "awesome", "wonderful", "super", "fine", "alright", "so", "very",
+        "much", "that's", "it", "job", "well", "done", "lovely", "excellent", "hey", "a", "lot",
+    ]
+    private static let asking: Set = ["what", "where", "which", "who", "how", "when", "why", "is", "are", "does", "do"]
+    private static let onScreen: Set = ["this", "that", "here", "screen", "page", "window", "app"]
     private static let work: Set = [
         "start", "work", "working", "make", "create", "find", "research", "prepare", "finish", "build", "design", "edit", "render", "export",
-        "organize", "summarize", "compare", "translate", "collect", "clean", "fix",
+        "organize", "summarize", "compare", "translate", "collect", "clean", "fix", "explain", "remind", "print", "reload", "google", "calculate", "order",
+        "sort", "log", "continue", "define", "list", "count", "schedule", "hide",
     ]
 
     private static func pattern(_ text: String) -> Regex<AnyRegexOutput> { try! Regex(text) }

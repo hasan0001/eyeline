@@ -190,16 +190,20 @@ pub fn renew_cameras(menu: &mut [Entry], eyes: &Eyes) -> Option<usize> {
 fn usage(state: &State) -> Entry {
     let mut entries: Vec<_> = state.usage.iter().cloned().map(Entry::Reads).collect();
     if let Some(now) = state.saving {
-        let saves = |name: &str, saving| {
-            let next = if now == saving { Saving::Never } else { saving };
-            Entry::Does { name: name.into(), is_on: now == saving, is_grey: false, pick: Pick::Save(next) }
+        let saves = |name: &str, saving| Entry::Does {
+            name: name.into(),
+            is_on: now == saving,
+            is_grey: false,
+            pick: Pick::Save(saving),
         };
         entries.extend([
             Entry::Gap,
-            saves("Save usage", Saving::Always),
-            saves("Save usage when the plan is 90 % used", Saving::WhenNearlyFull),
-            Entry::Reads("A small model talks. It uses much less,".into()),
-            Entry::Reads("and now and then it misses a step.".into()),
+            saves("Save usage by itself", Saving::Automatic),
+            saves("Always save usage", Saving::Always),
+            saves("Never save usage", Saving::Never),
+            // One sentence, in lines that the menu has room for.
+            Entry::Reads("Saving: a small model does it,".into()),
+            Entry::Reads("and uses about ten times less.".into()),
         ]);
     }
     let now = if state.saving.is_some_and(|saving| saving == Saving::Always) { "Saving" } else { "" };
@@ -506,9 +510,23 @@ mod tests {
         };
         let menu = list(Some(Saving::Never));
         assert!(menu.contains("Usage >") && menu.contains("Today: 81 orders\n"), "{menu}");
-        assert!(menu.contains("        Save usage\n") && menu.contains("now and then it misses a step"), "{menu}");
-        assert!(list(Some(Saving::Always)).contains("[x] Save usage\n"));
-        assert!(!list(None).contains("Save usage"), "there is no small model");
+        assert!(menu.contains("and uses about ten times less."), "{menu}");
+        let names = ["Save usage by itself", "Always save usage", "Never save usage"];
+        for (at, saving) in [Saving::Automatic, Saving::Always, Saving::Never].into_iter().enumerate() {
+            let menu = list(Some(saving));
+            let marks = names.map(|name| menu.contains(&format!("[x] {name}\n")));
+            assert_eq!(marks, std::array::from_fn(|index| index == at), "one mark: {menu}");
+        }
+        assert!(!list(None).contains("ave usage"), "there is no small model");
+    }
+
+    /// What does not fit ends in dots.
+    #[test]
+    fn what_saving_means_can_be_read_to_its_end() {
+        let state = State { saving: Some(Saving::Automatic), ..State::default() };
+        let Entry::Opens { entries, .. } = usage(&state) else { panic!("it opens a menu") };
+        let list = List::new(&entries, Taste::default(), 900.0);
+        assert!(list.size().0 < MOST, "{}", list.size().0);
     }
 
     #[test]

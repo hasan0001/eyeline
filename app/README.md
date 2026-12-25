@@ -57,6 +57,12 @@ one JSON value a line.
   ones from the steps of the AI. `core/src/reactions.rs` asks in the pause and carries out what comes back. The AI gets the sentence
   as before when the engine does not know it, and begins to think without the answer when that takes longer than 80 ms. The words go
   only to the engine on this computer. An older engine is not asked.
+- A small plan lasts: with one, or once a window of any plan is 75 % used, a small model does everything, and nothing is sent before a
+  sentence is over. When the AI has had nothing to say a few times, a film is on or friends are there: then only what sounds like an
+  order is sent, and at last only what is said to Eyeline's name. The person can choose otherwise in the menu (`core/src/usage.rs`,
+  `worth` in `core/src/conversation.rs`).
+- ChatGPT looks things up on the web in a second conversation, which has no hands and runs no commands, whatever a page may want
+  (`look_up` in `mind/src/codex.rs`).
 - Only the person switches on clicking and "Work without asking". No AI can do it, nor click Eyeline's own windows.
 - Passwords are never typed.
 - At rest it costs nothing one can feel: no polling, nothing drawn while nothing changes.

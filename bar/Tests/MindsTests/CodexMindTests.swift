@@ -44,6 +44,33 @@ import Testing
         #expect(servers["eyeline"]?["tools"] as? [String: [String: String]] == ["act": ["approval_mode": "prompt"]])
     }
 
+    /// All that Codex would tell its model before the person has said anything, and that the person pays for.
+    @Test func aConversationBeginsWithFewWords() async throws {
+        let codex = try StandIn(ready, models: #"{"models":[{"slug":"a","tool_mode":"code_mode_only","experimental_supported_tools":["clock"],"priority":1}]}"#)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        let thread = try #require(codex.heard("thread/start").first), config = try #require(thread["config"] as? [String: Any])
+        #expect(config["include_permissions_instructions"] as? Bool == false && config["include_environment_context"] as? Bool == false)
+        let notes = try #require(thread["developerInstructions"] as? String)
+        #expect(notes.contains("require_escalated") && notes.contains(codex.folder.path), "it still knows how to ask for a command")
+
+        let list = try Data(contentsOf: URL(filePath: try #require(config["model_catalog_json"] as? String)))
+        let model = try #require((JSONSerialization.jsonObject(with: list) as? [String: [[String: Any]]])?["models"]?.first)
+        #expect(model["slug"] as? String == "a" && model["priority"] as? Int == 1)
+        #expect(model["tool_mode"] == nil && (model["experimental_supported_tools"] as? [String])?.isEmpty == true)
+    }
+
+    @Test func beginsWithoutTheListOfModelsWhenCodexDoesNotTakeIt() async throws {
+        let codex = try StandIn(ready.replacing("< thread*start", with: """
+            < thread*start
+            > {"id":ID,"error":{"code":-32600,"message":"failed to load configuration"}}
+            < thread*start
+            """), models: #"{"models":[{"slug":"a"}]}"#)
+        codex.mind.start()
+        #expect(await codex.thoughts(until: .ready) == [.ready])
+        #expect(codex.heard("thread/start").map { ($0["config"] as? [String: Any])?["model_catalog_json"] != nil } == [true, false])
+    }
+
     @Test func knowsItsNotesAndChangesThemWithoutAQuestion() async throws {
         let codex = try StandIn("""
             \(ready)
@@ -116,7 +143,7 @@ import Testing
         let codex = try StandIn("""
             \(ready)
             \(Self.turn("A", says: "Yes.", long: 14000))
-            \(Self.turn("B", says: "Sent.", long: 30000))
+            \(Self.turn("B", says: "Sent.", long: 41000))
             \(Self.another)
             \(Self.turn("C", says: "At ten.", long: 14000))
             """)
@@ -141,17 +168,36 @@ import Testing
     @Test func theSmallModelDoesTheTalkWhileUsageIsSaved() async throws {
         let codex = try StandIn("""
             \(ready)
-            \(Self.another)
             \(Self.turn("A", says: "Yes.", long: 14000))
+            \(Self.another)
+            \(Self.turn("B", says: "Yes.", long: 14000))
             """)
         codex.mind.start()
         _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "hello"))
+        _ = await codex.thoughts(until: .done)
         codex.mind.savesUsage = true
         _ = await codex.thoughts(until: Self.isThere)
         #expect(codex.heard("thread/start").map { $0["model"] as? String } == [Choices.codex[0].id, CodexMind.small])
         codex.mind.tell(Message(text: "hello"))
         _ = await codex.thoughts(until: .done)
-        #expect(codex.heard("turn/start").first?["threadId"] as? String == "U")
+        #expect(turns(codex) == ["T", "U"])
+    }
+
+    @Test func saysWhatThePlanIsBeforeItsFirstConversation() async throws {
+        let codex = try StandIn(ready.replacing(#""account":{"type":"chatgpt"}"#, with: #""account":{"type":"chatgpt","planType":"plus"}"#))
+        // As the talk does it, which knows the model before the first conversation begins.
+        let think = codex.mind.onThought
+        codex.mind.onThought = { [mind = codex.mind] in
+            if case .account(let account) = $0 { mind.savesUsage = account?.isSmall == true }
+            think?($0)
+        }
+        codex.mind.start()
+        #expect(await codex.thoughts(until: .ready) == [.account(Account(name: "ChatGPT Plus", isSmall: true)), .ready])
+        let thread = try #require(codex.heard("thread/start").first)
+        #expect(thread["model"] as? String == CodexMind.small)
+        #expect((thread["config"] as? [String: Any])?["model_reasoning_effort"] as? String == "high")
+        #expect(!codex.mind.hold(), "half a sentence costs as much as a whole one")
     }
 
     @Test func tellsHowFullThePlanIs() async throws {
@@ -169,6 +215,60 @@ import Testing
         codex.mind.tell(Message(text: "hello"))
         let plan = [Window(hours: 5, used: 40, until: 1_800_000_000), Window(hours: 168, used: 7, until: 1_800_400_000)]
         #expect(await codex.thoughts(until: .done) == [.plan(plan), .done])
+    }
+
+    /// What it was asked for with each answer: the conversation, and another model.
+    private func turns(_ codex: StandIn) -> [String] {
+        codex.heard("turn/start").map { turn in ["threadId", "model", "effort"].compactMap { turn[$0] as? String }.joined(separator: " ") }
+    }
+
+    /// The plan is known only after the conversation has begun.
+    @Test func whereNothingWasSaidYetTheRightModelComesWithTheFirstSentence() async throws {
+        let codex = try StandIn("\(ready)\n\(Self.turn("A", says: "Yes.", long: 14000))\n\(Self.turn("B", says: "Sent.", long: 15000))")
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.savesUsage = true
+        for text in ["Open the chat", "Write to Kim"] {
+            codex.mind.tell(Message(text: text))
+            _ = await codex.thoughts(until: .done)
+        }
+        #expect(turns(codex) == ["T \(CodexMind.small) high", "T"], "it stays the small one")
+        #expect(codex.heard("thread/start").count == 1, "a new conversation would have to read the instructions again")
+    }
+
+    @Test func whoeverChangesTheirMindGetsTheChosenModel() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            \(Self.turn("A", says: "Yes.", long: 14000))
+            \(Self.another)
+            < unsubscribe
+            \(Self.turn("B", says: "Sent.", long: 15000))
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Open the chat"))
+        _ = await codex.thoughts(until: .done)
+        codex.mind.savesUsage = true
+        _ = await codex.thoughts(until: Self.isThere)
+        codex.mind.savesUsage = false
+        codex.mind.tell(Message(text: "Write to Kim"))
+        _ = await codex.thoughts(until: .done)
+        #expect(turns(codex) == ["T", "T"], "not in the one that was made for the small model")
+    }
+
+    /// An update names only what has changed.
+    @Test func aFullWeekIsNotForgotten() async throws {
+        let five = #""primary":{"usedPercent":40,"windowDurationMins":300,"resetsAt":1800000000}"#
+        let week = #""secondary":{"usedPercent":80,"windowDurationMins":10080,"resetsAt":1800400000}"#
+        let later = five.replacing("40", with: "41")
+        let codex = try StandIn("""
+            \(ready)
+            > {"method":"account/rateLimits/updated","params":{"rateLimits":{\(five),\(week)}}}
+            > {"method":"account/rateLimits/updated","params":{"rateLimits":{\(later),"secondary":null}}}
+            """)
+        codex.mind.start()
+        let plan = [Window(hours: 5, used: 41, until: 1_800_000_000), Window(hours: 168, used: 80, until: 1_800_400_000)]
+        #expect(await codex.thoughts(until: .plan(plan)).last == .plan(plan))
     }
 
     @Test func hearsThatItMayWorkAlone() async throws {
@@ -214,7 +314,7 @@ import Testing
         (#""type":"mcpToolCall","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"click","x":979,"y":674}]}"#, "Clicking"),
         (#""type":"mcpToolCall","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"wait","ms":9},{"type":"type","text":"hi"}]}"#, "Typing"),
         (#""type":"mcpToolCall","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"open_app","app":"Safari"}]}"#, "Opening Safari"),
-        (#""type":"webSearch","query":"","action":null"#, "Searching the web"),
+        (#""type":"dynamicToolCall","tool":"search_web","arguments":{"question":"Who won?"}"#, "Searching the web"),
         (#""type":"commandExecution","command":"ls","processId":"7","commandActions":[{"type":"listFiles","command":"ls"}]"#, "Reading files"),
         (#""type":"commandExecution","command":"make","processId":"7","commandActions":[{"type":"unknown","command":"make"}]"#, "Running a command"),
     ])
@@ -229,6 +329,72 @@ import Testing
         _ = await codex.thoughts(until: .ready)
         codex.mind.tell(Message(text: "Go."))
         #expect(await codex.thoughts(until: .doing(words)) == [.doing(words)])
+    }
+
+    /// It wants to know something from the web, and a second conversation begins for that.
+    private static let searches = """
+        \(ready)
+        < turn*start
+        > {"method":"turn/started","params":{"threadId":"T","turn":{"id":"A","status":"inProgress"}}}
+        > {"method":"item/tool/call","id":7,"params":{"threadId":"T","turnId":"A","callId":"c","tool":"search_web","arguments":{"question":"Who won?"}}}
+        < thread*start
+        > {"id":ID,"result":{"thread":{"id":"S"}}}
+        < turn*start
+        > {"method":"turn/started","params":{"threadId":"S","turn":{"id":"B","status":"inProgress"}}}
+        > {"method":"item/agentMessage/delta","params":{"threadId":"S","turnId":"B","itemId":"m1","delta":"The reds"}}
+        """
+
+    @Test(arguments: [true, false]) func looksUpTheWebInAConversationOfItsOwn(isFound: Bool) async throws {
+        let codex = try StandIn("""
+            \(Self.searches)
+            \(isFound ? #"> {"method":"item/completed","params":{"threadId":"S","turnId":"B","item":{"type":"agentMessage","id":"m1","text":"The reds won."}}}"# : "")
+            > {"method":"turn/completed","params":{"threadId":"S","turn":{"id":"B","status":"\(isFound ? "completed" : "failed")","error":\(isFound ? "null" : #"{"message":"No network."}"#)}}}
+            < contentItems
+            > {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m2","delta":"The reds."}}
+            > {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","error":null}}}
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Who won?"))
+        #expect(await codex.thoughts(until: .done) == [.saying("The reds."), .done], "what the second one writes is not for the person")
+
+        let result = try #require(codex.results.first { $0["contentItems"] != nil }), text = (result["contentItems"] as? [[String: Any]])?.first?["text"]
+        #expect(result["success"] as? Bool == isFound)
+        #expect(text as? String == (isFound ? "The reds won." : "The search did not work: No network."))
+        #expect(codex.heard("thread/unsubscribe").map { $0["threadId"] as? String } == ["S"])
+
+        let threads = codex.heard("thread/start"), configs = threads.compactMap { $0["config"] as? [String: Any] }
+        #expect(configs.map { $0["web_search"] as? String } == ["disabled", "live"])
+        #expect((threads[0]["dynamicTools"] as? [[String: Any]])?.map { $0["name"] as? String } == ["search_web"] && threads[1]["dynamicTools"] == nil)
+        // A web page can want something from it, but it can do nothing.
+        #expect((configs[1]["mcp_servers"] as? [String: [String: Bool]]) == ["eyeline": ["enabled": false], "figma": ["enabled": false]])
+        #expect((configs[1]["features"] as? [String: Bool])?["shell_tool"] == false && threads[1]["approvalPolicy"] as? String == "never")
+    }
+
+    /// Also when they say stop before the search has quite begun.
+    @Test(arguments: [true, false]) func aSearchEndsWithTheAnswerThatWantedIt(hasBegun: Bool) async throws {
+        let isBeginning = #"> {"method":"turn/started","params":{"threadId":"S","turn":{"id":"B","status":"inProgress"}}}"#
+        let news = #"> {"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":1,"windowDurationMins":300}}}}"#
+        let codex = try StandIn("""
+            \(hasBegun ? Self.searches : Self.searches.components(separatedBy: isBeginning)[0])
+            \(news)
+            < turn*interrupt
+            \(hasBegun ? "" : isBeginning)
+            < "S"
+            > {"method":"item/completed","params":{"threadId":"S","turnId":"B","item":{"type":"agentMessage","id":"m1","text":"The reds won."}}}
+            > {"method":"turn/completed","params":{"threadId":"S","turn":{"id":"B","status":"interrupted","error":null}}}
+            < unsubscribe
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Who won?"))
+        _ = await codex.thoughts(until: Self.isThere)
+        codex.mind.interrupt()
+        #expect(await codex.thoughts(until: .done) == [.done])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(codex.heard("turn/interrupt").map { $0["turnId"] as? String } == ["A", "B"])
+        #expect(codex.heard("thread/unsubscribe").map { $0["threadId"] as? String } == ["S"])
+        #expect(!codex.results.contains { $0["contentItems"] != nil })
     }
 
     @Test(arguments: [(true, "accept"), (false, "decline")])
@@ -457,6 +623,18 @@ import Testing
         #expect(await codex.thoughts(until: .ready) == [.ready])
     }
 
+    @Test func saysThatItsHandsAreMissing() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            > {"method":"mcpServer/startupStatus/updated","params":{"name":"figma","status":"failed","error":"no such file"}}
+            > {"method":"mcpServer/startupStatus/updated","params":{"name":"eyeline","status":"starting"}}
+            > {"method":"mcpServer/startupStatus/updated","params":{"name":"eyeline","status":"failed","error":"no such file"}}
+            """)
+        codex.mind.start()
+        let failed = Thought.failed("Eyeline's hands did not start. Quit Eyeline and open it again.")
+        #expect(await codex.thoughts(until: failed) == [.ready, failed])
+    }
+
     @Test func saysThatNobodyIsSignedIn() async throws {
         let codex = try StandIn("""
             < initialize
@@ -540,6 +718,7 @@ private let sleeping = """
 
     private static let script = #"""
         cd "$(dirname "$0")"
+        [ "$1" = debug ] && exec cat list
         echo $$ > pid
         exec 3< recording
         while IFS= read -r step <&3; do
@@ -558,17 +737,20 @@ private let sleeping = """
         while IFS= read -r line; do printf '%s\n' "$line" >> heard; done
         """#
 
-    init(_ recording: String?) throws {
+    /// `models`: what `codex debug models` writes. Nil: this Codex does not know that.
+    init(_ recording: String?, models: String? = nil) throws {
         (stream, sink) = AsyncStream.makeStream()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var program = folder.appending(path: "codex")
         if let recording {
             try recording.replacing("MEMORY", with: folder.path + "/memory").appending("\n").write(to: folder.appending(path: "recording"), atomically: true, encoding: .utf8)
+            try models?.write(to: folder.appending(path: "list"), atomically: true, encoding: .utf8)
             program = try standIn("codex", in: folder, script: Self.script)
         }
         mind = CodexMind(eyeline: folder.appending(path: "connector/eyeline"), folder: folder, instructions: "Be brief.",
             memory: Memory(folder: folder.appending(path: "memory")), places: [program])
-        mind.onThought = { [sink] in sink.yield($0) }
+        // That the plan is not known is no news to most of them.
+        mind.onThought = { [sink] in if $0 != .account(nil) { sink.yield($0) } }
         Briefing.quiet = .milliseconds(50)
     }
 
@@ -604,6 +786,14 @@ private let sleeping = """
             if thought == last || thought == nothing { break }
         }
         return thoughts
+    }
+
+    /// What it has answered Codex.
+    var results: [[String: Any]] {
+        let lines = (try? String(contentsOf: folder.appending(path: "heard"), encoding: .utf8)) ?? ""
+        return lines.split(separator: "\n").compactMap {
+            (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["result"] as? [String: Any]
+        }
     }
 
     /// Its answers to what Codex wanted to do: "0 accept".

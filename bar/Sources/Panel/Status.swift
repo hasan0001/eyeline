@@ -24,6 +24,7 @@ extension Status {
         case .muted where isNews: self.init(text: "Muted")
         case .listening where isNews && state.isInCall: self.init(text: "In a call: say \u{201C}Eyeline\u{201D}")
         case .listening where isNews && state.isAside: self.init(text: "Say \u{201C}Eyeline\u{201D}")
+        case .listening where state.isUnsure: self.init(text: "Say \u{201C}Eyeline\u{201D} first")
         case .listening where isNews: self.init(text: "Listening")
         case .muted, .listening:
             if state.tasks.isEmpty { return nil }

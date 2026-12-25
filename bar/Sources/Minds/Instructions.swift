@@ -134,6 +134,8 @@ private let asked = """
 struct Briefing {
     var memory: Memory
     var worksAlone = false
+    /// A small model talks, and the plan is small or nearly used up.
+    var saves = false
     private var toldAlone = false
     /// How it was at the start of the AI's program.
     private var beganAlone = false
@@ -231,8 +233,9 @@ struct Briefing {
         isNoting = false
     }
 
-    /// Whether there is something to note: a job of some steps, or several small ones.
-    var wantsNote: Bool { isDue || steps >= 2 * Self.aJob }
+    /// Whether there is something to note: a job of some steps, or several small ones. A note is as dear as an order, so while it saves
+    /// only a job gets one.
+    var wantsNote: Bool { isDue || (!saves && steps >= 2 * Self.aJob) }
 
     /// What to tell the AI, so that it writes its note.
     mutating func note() -> String {

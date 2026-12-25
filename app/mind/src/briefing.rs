@@ -164,6 +164,8 @@ const QUESTIONS: [&str; 18] = [
 pub(crate) struct Briefing {
     pub memory: Memory,
     pub works_alone: bool,
+    /// The person's plan is small or nearly used up.
+    pub saves: bool,
     told_alone: bool,
     /// How it was at the start of the AI's program.
     began_alone: bool,
@@ -187,6 +189,7 @@ impl Briefing {
         Briefing {
             memory,
             works_alone: false,
+            saves: false,
             told_alone: false,
             began_alone: false,
             steps: 0,
@@ -271,9 +274,10 @@ impl Briefing {
         self.is_noting = false;
     }
 
-    /// Whether there is something to note: a job of some steps, or several small ones.
+    /// Whether there is something to note: a job of some steps, or several small ones. A note costs as much as an order, so while
+    /// it saves only a job gets one.
     pub fn wants_note(&self) -> bool {
-        self.is_due || self.steps >= 2 * JOB
+        self.is_due || (!self.saves && self.steps >= 2 * JOB)
     }
 
     /// What to tell the AI, so that it writes its note.

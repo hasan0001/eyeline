@@ -1,6 +1,6 @@
 //! What the person has chosen, in `eye.json` in Eyeline's folder.
 
-use parts::Choices;
+use parts::{Choices, Saving};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::io::{self, Write};
@@ -53,7 +53,14 @@ impl Store {
 
     /// With nothing to read, or nothing that can be read, everything has its default.
     pub fn read(&self) -> Kept {
-        std::fs::read(&self.0).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+        let text = std::fs::read(&self.0).unwrap_or_default();
+        let mut kept: Kept = serde_json::from_slice(&text).unwrap_or_default();
+        // An older Eyeline has kept it under another name. Of that only "always" was certainly chosen.
+        let is_new = serde_json::from_slice::<Value>(&text).is_ok_and(|all| all["save_usage"].is_string());
+        if !is_new && kept.rest.get("saving").is_some_and(|old| old == "always") {
+            kept.choices.saving = Saving::Always;
+        }
+        kept
     }
 
     /// All of it or nothing, even when the computer is switched off meanwhile.
@@ -138,6 +145,27 @@ mod tests {
         assert_eq!((kept.captions, kept.knows_alone, kept.asked_click, kept.screen), (false, true, false, None));
         std::fs::write(folder.0.join("eye.json"), "{}").expect("a file");
         assert_eq!(store.read(), Kept::default());
+    }
+
+    #[test]
+    fn of_the_old_choice_to_save_usage_only_always_counts() {
+        let folder = Folder::new("saving");
+        std::fs::create_dir_all(&folder.0).expect("a folder");
+        let store = Store::new(folder.0.clone());
+        for (file, saving) in [
+            (r#"{"voice":"zoey"}"#, Saving::Automatic),
+            (r#"{"voice":"zoey","saving":"never"}"#, Saving::Automatic),
+            (r#"{"voice":"zoey","saving":"when_nearly_full"}"#, Saving::Automatic),
+            (r#"{"voice":"zoey","saving":"always"}"#, Saving::Always),
+            (r#"{"voice":"zoey","saving":"always","save_usage":"never"}"#, Saving::Never),
+            (r#"{"voice":"zoey","saving":"always","save_usage":"automatic"}"#, Saving::Automatic),
+        ] {
+            std::fs::write(folder.0.join("eye.json"), file).expect("a file");
+            let kept = store.read();
+            assert_eq!((kept.choices.saving, kept.choices.voice.as_deref()), (saving, Some("zoey")), "{file}");
+            store.write(&kept).expect("it can be written");
+            assert_eq!(store.read().choices.saving, saving, "{file}");
+        }
     }
 
     #[test]

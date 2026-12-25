@@ -519,8 +519,9 @@ fn one_click_signs_in_and_what_was_said_is_not_lost() {
     bar.think([Thought::SignedIn(true)]);
     bar.rest();
     assert_eq!((shown(&bar), bar.outside().starts), ((SignIn::No, String::new()), 2));
+    bar.think([Thought::Ready]);
     assert_eq!(bar.outside().told_texts(), ["What is on my calendar?"]);
-    bar.think([Thought::Ready, saying("Two meetings. "), Thought::Done]);
+    bar.think([saying("Two meetings. "), Thought::Done]);
     assert_eq!(bar.outside().said, ["Two meetings."]);
 }
 
@@ -661,9 +662,11 @@ fn what_could_not_be_answered_is_said_again() {
     assert_eq!(bar.talk.state().mode, Mode::Listening);
     bar.tell(News::Retry);
     bar.rest();
+    assert!(bar.outside().told.is_empty(), "it is not there yet");
+    bar.think([Thought::Ready]);
     assert_eq!(bar.outside().told_texts(), ["What is this?"]);
     assert_eq!(bar.talk.state().problem, None);
-    bar.think([Thought::Ready, saying("The sea."), Thought::Done, Thought::Failed(text("Gone."))]);
+    bar.think([saying("The sea."), Thought::Done, Thought::Failed(text("Gone."))]);
     bar.tell(News::Retry);
     bar.rest();
     assert_eq!((bar.outside().told.len(), bar.outside().starts), (1, 3));

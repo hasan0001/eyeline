@@ -105,6 +105,27 @@ pub(crate) fn today() -> String {
     format!("{}, {} {day}, {year}", name(&DAYS, weekday), name(&MONTHS, month))
 }
 
+/// "Europe/Lisbon", or as Windows calls it: "GMT Standard Time". None when the system does not say.
+#[cfg(unix)]
+pub(crate) fn time_zone() -> Option<String> {
+    let linked = std::fs::read_link("/etc/localtime").ok();
+    let linked = linked.and_then(|to| Some(to.to_str()?.split_once("zoneinfo/")?.1.to_owned()));
+    // Some have a copy there and no link.
+    let named = || std::fs::read_to_string("/etc/timezone").ok().map(|name| name.trim().to_owned());
+    linked.or_else(named).filter(|name| !name.is_empty())
+}
+
+#[cfg(windows)]
+pub(crate) fn time_zone() -> Option<String> {
+    use windows_sys::Win32::System::Time::{GetDynamicTimeZoneInformation, TIME_ZONE_ID_INVALID};
+    let zone = unsafe {
+        let mut zone = std::mem::zeroed();
+        (GetDynamicTimeZoneInformation(&mut zone) != TIME_ZONE_ID_INVALID).then_some(zone)
+    }?;
+    let name = String::from_utf16_lossy(&zone.TimeZoneKeyName);
+    name.split('\0').next().filter(|name| !name.is_empty()).map(Into::into)
+}
+
 /// The weekday from Sunday and the month from January, both counted from 0.
 #[cfg(unix)]
 fn date() -> (usize, i32, usize, i32) {

@@ -19,6 +19,17 @@ import Testing
     ])
     func isAnOrder(_ text: String) { #expect(!Aside.begins(text)) }
 
+    @Test func knowsWhatSoundsAsIfItWasSaidToIt() {
+        for text in [
+            "Open the calendar.", "Okay, now scroll down a bit.", "Could you answer Sam?", "Please send it.", "I want you to rename these files.", "I would like you to sort them.",
+            "What does this page say?", "Is that the right one?", "Hey Eyeline, how are you?", "Show me the numbers.", "Stop!", "Well, then close it.",
+        ] { #expect(Aside.isMeant(text), "\(text)") }
+        for text in [
+            "He never came back.", "What did you eat yesterday?", "You know what, I like it.", "And then she said no.", "Do you want some tea?", "Yeah, me too.",
+            "How are the kids?", "You look tired.", "Are you open tomorrow?", "The film was really long.", "I need to eat something soon.",
+        ] { #expect(!Aside.isMeant(text), "\(text)") }
+    }
+
     @Test func comesBackWithItsName() {
         for text in ["Eyeline.", "Hey Eyeline!", "Eyeline, I'm back.", "Hey Eyeline, you there?", "You can listen again.", "I'm talking to you."] {
             #expect(Aside.ends(text), "\(text)")

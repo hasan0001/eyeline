@@ -305,8 +305,8 @@ import SwiftUI
         state.usage.lines(state.mind).forEach(add)
         if state.canSaveUsage {
             list.addItem(.separator())
-            for (name, saving) in [("Save usage", Saving.always), ("Save usage when the plan is 90 % used", .whenNearlyFull)] {
-                let choice = Item(name) { [model] in model.actions.setSaving(state.saving == saving ? .never : saving) }
+            for (name, saving) in [("Save usage by itself", Saving.automatic), ("Always save usage", .always), ("Never save usage", .never)] {
+                let choice = Item(name) { [model] in model.actions.setSaving(saving) }
                 choice.state = state.saving == saving ? .on : .off
                 list.addItem(choice)
             }

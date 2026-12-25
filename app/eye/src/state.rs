@@ -58,6 +58,8 @@ pub struct State {
     pub is_aside: bool,
     /// And that is because another program has the microphone too, as in a call.
     pub is_in_call: bool,
+    /// Something was just said that did not sound as if it was for Eyeline. They can say its name.
+    pub is_unsure: bool,
     /// The ears have learnt the voice of the person.
     pub knows_owner: bool,
     /// It knows how some of the person's own words were carried out, and does it without the AI.
@@ -240,6 +242,7 @@ impl Status {
             Mode::Muted if is_news => says("Muted", false),
             Mode::Listening if is_news && state.is_in_call => says("In a call: say “Eyeline”", false),
             Mode::Listening if is_news && state.is_aside => says("Say “Eyeline”", false),
+            Mode::Listening if state.is_unsure => says("Say “Eyeline” first", false),
             Mode::Listening if is_news => says("Listening", false),
             Mode::Muted | Mode::Listening => {
                 let text = match state.tasks.len() {
@@ -304,6 +307,9 @@ mod tests {
         assert_eq!(status(true, |s| s.mode = Mode::Muted), says("Muted", false));
         assert_eq!(status(true, |s| s.is_aside = true), says("Say “Eyeline”", false));
         assert_eq!(status(false, |s| s.is_aside = true), None);
+        assert_eq!(status(false, |s| s.is_unsure = true), says("Say “Eyeline” first", false));
+        assert_eq!(status(true, |s| s.is_unsure = true), says("Say “Eyeline” first", false));
+        assert_eq!(status(false, |s| (s.is_unsure, s.mode) = (true, Mode::Thinking)), says("Thinking", true));
         let in_call = |s: &mut State| (s.is_aside, s.is_in_call) = (true, true);
         assert_eq!(status(true, in_call), says("In a call: say “Eyeline”", false));
         assert_eq!(status(false, in_call), None);

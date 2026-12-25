@@ -22,6 +22,26 @@ use std::time::{Duration, Instant};
 const NOTHING: &str = "(nothing)";
 /// And when they told it in their own way that they talk to somebody else for a while.
 const ASIDE: &str = "(aside)";
+/// While it saves the plan: so many sentences in a row that were not meant for it cost something, or else a film would use up all of
+/// it. After the first number only what sounds like an order is sent, after the second nothing without its name.
+const STRAYS_AT_FIRST: u32 = 4;
+const STRAYS_AT_MOST: u32 = 10;
+/// The small models answer nearly everything that friends say to each other, and with this they leave out two of three. ChatGPT's
+/// still answered all of 34 real orders and questions then, and Claude's most of them.
+const PERHAPS: &str = "\n(This does not sound like an order. Perhaps it was said to a friend in the room, or in a film. Answer it only if \
+    it is what one asks an assistant on a computer: about this screen, about its work, or something to know, such as a fact or the \
+    weather. To small talk and all else your whole answer is (nothing).)";
+/// For so long after an order the next sentence is most likely for it too, and the AI does not hear any doubt: with it on every such
+/// sentence, Claude's small model did two orders of 43 less.
+const STAYS_NEAR: Duration = Duration::from_secs(60);
+/// When nobody has spoken for so long, the film is over.
+const QUIET_AFTER: Duration = Duration::from_secs(600);
+/// Codex says what the person pays for up to a second after it is there. For so long the first sentence of somebody whose plan nobody
+/// knows yet waits for that, so that it goes to the right model.
+const ACCOUNT_TAKES: Duration = Duration::from_secs(2);
+/// So long the eye shows that it was not sure, and so long after that it does not show it again.
+const UNSURE_FOR: Duration = Duration::from_secs(3);
+const UNSURE_AGAIN_AFTER: Duration = Duration::from_secs(30);
 /// It asked something back while they do. For so long an answer needs no name.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(12);
 const NEEDS_OK: &str = "I need your OK for this.";
@@ -162,6 +182,10 @@ pub struct Conversation {
 
     // The AI.
     awake: bool,
+    /// Its program has told what the person pays for, or that it does not know. Until then, and at most until this time, a sentence
+    /// waits.
+    knows_account: bool,
+    account_until: Option<Instant>,
     /// It has failed, and must be started again before it hears anything.
     is_down: bool,
     answering: bool,
@@ -203,8 +227,6 @@ pub struct Conversation {
     wants_ears: bool,
     /// The person's switch: every voice counts, also when the ears know theirs.
     hears_anybody: bool,
-    /// The ears have found out whose voice counts, and the person has not been told yet.
-    tells_of_voice: bool,
     /// What was wrong when the person tried again. They know it, and need not read it twice.
     told: Option<String>,
     /// The person is in the middle of a sentence.
@@ -260,6 +282,24 @@ pub struct Conversation {
     /// Another program has the microphone too.
     others_listen: bool,
 
+    // Whether the AI is asked at all, while it saves the plan.
+    /// The sentence that is taken now was spoken, and not typed.
+    is_spoken: bool,
+    /// Rises with each spoken sentence that the AI has nothing to say to, and falls with each that it answers.
+    strays: u32,
+    /// When somebody last spoke who did not mean Eyeline, as it seems.
+    last_stray: Option<Instant>,
+    /// When something was last done for the person, or somebody said its name.
+    last_order: Option<Instant>,
+    /// The AI has heard that the last sentence was perhaps not for it.
+    is_doubted: bool,
+    /// The words of the last sentence that nothing came of. Whoever says them once more means it.
+    unheeded: Option<Vec<String>>,
+    /// The words of the last sentence that the AI got, when it was spoken.
+    last_told: Option<Vec<String>>,
+    /// When the eye has last shown that it was not sure.
+    unsure: Option<Instant>,
+
     question_appeared: Option<Instant>,
 
     usage: Usage,
@@ -267,8 +307,8 @@ pub struct Conversation {
     orders: u32,
     /// The small model does the talk now.
     saves: bool,
-    /// The plan is nearly full, and the person has not been told yet.
-    tells_of_plan: Option<String>,
+    /// To be said once, in a quiet moment.
+    news: VecDeque<String>,
 }
 
 struct Spoken {
@@ -299,6 +339,18 @@ struct Letter {
     stage: Stage,
     sight: Option<Sight>,
     is_called: bool,
+    is_spoken: bool,
+    /// Perhaps it was not said to Eyeline, and the AI is to hear that.
+    is_perhaps: bool,
+}
+
+/// Whether a spoken sentence is worth what it costs.
+#[derive(Clone, Copy, PartialEq)]
+enum Worth {
+    All,
+    /// Perhaps it was not for Eyeline. The AI is asked about that too.
+    Some,
+    None,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -342,6 +394,8 @@ impl Conversation {
             screen: parts.screen,
             reactions,
             awake: false,
+            knows_account: false,
+            account_until: None,
             is_down: false,
             answering: false,
             new_answer: true,
@@ -363,7 +417,6 @@ impl Conversation {
             blind: None,
             wants_ears: true,
             hears_anybody: false,
-            tells_of_voice: false,
             told: None,
             hearing: false,
             began: None,
@@ -389,11 +442,19 @@ impl Conversation {
             asks_until: None,
             missed: Vec::new(),
             others_listen: false,
+            is_spoken: false,
+            strays: 0,
+            last_stray: None,
+            last_order: None,
+            is_doubted: false,
+            unheeded: None,
+            last_told: None,
+            unsure: None,
             question_appeared: None,
             usage: parts.usage.map(Usage::read).unwrap_or_default(),
             orders: 0,
             saves: false,
-            tells_of_plan: None,
+            news: VecDeque::new(),
         }
     }
 
@@ -425,7 +486,8 @@ impl Conversation {
             _ => None,
         });
         let hands = self.reactions.as_ref().and_then(Reactions::next_wake);
-        [began, question, paused, old_answer, hands].into_iter().flatten().min()
+        let unsure = self.unsure.filter(|_| self.state.is_unsure).map(|unsure| unsure + UNSURE_FOR);
+        [began, question, paused, old_answer, hands, unsure, self.account_until].into_iter().flatten().min()
     }
 
     pub fn handle(&mut self, news: News, now: Instant) {
@@ -500,6 +562,8 @@ impl Conversation {
             self.question_appeared = None;
             self.state.question_is_new = false;
         }
+        self.account_until.take_if(|until| now >= *until);
+        self.state.is_unsure &= self.unsure.is_some_and(|unsure| now < unsure + UNSURE_FOR);
         if self.began.is_some_and(|began| now >= began + HEARING_TAKES) {
             self.began = None;
             self.approve();
@@ -538,22 +602,14 @@ impl Conversation {
     fn tell_news(&mut self) -> bool {
         let is_spoken_to = self.hearing || self.began.is_some() || self.draft.is_some() || self.state.is_aside;
         let is_quiet = !self.is_busy() && !self.talking && self.questions.is_empty() && self.state.problem.is_none();
-        if is_spoken_to || !is_quiet {
+        // Else it would talk into their answer.
+        if is_spoken_to || !is_quiet || self.is_asking() || !self.awake {
             return false;
         }
-        if self.awake
-            && let Some(plan) = self.tells_of_plan.take()
-        {
-            self.say_myself(plan);
-            return true;
-        }
-        if !self.tells_of_voice {
-            return false;
-        }
-        self.tells_of_voice = false;
+        let Some(news) = self.news.pop_front() else { return false };
         // Whoever has switched it off meanwhile knows already.
-        if !self.hears_anybody {
-            self.say_myself(KNOWS_VOICE.into());
+        if news != KNOWS_VOICE || !self.hears_anybody {
+            self.say_myself(news);
         }
         true
     }
@@ -567,8 +623,8 @@ impl Conversation {
         self.screen.warm();
     }
 
-    /// Whether the small model does the talk now. The person may have chosen something else, a window of the plan may be
-    /// nearly full, or over.
+    /// Whether the small model does the talk now. The person may have chosen something else, a window of the plan may have
+    /// become full, or be over.
     fn save_usage(&mut self) {
         let clock = Clock::here();
         let saves = self.usage.saves(&self.state.mind, self.state.saving, clock);
@@ -596,6 +652,8 @@ impl Conversation {
             if self.others_listen {
                 self.step_aside_for_call();
             }
+            // Whoever switches it on is about to say something to it.
+            self.strays = 0;
             self.open_ears();
         } else {
             self.ears.close();
@@ -624,6 +682,8 @@ impl Conversation {
             }
             // Nothing else goes on, so this is for the tasks. Their hands must not wait until the AI has understood it.
             self.stop_tasks();
+            // What it has done already is not to be doubted.
+            self.is_spoken = false;
             return self.pass_on(&format!("{text}{STOPPED}"), None);
         }
         match (agreement(text), self.questions.first()) {
@@ -883,8 +943,9 @@ impl Conversation {
     fn hear(&mut self, heard: Heard) {
         if heard == Heard::KnowsOwner {
             // Also when the microphone has just been switched off.
-            self.tells_of_voice = !self.state.knows_owner;
-            self.state.knows_owner = true;
+            if !std::mem::replace(&mut self.state.knows_owner, true) {
+                self.news.push_back(KNOWS_VOICE.into());
+            }
             return;
         }
         if !self.state.hears {
@@ -1009,7 +1070,9 @@ impl Conversation {
 
     fn take_spoken(&mut self, text: &str, sentence: Option<Sentence>) {
         let is_free = self.is_free();
+        self.is_spoken = true;
         self.take(text, sentence.clone());
+        self.is_spoken = false;
         // Whoever goes on after a "stop" says something new. And work that was going on before must not end with the sentence.
         if is_free && !means_stop(text) {
             self.last_spoken = Some(Spoken { text: text.into(), sentence, at: self.now });
@@ -1185,8 +1248,20 @@ impl Conversation {
 
     fn write(&mut self, text: &str, sentence: Option<Sentence>, is_counted: bool, is_early: bool) {
         let (round, text, stage, is_called) = (self.round, text.into(), Stage::New, self.is_called);
-        let was_tried = is_early;
-        let letter = Letter { round, text, sentence, is_counted, is_early, was_tried, stage, sight: None, is_called };
+        let (was_tried, is_spoken, is_perhaps, sight) = (is_early, self.is_spoken, false, None);
+        let letter = Letter {
+            round,
+            text,
+            sentence,
+            is_counted,
+            is_early,
+            was_tried,
+            stage,
+            sight,
+            is_called,
+            is_spoken,
+            is_perhaps,
+        };
         self.letters.push_back(letter);
     }
 
@@ -1207,7 +1282,7 @@ impl Conversation {
             Stage::New if self.reactions.is_some() && letter.sentence.is_some() => {
                 letter.stage = Stage::Deciding(MOST_LOOKS);
             }
-            Stage::New => self.follow_old_answer(),
+            Stage::New => self.leave_to_ai(),
             Stage::Deciding(_) if !is_settled => return false,
             Stage::Deciding(_) if is_wanted && letter.sentence.as_ref().is_some_and(Sentence::is_asked) => {
                 return self.ask_ai_meanwhile();
@@ -1240,7 +1315,7 @@ impl Conversation {
                             self.hush();
                         }
                     }
-                    self.follow_old_answer();
+                    self.leave_to_ai();
                 } else if let Some(letter) = self.letters.pop_front() {
                     self.count_orders(1, true);
                     let last = self.unanswered.as_ref().and_then(|(_, sentence)| sentence.as_ref());
@@ -1248,6 +1323,7 @@ impl Conversation {
                         self.unanswered = None;
                     }
                     self.ears.learn(&letter.text, true);
+                    self.last_order = Some(self.now);
                     self.may_replace = false;
                     self.resume();
                     self.approve();
@@ -1261,11 +1337,100 @@ impl Conversation {
             Stage::Lifting => self.look_for_letter(),
             Stage::Looking => {
                 let is_listing = is_wanted && self.reactions.as_ref().is_some_and(Reactions::is_listing);
-                let Some(sight) = letter.sight.take_if(|_| !is_listing) else { return false };
+                // Once the AI is there it has said what the person pays for, and the right model gets the first sentence.
+                let is_waking = is_wanted && (!self.awake || self.account_until.is_some());
+                let Some(sight) = letter.sight.take_if(|_| !is_listing && !is_waking) else { return false };
                 self.send_letter(sight);
             }
         }
         true
+    }
+
+    /// Only the AI can make something of the first letter. A spoken one has to be worth what it costs.
+    fn leave_to_ai(&mut self) {
+        let Some(letter) = self.letters.front() else { return };
+        let (text, is_spoken) = (letter.text.clone(), letter.is_spoken);
+        // What was said to its name while they talk to others, or what the hands have begun, is not to be doubted.
+        let is_certain = letter.is_called || !letter.sentence.as_ref().is_none_or(Sentence::is_untouched);
+        if is_spoken && !is_certain {
+            let worth = self.worth(&text);
+            if self.needs_no_answer(&text) {
+                return self.withdraw();
+            }
+            if worth == Worth::None {
+                (self.unheeded, self.last_stray) = (Some(words(&text)), Some(self.now));
+                self.withdraw();
+                return self.is_unsure();
+            }
+            if let Some(letter) = self.letters.front_mut() {
+                letter.is_perhaps = worth == Worth::Some;
+            }
+        }
+        self.is_doubted = self.letters.front().is_some_and(|letter| letter.is_perhaps);
+        self.last_told = is_spoken.then(|| words(&text));
+        self.follow_old_answer();
+    }
+
+    /// While it saves the plan, the AI is asked about each sentence all the same. But when it has had nothing to say more often than
+    /// something, a film is on, or friends are there. Then it is only asked about what sounds like an order, and at last only when
+    /// somebody says "Eyeline". The first order opens everything again.
+    fn worth(&mut self, text: &str) -> Worth {
+        // A window of the plan may have ended while nobody spoke.
+        self.save_usage();
+        if self.last_stray.is_some_and(|last| self.now.duration_since(last) > QUIET_AFTER) {
+            self.strays = 0;
+        }
+        let is_said_again = self.unheeded.as_ref().is_some_and(|unheeded| *unheeded == words(text));
+        if !self.saves || calls_by_name(text) || is_said_again {
+            (self.strays, self.last_order) = (0, Some(self.now));
+            return Worth::All;
+        }
+        if self.strays >= STRAYS_AT_MOST {
+            return Worth::None;
+        }
+        // Whoever was asked something is likely to answer. But the AI may have asked a film.
+        let is_asked = self.is_asking() && !self.is_doubted;
+        if aside::is_meant(text) || is_asked || !self.questions.is_empty() {
+            return Worth::All;
+        }
+        if self.strays >= STRAYS_AT_FIRST && self.doing.is_empty() {
+            return Worth::None;
+        }
+        let is_near = self.last_order.is_some_and(|last| self.now.duration_since(last) < STAYS_NEAR);
+        if is_near && self.strays == 0 { Worth::All } else { Worth::Some }
+    }
+
+    /// Its last answer has asked them something.
+    fn is_asking(&self) -> bool {
+        self.state.reply.trim_end().ends_with('?')
+    }
+
+    /// "Thank you" costs as much as an order, and nobody waits for an answer.
+    fn needs_no_answer(&self, text: &str) -> bool {
+        let is_at_work = !self.doing.is_empty() || self.waiting > 1 || (self.answering && !self.is_settled);
+        self.saves && aside::is_thanks(text) && !self.is_asking() && self.questions.is_empty() && !is_at_work
+    }
+
+    /// The first letter goes to nobody.
+    fn withdraw(&mut self) {
+        self.letters.pop_front();
+        self.waiting = self.waiting.saturating_sub(1);
+        if self.waiting == 0 {
+            self.unanswered = None;
+        }
+        self.may_replace = false;
+        self.with_hands(Reactions::learns_nothing);
+        if !self.hearing {
+            self.resume();
+        }
+        self.approve();
+    }
+
+    /// They may have meant it after all, and can say the name. Friends who go on talking do not see that all the time.
+    fn is_unsure(&mut self) {
+        if self.unsure.is_none_or(|unsure| self.now.duration_since(unsure) >= UNSURE_AGAIN_AFTER) {
+            (self.unsure, self.state.is_unsure) = (Some(self.now), true);
+        }
     }
 
     fn follow_old_answer(&mut self) {
@@ -1330,7 +1495,8 @@ impl Conversation {
         // about one that only the hands had to do.
         let is_judged = self.doing.is_empty() && (letter.is_early || letter.is_counted);
         self.judged = is_judged.then(|| letter.text.clone());
-        let order = self.message(letter.text + &note + &list, sight);
+        let perhaps = if letter.is_perhaps { PERHAPS } else { "" };
+        let order = self.message(letter.text + &note + &list + perhaps, sight);
         self.mind.order(order);
         self.approve();
     }
@@ -1534,6 +1700,7 @@ impl Conversation {
             | Thought::SignedOut
             | Thought::SignedIn(_)
             | Thought::Holds(_)
+            | Thought::Account(_)
             | Thought::Plan(_) => return Some(thought),
         }
         None
@@ -1544,7 +1711,12 @@ impl Conversation {
         match thought {
             // The end of the answer before.
             Thought::Done if left.is_some_and(|left| self.now.duration_since(left) < LATE_END_TAKES) => {}
-            Thought::Ready => self.awake = true,
+            Thought::Ready => {
+                self.awake = true;
+                let is_automatic = self.state.saving == Some(Saving::Automatic);
+                let is_known = self.knows_account || self.usage.knows_account(&self.state.mind);
+                self.account_until = (is_automatic && !is_known).then(|| self.now + ACCOUNT_TAKES);
+            }
             Thought::Saying(piece) => self.say(&piece),
             // That is the silent look itself.
             Thought::Doing(what) if self.is_settled && is_looking(&what) => {}
@@ -1552,7 +1724,7 @@ impl Conversation {
                 // Work that was going on already, or belongs to the old answer, says nothing about the new sentence.
                 let is_old = !self.doing.is_empty() || (!self.new_answer && !self.letters.is_empty());
                 if !is_old {
-                    self.take_as_meant();
+                    self.take_as_meant(true);
                 }
                 self.say_rest();
                 (self.answering, self.has_acted) = (true, true);
@@ -1563,7 +1735,7 @@ impl Conversation {
             }
             Thought::Asks { id, what } => {
                 (self.has_acted, self.is_settled) = (true, false);
-                self.take_as_meant();
+                self.take_as_meant(true);
                 self.with_hands(Reactions::learns_nothing);
                 self.questions.push(Question { id, text: what });
                 if self.state.works_alone {
@@ -1578,7 +1750,7 @@ impl Conversation {
             Thought::Settled => self.settle_answer(),
             Thought::Done => {
                 if self.held.trim() == ASIDE {
-                    self.take_as_meant();
+                    self.take_as_meant(false);
                     self.set_aside(true);
                 }
                 self.say_rest();
@@ -1586,6 +1758,10 @@ impl Conversation {
                     self.asks_until = Some(self.now + ANSWERS_WITHIN);
                 }
                 self.was_called = false;
+                // It may have worked on it for long.
+                if self.has_worked {
+                    self.last_order = Some(self.now);
+                }
                 let reply = if self.new_answer { String::new() } else { self.state.reply.clone() };
                 let now = self.now;
                 self.with_hands(|hands| hands.answered(&reply, now));
@@ -1602,9 +1778,13 @@ impl Conversation {
             }
             Thought::SignedIn(is_in) => self.signed_in(is_in),
             Thought::Holds(holds) => self.know_of_hold(holds),
+            Thought::Account(account) => {
+                (self.knows_account, self.account_until) = (true, None);
+                self.news.extend(self.usage.learn_account(account, &self.state.mind, self.state.saving));
+                self.save_usage();
+            }
             Thought::Plan(plan) => {
-                let full = self.usage.learn(plan, &self.state.mind, self.state.saving, Clock::here());
-                self.tells_of_plan = full.or(self.tells_of_plan.take());
+                self.news.extend(self.usage.learn(plan, &self.state.mind, self.state.saving, Clock::here()));
                 self.save_usage();
             }
         }
@@ -1612,7 +1792,7 @@ impl Conversation {
 
     /// It cannot go on, and has to be started again.
     fn fall(&mut self, reason: String) {
-        (self.judged, self.was_called) = (None, false);
+        (self.judged, self.was_called, self.strays) = (None, false, 0);
         self.with_hands(Reactions::learns_nothing);
         self.hush();
         self.late.clear();
@@ -1637,7 +1817,7 @@ impl Conversation {
             return;
         }
         if self.letters.is_empty() {
-            self.take_as_meant();
+            self.take_as_meant(true);
         }
         self.doing.clear();
         // What they say now is something new.
@@ -1667,7 +1847,7 @@ impl Conversation {
             self.with_hands(|hands| hands.settles(None));
         }
         if self.new_answer {
-            self.take_as_meant();
+            self.take_as_meant(false);
             (self.new_answer, self.has_acted) = (false, true);
             self.state.reply.clear();
             if self.is_silent() {
@@ -1680,9 +1860,16 @@ impl Conversation {
         self.speak(sentences);
     }
 
-    /// The AI does something about the sentence, so it was for Eyeline. What the voice had still to say is over.
-    fn take_as_meant(&mut self) {
+    /// The AI does something about the sentence, or only says something to it, so it was for Eyeline. What the voice had still to say
+    /// is over.
+    fn take_as_meant(&mut self, acts: bool) {
         let orders = std::mem::take(&mut self.orders);
+        // Not when only something has ended that went on in the background.
+        if orders > 0 {
+            self.strays = if acts { 0 } else { self.strays.saturating_sub(1) };
+            self.last_order = if acts { Some(self.now) } else { self.last_order };
+        }
+        self.unheeded = None;
         self.count_orders(orders, false);
         if let Some(judged) = self.judged.take() {
             self.ears.learn(&judged, true);
@@ -1698,7 +1885,15 @@ impl Conversation {
 
     /// The AI has nothing to say to it: a film, or other people.
     fn take_as_not_meant(&mut self) {
-        self.orders = 0;
+        let orders = std::mem::take(&mut self.orders);
+        if orders > 0
+            && self.saves
+            && let Some(told) = self.last_told.clone()
+        {
+            self.strays += orders;
+            (self.last_stray, self.unheeded) = (Some(self.now), Some(told));
+            self.is_unsure();
+        }
         if let Some(judged) = self.judged.take() {
             self.ears.learn(&judged, false);
             if self.may_replace {

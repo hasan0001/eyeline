@@ -88,6 +88,8 @@ pub enum Thought {
     SignedOut,
     /// The answer to `Order::SignIn`: whether they have signed in. `Order::Start` is still needed.
     SignedIn(bool),
+    /// What they pay for. It comes before the first answer. None when their program does not know it, as with a key.
+    Account(Option<Account>),
     /// How full the person's plan is, when their program tells it. Everything that uses the plan counts, not only the eye.
     Plan(Vec<Window>),
     /// The answer to `Order::Hold`. False when it is busy or cannot wait: then it must not be told anything early.
@@ -109,20 +111,31 @@ impl Thought {
             | Thought::Failed(_)
             | Thought::SignedOut
             | Thought::SignedIn(_)
+            | Thought::Account(_)
             | Thought::Plan(_)
             | Thought::Holds(_) => false,
         }
     }
 }
 
-/// The person's own choice, when the small model does the talk. The chosen one always does the big jobs.
+/// The person's own choice, when the small model does the talk, and all else, instead of the chosen one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Saving {
+    /// With a small plan always, and with a large one when it gets full.
     #[default]
+    Automatic,
     Never,
-    WhenNearlyFull,
     Always,
+}
+
+/// What the person pays for, as their AI's own program tells it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    /// "ChatGPT Plus"
+    pub name: String,
+    /// A talk with a large model would use it up within the hour.
+    pub is_small: bool,
 }
 
 /// Whether the person is signed out of their AI.
@@ -181,7 +194,7 @@ pub enum Order {
     Release,
     /// The person's own switch "Work without asking".
     WorksAlone(bool),
-    /// The small model does the talk, and the chosen one only the big jobs. It counts from the next sentence on.
+    /// The small model does the talk, or again the chosen one. It counts from the next sentence on.
     SavesUsage(bool),
     /// Open the page of this AI in the person's browser, where they sign in, or only approve it if they are signed in there.
     /// `Thought::SignedIn` tells how it has ended.
@@ -230,6 +243,8 @@ pub struct Choices {
     pub models: BTreeMap<String, String>,
     pub voice: Option<String>,
     pub works_alone: bool,
+    /// Under a name of its own. Before there was `Automatic`, "saving" was "never" without anybody having chosen it.
+    #[serde(rename = "save_usage")]
     pub saving: Saving,
     /// Follow every voice, also when the ears know that of the person.
     pub hears_anybody: bool,

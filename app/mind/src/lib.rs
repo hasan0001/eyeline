@@ -4,6 +4,7 @@
 //!
 //! The same is in the program `eyeline-mind`, for the eye on the Mac, which is written in Swift.
 
+mod accounts;
 mod acp;
 mod agents;
 mod briefing;

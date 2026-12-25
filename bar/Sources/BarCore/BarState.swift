@@ -42,12 +42,14 @@ import Observation
     public var worksAlone = false
     public var usage = Usage()
     /// The owner's choice, and whether there is a small model to choose.
-    public var saving = Saving.never
+    public var saving = Saving.automatic
     public var canSaveUsage = false
     /// The person talks to somebody else, and only what is said to its name counts.
     public var isAside = false
     /// And that is because another app has the microphone too, as in a call.
     public var isInCall = false
+    /// Something was just said that did not sound as if it was for Eyeline. They can say its name.
+    public var isUnsure = false
     /// What goes on in the background.
     public var tasks: [Errand] = []
     /// What went wrong, for the person to read.

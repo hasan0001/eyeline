@@ -7,6 +7,8 @@
 //! the engine: that one is started when a tool is first used, and left running for whoever looks next.
 
 mod engine;
+mod list;
+mod meant;
 mod script;
 mod tools;
 
@@ -136,12 +138,11 @@ impl Server {
             "server/discover" => kept(json!({
                 "supportedVersions": supported(),
                 "capabilities": abilities,
-                "instructions": tools::instructions(),
+                "instructions": list::instructions(),
             })),
-            "tools/list" => kept(json!({"tools": tools::list()})),
+            "tools/list" => kept(json!({"tools": list::shown()})),
             "tools/call" => {
-                let Value::Array(tools) = tools::list() else { unreachable!("the tools are a list") };
-                let Some(tool) = tools.into_iter().find(|tool| tool["name"] == params["name"]) else {
+                let Some(tool) = list::find(&params["name"]) else {
                     return refused(-32602, format!("Unknown tool: {}", params["name"]));
                 };
                 let client = if modern { client_name(&meta[CLIENT]) } else { lock(&self.client).clone() };
@@ -164,7 +165,7 @@ impl Server {
                 let version = LEGACY.into_iter().find(|v| params["protocolVersion"] == *v).unwrap_or(LEGACY[0]);
                 json!({
                     "protocolVersion": version, "capabilities": abilities, "serverInfo": about(),
-                    "instructions": tools::instructions(),
+                    "instructions": list::instructions(),
                 })
             }
             _ => return refused(-32601, format!("Method not found: {method}")),

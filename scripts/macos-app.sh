@@ -64,6 +64,8 @@ if swift build --package-path bar -c release --product EyelineBar; then
   BAR="$APP/Contents/Helpers/Eyeline Bar.app"
   mkdir -p "$BAR/Contents/MacOS" "$BAR/Contents/Resources"
   cp "$(swift build --package-path bar -c release --show-bin-path)/EyelineBar" "$BAR/Contents/MacOS/eyeline-bar"
+  # The table for debuggers holds the folders of whoever builds it.
+  strip -S "$BAR/Contents/MacOS/eyeline-bar"
   cp "$APP/Contents/Resources/Eyeline.icns" "$BAR/Contents/Resources/"
   describe "$BAR/Contents" dev.eyeline.bar "Eyeline Bar" eyeline-bar \
     "<key>LSMinimumSystemVersion</key><string>26.0</string>

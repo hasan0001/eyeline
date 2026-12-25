@@ -27,8 +27,8 @@ const MAX_ANSWER: u64 = 32 << 20;
 pub enum Fault {
     /// In plain words, for the person at the computer.
     Problem(String),
-    /// The engine refused, with its reason.
-    Refused(u16, String),
+    /// The engine refused, with its reason, and after how many actions.
+    Refused(u16, String, usize),
     /// Nothing answers any more.
     Silent,
     /// Whoever answered is not an engine.
@@ -265,8 +265,7 @@ impl<'a> Engine<'a> {
                 if said["look"] == true {
                     return Err(Fault::Look(reason, did));
                 }
-                let before = if did > 0 { format!(" Actions carried out before it: {did}.") } else { "".into() };
-                Err(Fault::Refused(status, reason + &before))
+                Err(Fault::Refused(status, reason, did))
             }
         }
     }

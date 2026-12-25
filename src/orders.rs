@@ -39,8 +39,11 @@ pub struct Front {
 pub trait World {
     fn front(&self) -> Option<&Front>;
     fn is_app(&self, name: &str) -> bool;
+    fn is_running(&self, name: &str) -> bool;
     fn files(&self, name: &str) -> Found;
     fn is_folder(&self, path: &Path) -> bool;
+    /// The folder of the person, which has the ones for downloads, documents and so on.
+    fn home(&self) -> Option<PathBuf>;
 }
 
 /// What the eye asks.
@@ -152,7 +155,7 @@ fn read(text: &str, is_over: bool, world: &dyn World, routines: &Routines) -> Re
         let doing = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
         return Reading::Known(Known { steps: fit.steps, doing, done, rest, hint: None });
     }
-    match built_in(text, &words, is_over, world) {
+    match built_in(text, &words::fluent(words.clone()), is_over, world) {
         // The AI is not to begin with what may be done without it in a moment.
         Reading::Unknown(_) if !is_over && routines.could_be(&words, front()) => Reading::More,
         Reading::Unknown(None) if is_over => Reading::Unknown(routines.hint(&words)),
@@ -168,7 +171,7 @@ fn built_in(text: &str, words: &[words::Word], is_over: bool, world: &dyn World)
     const UNKNOWN: Reading = Reading::Unknown(None);
     let (mut at, is_polite) = words::lead_in(words);
     let Some(first) = words.get(at) else { return UNKNOWN };
-    let asks = has(words::ASKS, &first.plain);
+    let asks = has(words::ASKS, &first.plain) && words::begins(&words[at..], &["do a"]).is_none();
     // The recogniser also sets a question mark behind a question that is to be looked up.
     let is_look_up = ["google", "search", "look"].contains(&first.plain.as_str());
     let first_end = words.iter().find(|word| word.ends_sentence).map_or("", |word| &text[word.from..word.to]);
@@ -185,7 +188,16 @@ fn built_in(text: &str, words: &[words::Word], is_over: bool, world: &dyn World)
     let (mut orders, mut leads): (Vec<Order>, Leads) = (Vec::new(), Leads::Nowhere);
     let (mut rest, mut hint) = (text.len(), None);
     while at < words.len() {
+        // "Open YouTube and Gmail."
+        let is_list = matches!(leads, Leads::Site(_)) && has(words::LINKS, &words[at - 1].plain);
         let order = match reader.order(at, leads, true) {
+            Try::No(told) if is_list => match reader.one_more(at) {
+                Try::No(_) => Try::No(told),
+                more => more,
+            },
+            order => order,
+        };
+        let order = match order {
             Try::One(order) => order,
             Try::More => return Reading::More,
             Try::No(told) => {
@@ -199,10 +211,15 @@ fn built_in(text: &str, words: &[words::Word], is_over: bool, world: &dyn World)
             }
         };
         let mut end = order.end;
-        if !words[end - 1].ends {
-            end += words::tail(&words[end..]);
+        let polite = words::tail(&words[end..]);
+        // "Open YouTube, thanks."
+        if !words[end - 1].ends || end + polite == words.len() {
+            end += polite;
         }
         let is_last = end == words.len();
+        if order.is_whole && !is_last {
+            return UNKNOWN;
+        }
         if is_last && order.is_open && !is_over {
             return Reading::More;
         }
@@ -284,7 +301,11 @@ impl World for Desk<'_> {
     }
 
     fn is_app(&self, name: &str) -> bool {
-        !name.trim().is_empty() && (matches!(desktop::running(name), Ok(Some(_))) || desktop::is_installed(name))
+        !name.trim().is_empty() && (self.is_running(name) || desktop::is_installed(name))
+    }
+
+    fn is_running(&self, name: &str) -> bool {
+        matches!(desktop::running(name), Ok(Some(_)))
     }
 
     fn files(&self, name: &str) -> Found {
@@ -294,6 +315,10 @@ impl World for Desk<'_> {
 
     fn is_folder(&self, path: &Path) -> bool {
         path.is_dir()
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        std::env::home_dir().filter(|home| home.is_absolute())
     }
 }
 

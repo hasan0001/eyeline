@@ -30,6 +30,23 @@ import Foundation
     /// A film or other people go on. For so long only "stop" and its name pause the voice again.
     private static let heedlessFor = Duration.seconds(45)
     private static let oldAnswerTakes = Duration.seconds(2)
+    /// While it saves the plan: so many sentences in a row that were not meant for it cost something, or else a film would use up all of
+    /// it. After the first number only what sounds like an order is sent, after the second nothing without its name.
+    private static let straysAtFirst = 4, straysAtMost = 10
+    /// The small models answer nearly everything that friends say to each other, and with this they leave out two of three. ChatGPT's
+    /// still answered all of 34 real orders and questions then, and Claude's most of them.
+    private static let perhaps = """
+
+        (This does not sound like an order. Perhaps it was said to a friend in the room, or in a film. Answer it only if it is what one \
+        asks an assistant on a computer: about this screen, about its work, or something to know, such as a fact or the weather. To small \
+        talk and all else your whole answer is (nothing).)
+        """
+    /// For so long after an order the next sentence is most likely for it too, and the AI does not hear any doubt: with it on every such
+    /// sentence, Claude's small model did two orders of 43 less.
+    var staysNear = Duration.seconds(60)
+    /// When nobody has spoken for so long, the film is over.
+    var quietAfter = Duration.seconds(600)
+    private static let unsureFor = Duration.seconds(3), unsureAgainAfter = Duration.seconds(30)
 
     // The AI.
     private var awake = false
@@ -118,7 +135,7 @@ import Foundation
     public var onSaving: ((Saving) -> Void)?
 
     /// To be said once, in a quiet moment.
-    private var news: String?
+    private var news: [String] = []
     private static let knowsOwner = "I know your voice now and listen only to you. You can switch that off in my menu."
 
     // While the person talks to somebody else.
@@ -130,6 +147,20 @@ import Foundation
     private var callsWaiting = 0
     /// It has asked something back. Until then an answer needs no name.
     private var asksUntil: ContinuousClock.Instant?
+
+    // Whether the AI is asked at all, while it saves the plan.
+    /// Rises with each spoken sentence that the AI has nothing to say to, and falls with each that it answers.
+    private var strays = 0
+    /// When somebody last spoke who did not mean Eyeline, as it seems.
+    private var lastStray: ContinuousClock.Instant?
+    /// When something was last done for the person, or somebody said its name.
+    private var lastOrder: ContinuousClock.Instant?
+    /// The AI has heard that the last sentence was perhaps not for it.
+    private var isDoubted = false
+    /// The last sentence that nothing came of. Whoever says it once more means it.
+    private var unheeded: String?
+    private var lastTold: String?
+    private var wasUnsure: ContinuousClock.Instant?
     /// What was only shown meanwhile. They hear it when they come back.
     private var missed: [String] = []
     private static let answersWithin = Duration.seconds(12)
@@ -198,6 +229,7 @@ import Foundation
         wantsEars = !state.hears
         if wantsEars {
             setAside(false)
+            strays = 0
             if othersListen { stepAsideForCall() }
             openEars()
         } else {
@@ -225,7 +257,7 @@ import Foundation
         } else if meansStop(text) {
             // Nothing else goes on, so this is for the tasks. Their hands must not wait until the AI has understood it.
             state.tasks.forEach { stopTask($0.id) }
-            pass(on: text + "\n(All that went on in the background has just been stopped.)", nil)
+            pass(on: text + "\n(All that went on in the background has just been stopped.)", nil, isCertain: true)
         } else if state.worksAlone {
             // It was about to get its yes.
             if agreement(text) == false { questions.forEach { decide($0, allow: false) } }
@@ -279,11 +311,67 @@ import Foundation
 
     /// Everything, or only what is said to its name while they talk to somebody else.
     private func isForIt(_ text: String) -> Bool {
-        guard state.isAside, !callsByName(text), !Aside.ends(text) else { return true }
+        guard state.isAside else { return true }
+        guard !callsByName(text), !Aside.ends(text) else { return true }
         guard let asksUntil, ContinuousClock.now < asksUntil else { return false }
         // Whoever has begun to answer can take their time.
         self.asksUntil = .now + Self.answersWithin
         return true
+    }
+
+    private enum Worth { case all, some, none }
+
+    /// Whether a spoken sentence is worth what it costs, while it saves the plan. `some`: perhaps it was not for Eyeline, and the AI is
+    /// asked about that too. But when it has had nothing to say more often than something, a film is on, or friends are there. Then it
+    /// is only asked about what sounds like an order, and at last only when somebody says "Eyeline". The first order opens everything
+    /// again.
+    private func worth(_ text: String) -> Worth {
+        saveUsage()
+        if let lastStray, ContinuousClock.now - lastStray > quietAfter { strays = 0 }
+        guard mind.savesUsage, !callsByName(text), words(text) != unheeded.map(words) else {
+            (strays, lastOrder) = (0, .now)
+            return .all
+        }
+        if strays >= Self.straysAtMost { return .none }
+        // Whoever was asked something is likely to answer. But the AI may have asked a film.
+        if Aside.isMeant(text) || (isAsking && !isDoubted) || !questions.isEmpty { return .all }
+        if strays >= Self.straysAtFirst, doing.isEmpty { return .none }
+        let isNear = lastOrder.map { ContinuousClock.now - $0 < staysNear } ?? false
+        return isNear && strays == 0 ? .all : .some
+    }
+
+    private var isAsking: Bool { state.reply.trimmingCharacters(in: .whitespaces).hasSuffix("?") }
+
+    /// "Thank you" costs as much as an order, and nobody waits for an answer.
+    private func needsNoAnswer(_ text: String) -> Bool {
+        mind.savesUsage && Aside.isThanks(text) && !isAsking && questions.isEmpty && doing.isEmpty && waiting == 1 && !isAnswering
+    }
+
+    /// Nobody gets the sentence. They may have meant it after all, and can say the name. Friends who go on talking do not see that all
+    /// the time.
+    private func refuse(_ text: String) {
+        (unheeded, lastStray) = (text, .now)
+        withdraw()
+        isUnsure()
+    }
+
+    /// The sentence goes to nobody.
+    private func withdraw() {
+        waiting -= 1
+        if waiting == 0 { unanswered = nil }
+        mayReplace = false
+        reactions?.learnsNothing()
+        if !hearing { goOn() }
+        approve()
+    }
+
+    private func isUnsure() {
+        guard wasUnsure.map({ ContinuousClock.now - $0 > Self.unsureAgainAfter }) ?? true else { return }
+        (wasUnsure, state.isUnsure) = (.now, true)
+        Task {
+            try? await Task.sleep(for: Self.unsureFor)
+            state.isUnsure = false
+        }
     }
 
     /// They talk to somebody else, and have not asked for this answer.
@@ -484,7 +572,7 @@ import Foundation
         case .said(let text): hearAll(text, isGuess: false)
         case .guess(let text): hearAll(text, isGuess: true)
         case .knowsOwner:
-            news = Self.knowsOwner
+            news.append(Self.knowsOwner)
             settle()
         case .failed(let reason):
             deafen()
@@ -495,7 +583,7 @@ import Foundation
 
     /// The person has finished.
     private func hearAll(_ text: String, isGuess: Bool) {
-        let isForIt = !isOwnVoice(text) && isForIt(text)
+        let isOwn = isOwnVoice(text), isForIt = !isOwn && isForIt(text)
         if isForIt { leaveToAI() }
         if isForIt, !isGuess { partFromFirst(text) }
         var sentence = reactions?.end()
@@ -675,12 +763,14 @@ import Foundation
         mind.start()
     }
 
-    private func pass(on text: String, _ sentence: Reactions.Sentence?) {
+    /// `isCertain`: it was meant for Eyeline.
+    private func pass(on text: String, _ sentence: Reactions.Sentence?, isCertain: Bool = false) {
         unanswered = (text, sentence)
         (lastSpoken, hasActed) = (nil, false)
         if let sentence { reactions?.finish(sentence, text) }
         // As long as the engine is asked, it waits like one for the AI.
         let isForAI = sentence?.isForAI ?? true, isAsked = sentence?.isAsked ?? false, isCalled = isSpoken && state.isAside
+        let isSpoken = isSpoken
         // Perhaps it was not for Eyeline. And what the hands do alone leaves the answer that is still to come its voice.
         if talking { mayReplace = true } else if isForAI { hush() }
         if isForAI || isAsked { waiting += 1 }
@@ -722,11 +812,22 @@ import Foundation
                     state.usage.write(usageFile)
                     if unanswered?.sentence === sentence { unanswered = nil }
                     ears.learn(text, wasForEyeline: true)
+                    lastOrder = .now
                     mayReplace = false
                     goOn()
                     return settle()
                 }
             }
+            var worth = Worth.all
+            // What the hands have begun is not to be doubted either.
+            let isUntouched = sentence.map { $0.isForAI || ($0.isAsked && $0.orders == 0) } ?? !isCertain
+            if isSpoken, !isCalled, isUntouched {
+                worth = self.worth(text)
+                let isOver = needsNoAnswer(text)
+                if isOver { withdraw() } else if worth == .none { refuse(text) }
+                if isOver || worth == .none { return settle() }
+            }
+            (lastTold, isDoubted) = (isSpoken ? text : nil, worth == .some)
             if isDown {
                 // While they sign in, the text waits for that.
                 guard state.signIn != .waiting else {
@@ -751,7 +852,7 @@ import Foundation
             orders += 1
             // A window of the plan may have ended meanwhile.
             saveUsage()
-            mind.tell(message(text + note(on: sentence) + list, sight))
+            mind.tell(message(text + note(on: sentence) + list + (worth == .some ? Self.perhaps : ""), sight))
             reactions?.told()
             approve()
             settle()
@@ -923,7 +1024,7 @@ import Foundation
             isSettled = false
             hasActed = true
             // Work that was going on already says nothing about what has been said meanwhile.
-            if doing.isEmpty { isMeant() }
+            if doing.isEmpty { isMeant(acts: true) }
             sayRest()
             answering = true
             doing = what
@@ -931,7 +1032,7 @@ import Foundation
         case .asks(let id, let what):
             isSettled = false
             hasActed = true
-            isMeant()
+            isMeant(acts: true)
             reactions?.learnsNothing()
             questions.append(BarState.Question(id: id, text: what))
             if state.worksAlone { approve() } else if !isSilent {
@@ -942,8 +1043,12 @@ import Foundation
             forget(id)
         case .background(let errands):
             state.tasks = errands
+        case .account(let account):
+            if let small = state.usage.learn(account, of: state.mind, state.saving, canSave: state.canSaveUsage) { news.append(small) }
+            state.usage.write(usageFile)
+            saveUsage()
         case .plan(let plan):
-            if let full = state.usage.learn(plan, of: state.mind, state.saving, canSave: state.canSaveUsage) { news = full }
+            if let full = state.usage.learn(plan, of: state.mind, state.saving, canSave: state.canSaveUsage) { news.append(full) }
             state.usage.write(usageFile)
             saveUsage()
         case .settled:
@@ -964,6 +1069,8 @@ import Foundation
             sayRest()
             if wasCalled, state.reply.trimmingCharacters(in: .whitespaces).hasSuffix("?") { asksUntil = .now + Self.answersWithin }
             wasCalled = false
+            // It may have worked on it for long.
+            if !doing.isEmpty { lastOrder = .now }
             reactions?.answered(newAnswer ? "" : state.reply)
             end()
             if waiting == 0 {
@@ -1007,7 +1114,11 @@ import Foundation
     }
 
     /// The AI does something about the sentence, so it was for Eyeline. What the voice had still to say is over.
-    private func isMeant() {
+    private func isMeant(acts: Bool = false) {
+        // Not when only something has ended that went on in the background.
+        if orders > 0 { strays = acts ? 0 : max(0, strays - 1) }
+        if acts { lastOrder = .now }
+        unheeded = nil
         countOrders()
         if let judged { ears.learn(judged, wasForEyeline: true) }
         judged = nil
@@ -1026,6 +1137,10 @@ import Foundation
             if mayReplace { heedless = .now }
         }
         judged = nil
+        if orders > 0, mind.savesUsage, let lastTold {
+            (strays, lastStray, unheeded) = (strays + orders, .now, lastTold)
+            isUnsure()
+        }
         orders = 0
         mayReplace = false
         if !hearing { goOn() }
@@ -1038,7 +1153,7 @@ import Foundation
     }
 
     private func fall(_ reason: String) {
-        (judged, undecided) = (nil, nil)
+        (judged, undecided, strays) = (nil, nil, 0)
         reactions?.learnsNothing()
         hush()
         late = []
@@ -1144,10 +1259,11 @@ import Foundation
             }
         }
         state.mode = mode
-        // Not into a sentence, an answer or a talk with others.
-        if let news, awake, !busy, !answering, !talking, !hearing, began == nil, doing.isEmpty, questions.isEmpty, !state.isAside, state.problem == nil {
-            self.news = nil
-            sayMyself(news)
+        // Not into a sentence, an answer or a talk with others, and not over a question that waits for an answer.
+        if !news.isEmpty, awake, !busy, !answering, !talking, !hearing, began == nil, doing.isEmpty, questions.isEmpty, !state.isAside,
+            state.problem == nil, !isAsking
+        {
+            sayMyself(news.removeFirst())
         }
     }
 

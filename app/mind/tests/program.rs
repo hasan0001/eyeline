@@ -1,7 +1,7 @@
 //! The program `eyeline-mind`, as the eye on the Mac uses it, in a home folder where shell scripts play the AIs' programs.
 #![cfg(unix)]
 
-use parts::{Model, Order, Provider, Thought};
+use parts::{Account, Model, Order, Provider, Thought};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, ChildStdin, ChildStdout, Command, Output, Stdio};
@@ -16,7 +16,7 @@ echo $$ > first
 sh -c 'echo $$ > second; sleep 60 & echo $! > third; wait' &
 while IFS= read -r line; do
 case "$line" in
-*'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"start","response":{"account":{"subscriptionType":"Claude Max"}}}}' ;;
+*'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"start","response":{"account":{"tokenSource":"oauth"}}}}' ;;
 *hello*) cat <<'END'
 {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi."}},"parent_tool_use_id":null}
 {"type":"result","subtype":"success","is_error":false,"terminal_reason":"completed","queued_turn_count":0,"result":"Hi."}
@@ -240,7 +240,7 @@ fn holds_a_conversation_until_its_input_ends() {
     let folder = home.install(".local/bin/claude", CLAUDE);
     let mut claude = Conversation::start(&home);
     claude.order(&Order::Start);
-    assert_eq!(claude.thought(), Thought::Ready);
+    assert_eq!([claude.thought(), claude.thought()], [Thought::Account(None), Thought::Ready]);
     // What it does not understand does not end it.
     claude.input.as_mut().unwrap().write_all(b"\nwhat?\n").unwrap();
     claude.order(&Order::Tell { text: "hello".into(), picture: None });
@@ -267,7 +267,8 @@ fn one_word_signs_in_and_then_it_starts() {
     claude.order(&Order::SignIn);
     assert_eq!(claude.thought(), Thought::SignedIn(true));
     claude.order(&Order::Start);
-    assert_eq!(claude.thought(), Thought::Ready);
+    let max = Thought::Account(Some(Account { name: "Claude Max".into(), is_small: false }));
+    assert_eq!([claude.thought(), claude.thought()], [max, Thought::Ready]);
 
     home.install("bin/codex", SIGNED_OUT);
     let path = format!("{}:/usr/bin:/bin", home.0.join("bin").display());
@@ -333,7 +334,7 @@ fn nothing_is_left_when_it_is_killed() {
     let folder = home.install(".local/bin/claude", CLAUDE);
     let mut claude = Conversation::start(&home);
     claude.order(&Order::Start);
-    assert_eq!(claude.thought(), Thought::Ready);
+    assert_eq!([claude.thought(), claude.thought()], [Thought::Account(None), Thought::Ready]);
     let all = claude.processes(&folder);
     claude.program.kill().unwrap();
     claude.program.wait().unwrap();

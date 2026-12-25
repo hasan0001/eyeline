@@ -27,6 +27,8 @@ struct Past {
     private var app: String?
 
     mutating func hear(_ words: String) {
+        // The bar's doubt about a sentence is no part of what they said.
+        let words = words.firstRange(of: "\n(This does not sound like an order.").map { String(words[..<$0.lowerBound]) } ?? words
         // The numbers of the controls are old by the next order. Those in the app that they name come after the others, or alone.
         let there = words.firstRange(of: #/\n\(And in [^\n]{1,80}, which is not in front: /#)
         let at = [words.range(of: Self.controls), there].compactMap { $0?.lowerBound }.min() ?? words.endIndex

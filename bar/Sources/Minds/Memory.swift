@@ -20,6 +20,11 @@ public struct Memory: Sendable {
 
     /// What the AI is told about it at its start. It gets the notes that were changed last as they are, because to read
     /// a file takes it two seconds.
+    /// "Saturday, December 26, 2026".
+    static func day(_ day: Date = .now) -> String {
+        day.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(Locale(identifier: "en_US")))
+    }
+
     mutating func text(today: Date = .now) -> String {
         try? FileManager.default.createDirectory(
             at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -36,8 +41,7 @@ public struct Memory: Sendable {
         }
         let rest = list(names.dropFirst(whole.count))
         let notes = whole + (rest.isEmpty ? [] : ["Of these you see only a line. Read the file before you begin:", rest])
-        let day = today.formatted(
-            .dateTime.weekday(.wide).day().month(.wide).year().locale(Locale(identifier: "en_US")))
+        let day = Self.day(today)
         return """
             Memory: your notes are files in \(folder.path). They say how a thing is done, never that it is to be done now. \
             If a task fits one of them, follow it without a word about it. What the user chose the last time (when, \

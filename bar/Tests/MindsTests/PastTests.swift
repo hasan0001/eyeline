@@ -40,6 +40,15 @@ struct PastTests {
         #expect(!past.text.contains("not in front") && !past.text.contains("Archive"))
     }
 
+    @Test func theDoubtOfTheBarIsNoPartOfWhatTheySaid() {
+        var past = Past()
+        past.hear("The one from the left.\n(What act can use now in the app in front, app \"Mail\", by the number to give as element: 17 button \"Archive\".)\n(This does not sound like an order. Perhaps it was said to a friend.)")
+        past.did("mcp__eyeline__act", ["app": "Mail", "actions": [["type": "click", "element": 17]]])
+        past.ended()
+        #expect(past.text.contains("User: The one from the left.\nYou: [click \"Archive\" in Mail]"), Comment(rawValue: past.text))
+        #expect(!past.text.contains("does not sound"))
+    }
+
     @Test func forgetsWhatWasNotForItAndWhatIsSaidAgain() {
         var past = talk()
         past.hear("No, I was talking to a friend.")

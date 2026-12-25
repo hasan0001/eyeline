@@ -38,6 +38,8 @@ const LONG: usize = 600;
 const EVERYWHERE: Rect = Rect { x: -1e6, y: -1e6, w: 2e6, h: 2e6 };
 /// What can be filled in. The rows of a table on a page are listed as a whole, and of what lies in them only these.
 pub const FILLED: [&str; 7] = ["field", "combobox", "menu", "checkbox", "radio", "slider", "stepper"];
+/// What a text can go into, a choice among them.
+const TEXTS: [&str; 3] = ["field", "combobox", "menu"];
 /// Controls whose tops are this close stand in one line.
 const LINE: f64 = 8.0;
 
@@ -292,11 +294,25 @@ impl Elements {
         None
     }
 
-    /// The one control in this window that says `name`.
+    /// The one control in this window that says `name`. `role` is what the AI calls its kind.
     pub fn named(&self, target: &Target, name: &str, role: Option<&str>, wants: Wants) -> Result<Spot, ActError> {
         let wanted = name.trim().to_lowercase();
-        let only_tabs = role == Some("tab");
-        let all = self.list(target, only_tabs).map_err(|e| ActError::new(409, e))?;
+        let role = role.and_then(kind_of);
+        let list = |only_tabs: bool| self.list(target, only_tabs).map_err(|e| ActError::new(409, e));
+        let mut all = list(role == Some("tab"))?;
+        if role
+            .is_some_and(|role| !all.iter().any(|one| one.role == role && one.label.to_lowercase().contains(&wanted)))
+        {
+            // An AI that has not seen the window guesses the kind. A name that is right to the letter counts more.
+            if role == Some("tab") {
+                all = list(false)?;
+            }
+            let takes = |one: &&Listed| wants != Wants::Text || TEXTS.contains(&one.role);
+            let same = all.iter().filter(|one| one.label.to_lowercase() == wanted).filter(takes);
+            if let [one] = same.collect::<Vec<_>>()[..] {
+                return self.find(one.id);
+            }
+        }
         let of_role = |found: &&Listed| role.is_none_or(|role| role == found.role);
         let says = |is_whole: bool, kinds: &[&str]| -> Vec<&Listed> {
             let is_kind = |found: &&Listed| kinds.is_empty() || kinds.contains(&found.role);
@@ -304,7 +320,7 @@ impl Elements {
             all.iter().filter(of_role).filter(is_kind).filter(|found| is_it(found.label.to_lowercase())).collect()
         };
         // Whoever types "Rice" means the field of that row, and not the row, although that is called exactly so.
-        let texts: &[&str] = if wants == Wants::Text { &["field", "combobox", "menu"] } else { &[] };
+        let texts: &[&str] = if wants == Wants::Text { &TEXTS } else { &[] };
         let tries = [(true, texts), (false, texts), (true, &[]), (false, &[])];
         let found = tries.map(|(is_whole, kinds)| says(is_whole, kinds)).into_iter().find(|found| !found.is_empty());
         let found = found.unwrap_or_default();
@@ -454,6 +470,33 @@ fn lines(window: Node, frame: Rect) -> Vec<String> {
 }
 
 /// The word for something that a person can use, or none for everything else.
+/// The kind that an AI means by this word, as `role_of` calls it. A word that is no kind here says nothing.
+fn kind_of(role: &str) -> Option<&'static str> {
+    const KINDS: [&str; 14] = [
+        "button",
+        "link",
+        "tab",
+        "field",
+        "combobox",
+        "checkbox",
+        "radio",
+        "menu",
+        "menuitem",
+        "slider",
+        "stepper",
+        "disclosure",
+        "row",
+        "color",
+    ];
+    let word: String = role.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    match word.as_str() {
+        "textfield" | "textbox" | "textarea" | "searchfield" | "searchbox" | "input" | "text" => Some("field"),
+        "radiobutton" => Some("radio"),
+        "dropdown" | "popup" | "popupbutton" | "menubutton" | "select" => Some("menu"),
+        _ => KINDS.into_iter().find(|kind| *kind == word),
+    }
+}
+
 fn role_of(facts: &Facts, inside: &str) -> Option<&'static str> {
     if facts.subrole == "AXTabButton" || (inside == "AXTabGroup" && facts.role == "AXRadioButton") {
         return Some("tab");

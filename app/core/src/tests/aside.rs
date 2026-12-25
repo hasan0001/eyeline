@@ -46,6 +46,67 @@ fn is_an_order() {
 }
 
 #[test]
+fn knows_what_sounds_as_if_it_was_said_to_it() {
+    for text in [
+        "Open the calendar.",
+        "Okay, now scroll down a bit.",
+        "Could you answer Sam?",
+        "Please send it.",
+        "I want you to rename these files.",
+        "I\u{2019}d like you to sort them.",
+        "What does this page say?",
+        "What\u{2019}s on the screen?",
+        "Is that the right one?",
+        "Do I need this window?",
+        "Hey Eyeline, how are you?",
+        "Eyeline, what time is it?",
+        "Show me the numbers.",
+        "Stop!",
+        "Well, then close it.",
+        "Summarize the second one.",
+        "Please remind me at ten.",
+        "\u{41e}\u{442}\u{43a}\u{440}\u{43e}\u{439} \u{43f}\u{43e}\u{447}\u{442}\u{443}.",
+    ] {
+        assert!(aside::is_meant(text), "{text}");
+    }
+    for text in [
+        "He never came back.",
+        "What did you eat yesterday?",
+        "You know what, I like it.",
+        "You look tired.",
+        "Are you open tomorrow?",
+        "And then she said no.",
+        "Do you want some tea?",
+        "Yeah, me too.",
+        "How are the kids?",
+        "The film was really long.",
+        "I need to eat something soon.",
+        "\u{c7}a va, Zo\u{eb}.",
+        "So",
+        "",
+    ] {
+        assert!(!aside::is_meant(text), "{text}");
+    }
+}
+
+#[test]
+fn knows_thanks_that_need_no_answer() {
+    for text in [
+        "Thank you.",
+        "Okay, great, thank you.",
+        "Nice!",
+        "That\u{2019}s perfect.",
+        "Well done, Eyeline.",
+        "Thanks a lot.",
+    ] {
+        assert!(aside::is_thanks(text), "{text}");
+    }
+    for text in ["Thank you, and now open the calendar.", "So, you.", "Eyeline.", "Good question.", "Well", ""] {
+        assert!(!aside::is_thanks(text), "{text}");
+    }
+}
+
+#[test]
 fn they_come_back_with_its_name() {
     for text in [
         "Eyeline.",

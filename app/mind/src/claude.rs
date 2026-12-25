@@ -2,6 +2,7 @@
 //! The protocol: https://code.claude.com/docs/en/agent-sdk/typescript
 
 use crate::Setup;
+use crate::accounts;
 use crate::briefing::{Briefing, GOES_ON, Hands, QUIET, helper};
 use crate::child::Child;
 use crate::find::{Places, Program};
@@ -362,8 +363,9 @@ impl Claude {
         self.send(json!({"type": "control_request", "request_id": id, "request": request}));
     }
 
+    /// While it saves, nothing goes out before the sentence is over: half a sentence costs as much as a whole one.
     fn hold(&mut self) {
-        let can_wait = self.child.is_some() && self.turns.are_over();
+        let can_wait = self.child.is_some() && self.turns.are_over() && !self.saves;
         self.is_holding |= can_wait;
         self.think(Thought::Holds(can_wait));
     }
@@ -411,7 +413,8 @@ impl Claude {
         let agent = json!({
             "description": "Does one job of many steps on its own while you go on: in an app that nobody else uses \
                 meanwhile, or research, files and commands. It knows only what you tell it.",
-            "prompt": helper(self.briefing.works_alone), "background": true, "model": self.setup.model,
+            // The model that does the talk at that time.
+            "prompt": helper(self.briefing.works_alone), "background": true, "model": "inherit",
             "disallowedTools": ["mcp__eyeline__open_bar", "mcp__eyeline__watch", "mcp__eyeline__wait_for_change"],
         });
         // Nothing of the person's own setup but what it forbids. Nothing said or seen is kept on disk but its notes.
@@ -429,7 +432,8 @@ impl Claude {
         #[rustfmt::skip]
         let all = [
             "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
-            "--verbose", "--model", &self.model, "--fallback-model", "sonnet", "--effort", "low",
+            "--verbose", "--model", &self.model, "--fallback-model", "sonnet",
+            "--effort", "low",
             "--system-prompt", &instructions,
             "--setting-sources", "", "--settings", &settings.to_string(),
             "--strict-mcp-config", "--mcp-config", &json!({"mcpServers": {"eyeline": server}}).to_string(),
@@ -712,7 +716,7 @@ impl Adapter for Claude {
             Order::Wait => self.is_holding |= self.child.is_some(),
             Order::Release => self.release(),
             Order::WorksAlone(alone) => self.briefing.works_alone = alone,
-            Order::SavesUsage(saves) => self.saves = saves,
+            Order::SavesUsage(saves) => (self.saves, self.briefing.saves) = (saves, saves),
             Order::SignIn => self.login.open(&self.places, self.program.as_ref(), &["auth", "login"]),
             Order::CancelSignIn => self.login.close(),
         }
@@ -722,9 +726,11 @@ impl Adapter for Claude {
         let id = text(&said["request_id"]).to_owned();
         match text(&said["type"]) {
             "control_response" if said["response"]["request_id"] == "start" => {
-                if said["response"]["response"]["account"]["tokenSource"] == "none" {
+                let account = &said["response"]["response"]["account"];
+                if account["tokenSource"] == "none" {
                     return self.end_with(Thought::SignedOut);
                 }
+                self.think(Thought::Account(accounts::of_claude(text(&account["subscriptionType"]))));
                 self.think(Thought::Ready);
             }
             "control_request" => self.request(id, &said["request"]),

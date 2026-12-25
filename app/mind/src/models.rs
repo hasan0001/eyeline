@@ -28,9 +28,16 @@ pub(crate) fn of_claude() -> Vec<Model> {
     ]
 }
 
-/// For the talk, when the person wants to save usage.
+/// For all of it, when usage is saved.
 pub(crate) const SMALL_CLAUDE: &str = "claude-haiku-5-5";
 pub(crate) const SMALL_CODEX: &str = "gpt-6-luna";
+
+/// How much a model of Codex thinks. In a practice day of 80 sentences the small one pressed about 10 things that nobody had asked for
+/// at "medium" ("Is the render done?" started another one), and 2 at "high". It cost the same, and half a second more. Claude's small
+/// model needs none of that.
+pub(crate) fn effort(model: &str) -> &'static str {
+    if model == SMALL_CODEX { "high" } else { "low" }
+}
 
 pub(crate) fn of_codex() -> Vec<Model> {
     vec![

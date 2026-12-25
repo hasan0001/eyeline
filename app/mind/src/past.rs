@@ -4,7 +4,7 @@
 //! begins anew now and then. It gets these words then: they are short, and nobody has to write a summary and wait for it.
 
 use crate::tasks;
-use crate::words::{CONTROLS, ELSEWHERE, HINT, NOTHING, actions, file, list, text};
+use crate::words::{CONTROLS, ELSEWHERE, HINT, NOTHING, PERHAPS, actions, file, list, text};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 
@@ -34,6 +34,7 @@ struct Exchange {
 
 impl Past {
     pub fn hear(&mut self, words: &str) {
+        let words = words.split_once(PERHAPS).map_or(words, |(words, _)| words);
         // The numbers of the controls are old by the next order.
         let (words, elsewhere) = words.split_once(ELSEWHERE).unwrap_or((words, ""));
         let (words, controls) = words.split_once(CONTROLS).unwrap_or((words, ""));

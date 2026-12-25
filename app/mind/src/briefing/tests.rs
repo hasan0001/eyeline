@@ -78,6 +78,11 @@ fn small_things_are_noted_together() {
         briefing.ended(true, true);
     }
     assert!(briefing.wants_note());
+    briefing.saves = true;
+    assert!(!briefing.wants_note(), "a note costs as much as an order");
+    briefing.did(JOB);
+    briefing.ended(true, true);
+    assert!(briefing.wants_note(), "but a job is worth one");
 }
 
 #[test]

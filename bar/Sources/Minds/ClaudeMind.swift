@@ -12,7 +12,7 @@ import Foundation
         get { briefing.worksAlone }
         set { briefing.worksAlone = newValue }
     }
-    /// The owner's switch "Save usage".
+    /// The small model talks: the owner wants it, or the plan is small.
     public var savesUsage = false
     public var canSaveUsage: Bool { true }
 
@@ -60,7 +60,7 @@ import Foundation
     /// When Claude Code last asked Claude, and whether it asks to keep only for the short time what it adds.
     private var asked: ContinuousClock.Instant?
     private var keepsShort = false
-    /// The model that is in use. For the big jobs it is always the chosen one.
+    /// The model that is in use.
     private var talks = ""
     /// How full the plan is, as it was told last.
     private var plan: [Window] = []
@@ -143,6 +143,7 @@ import Foundation
             (isSettled, hasGoneOn) = (false, true)
         }
         for tool in closings.keys { closings[tool]?.isNewest = false }
+        briefing.saves = savesUsage
         let before = before(), (picture, note) = pictures.with(message.text, message.picture)
         past.hear(message.text)
         // "now" from a human: a tool that is running goes on in the background, and Claude hears this at once.
@@ -264,8 +265,9 @@ import Foundation
         if on { isHolding = true } else { release() }
     }
 
+    /// While it saves, nothing goes out before the sentence is over: half a sentence costs as much as a whole one.
     public func hold() -> Bool {
-        guard child != nil, turns.areOver else { return false }
+        guard child != nil, turns.areOver, !savesUsage else { return false }
         isHolding = true
         return true
     }
@@ -333,7 +335,7 @@ import Foundation
                 Does one job of many steps on its own while you go on: in an app that nobody else uses meanwhile, or \
                 research, files and commands. It knows only what you tell it.
                 """,
-            "prompt": helper(worksAlone: worksAlone), "background": true, "model": model,
+            "prompt": helper(worksAlone: worksAlone), "background": true, "model": "inherit",
             "disallowedTools": ["mcp__eyeline__open_bar", "mcp__eyeline__watch", "mcp__eyeline__wait_for_change"],
         ]
         talks = wanted
@@ -403,6 +405,7 @@ import Foundation
             else { return }
             let account = (response["response"] as? [String: Any])?["account"] as? [String: Any]
             if account?["tokenSource"] as? String == "none" { return failLogin() }
+            think(.account(Account(claude: account?["subscriptionType"] as? String)))
             think(.ready)
         case "control_request":
             let request = said["request"] as? [String: Any] ?? [:]

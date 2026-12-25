@@ -13,7 +13,7 @@ struct Draft {
     /// False for what has nothing to do with the sentence.
     mutating func keep(_ thought: Thought) -> Bool {
         switch thought {
-        case .ready, .background, .failed, .signedOut, .plan: return false
+        case .ready, .background, .failed, .signedOut, .account, .plan: return false
         case .saying, .doing, .asks, .askedNoMore, .settled, .done:
             thoughts.append(thought)
             return true

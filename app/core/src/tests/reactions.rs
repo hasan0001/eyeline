@@ -209,6 +209,7 @@ fn a_retry_does_nothing_twice() {
     bar.think([Thought::Failed(text("No connection."))]);
     bar.tell(News::Retry);
     bar.rest();
+    bar.think([Thought::Ready]);
     assert_eq!(bar.outside().did, [open_app("Notes")]);
     assert_eq!(bar.outside().told.len(), 2);
     assert!(bar.outside().told[1].0.contains("opened the app Notes"));

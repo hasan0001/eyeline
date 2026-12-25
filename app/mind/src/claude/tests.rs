@@ -19,7 +19,7 @@ struct Start<'a> {
     settings: &'a str,
 }
 
-const USUAL: Start = Start { account: r#"{"subscriptionType":"Claude Max"}"#, settings: "{}" };
+const USUAL: Start = Start { account: r#"{"tokenSource":"oauth"}"#, settings: "{}" };
 
 fn stage(branches: &str) -> Stage {
     stage_with(branches, USUAL)
@@ -846,6 +846,22 @@ END
     assert_eq!(priorities, ["now", "now", "now", "later"]);
 }
 
+#[test]
+fn several_small_orders_are_worth_no_note_while_it_saves() {
+    let two = acts(json!({"actions": [{"type": "click"}, {"type": "click"}]}));
+    for saves in [true, false] {
+        let mut claude = stage(&format!("*'click it'*) cat <<'END'\n{two}\n{END}\nEND\n;;"));
+        claude.order(Order::SavesUsage(saves));
+        claude.start();
+        for _ in 0..4 {
+            claude.tell("click it");
+            claude.until(&Done);
+        }
+        claude.soon();
+        assert_eq!(told(&claude).len(), if saves { 4 } else { 5 }, "a note costs as much as an order");
+    }
+}
+
 /// Every message makes the conversation 8000 tokens longer. `answers`: what it says to some of them.
 fn long_talk(answers: &str) -> Stage {
     stage(&format!(
@@ -981,26 +997,44 @@ fn the_small_model_does_the_talk_while_usage_is_saved() {
     claude.start();
     assert_eq!(claude.argument("--model"), SMALL_CLAUDE);
     let agents: Value = serde_json::from_str(&claude.argument("--agents")).unwrap();
-    assert_eq!(agents["background"]["model"], "some-model", "the big jobs keep the chosen one");
+    assert_eq!(agents["background"]["model"], "inherit", "a helper takes many steps, so it changes with the talk");
     claude.tell("Open the chat");
     claude.until(&Done);
+    claude.soon();
+    assert!(!claude.holds(), "half a sentence costs as much as a whole one");
+    claude.order(Order::SavesUsage(false));
     claude.wait_until_it_holds();
     claude.order(Order::Release);
-    claude.order(Order::SavesUsage(false));
     assert_eq!(claude.soon(), []);
     claude.tell("Open Kim");
     claude.until(&Done);
-    let all: Vec<_> = claude
-        .heard()
-        .iter()
-        .filter_map(|line| {
-            let model = line["request"]["model"].as_str().map(|model| format!("model {model}"));
-            model.or_else(|| {
-                Some(as_said(text(&list(&line["message"]["content"]).last()?["text"])).lines().last()?.to_owned())
-            })
+    assert_eq!(models_and_words(&claude), ["Open the chat", "/clear", "model some-model", "Open Kim"]);
+}
+
+/// Every change of the model, and the last line of all that it was told, in their order.
+fn models_and_words(stage: &Stage) -> Vec<String> {
+    let one = |line: &Value| {
+        let model = line["request"]["model"].as_str().map(|model| format!("model {model}"));
+        model.or_else(|| {
+            Some(as_said(text(&list(&line["message"]["content"]).last()?["text"])).lines().last()?.to_owned())
         })
-        .collect();
-    assert_eq!(all, ["Open the chat", "/clear", "model some-model", "Open Kim"]);
+    };
+    stage.heard().iter().filter_map(one).collect()
+}
+
+/// Whoever uses it for the first time: nobody knows before it has started what they pay for.
+#[test]
+fn with_a_small_plan_the_small_model_talks_from_the_first_sentence_on() {
+    let account = r#"{"tokenSource":"oauth","subscriptionType":"Claude Pro"}"#;
+    let mut claude = stage_with(&format!("*'\"type\":\"user\"'*) echo '{END}' ;;"), Start { account, ..USUAL });
+    claude.order(Order::Start);
+    let pro = Thought::Account(Some(parts::Account { name: "Claude Pro".into(), is_small: true }));
+    assert_eq!(claude.until(&Thought::Ready), [pro, Thought::Ready], "before anything can be answered");
+    assert_eq!(claude.argument("--model"), "some-model");
+    claude.order(Order::SavesUsage(true));
+    claude.tell("Open the chat");
+    claude.until(&Done);
+    assert_eq!(models_and_words(&claude), [&format!("model {SMALL_CLAUDE}"), "Open the chat"]);
 }
 
 #[test]

@@ -179,6 +179,11 @@ pub fn wants_hands(text: &str) -> bool {
     plain(text).iter().any(|word| is_done(word))
 }
 
+/// An order can begin with this word. "Next" and "new" do not begin one often enough.
+pub fn begins_order(word: &str) -> bool {
+    (VERBS.contains(&word) || DOING.contains(&word)) && !["next", "new", "previous"].contains(&word)
+}
+
 /// What people call the kinds of things, and the engine.
 #[rustfmt::skip]
 pub const KINDS: &[(&str, &str)] = &[

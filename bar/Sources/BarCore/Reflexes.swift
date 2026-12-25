@@ -502,6 +502,8 @@ struct Reflexes {
 
     /// What asks for something to be done in an app, so that the AI will want to know what can be used there.
     static func wantsHands(_ text: String) -> Bool { !doing.isDisjoint(with: Likeness.plain(text)) }
+    /// What an order begins with. "Next" and "new" do not begin one often enough.
+    static let orders = verbs.union(doing).subtracting(["next", "new", "previous", "like"])
     private static let doing = verbs.subtracting(["tell", "show", "read", "look", "say", "give", "check"]).union([
         "comment", "message", "fill", "choose", "pick", "tick", "uncheck", "rename", "drag", "upload", "attach", "download", "share", "change",
         "edit", "remove", "clear", "mark", "book", "sign", "enable", "disable", "expand", "accept", "approve", "decline", "export", "import",

@@ -65,6 +65,37 @@ This is a young project, tested by one person. You will find mistakes. Please re
 
 If you try it on Windows or Linux, I would like to hear how it goes, whatever comes out.
 
+### How much of your plan it uses
+
+Whatever needs the AI counts against the plan that you pay for, and a large model can use up a small plan within the hour. So with
+Claude Pro, ChatGPT Plus and everything below, Eyeline takes the small model of your AI by itself, and with a larger plan from 75 %
+of a limit on. In the menu of the eye, under **Usage**, you can change that to **Always save usage** or **Never save usage**, and you
+see there how full your plan is.
+
+This is what a practice day of 80 spoken sentences took, in four practice apps, with 43 orders that a program checks afterwards:
+
+| | The small model | The large model |
+|---|---|---|
+| ChatGPT | 1.4 credits, 41 and 42 of 43 right (GPT-6 Luna) | about 10 credits (GPT-6.1 Terra, worked out from OpenAI's prices) |
+| Claude | 7 cents, 40 to 42 of 43 right (Haiku 5.5) | about a dollar, 43 of 43 right (Sonnet 5.6, one day) |
+
+So the small one costs 7 to 13 times less, and now and then it misses a step. For ChatGPT Plus,
+[OpenAI says](https://learn.chatgpt.com/docs/pricing) that five hours allow 35 to 285 messages with GPT-6.1 Terra, and 350 to 3,000
+with GPT-6 Luna (as of December 2026). Anthropic gives no such numbers for Claude Pro. Your own day will differ: pictures of the screen
+and long jobs cost the most.
+
+While it saves, it also does this:
+
+- It waits until your sentence is over before the AI gets it.
+- When nobody has given it an order for a minute, what does not sound like one goes to the AI with the remark that it was perhaps said
+  to somebody else. If a film is on, or friends are there, it listens more and more strictly, and at last only when you say "Eyeline".
+  The next order opens everything again.
+- When it leaves out something that you did mean, the eye shows "Say “Eyeline” first". Or just say it once more.
+- "Thank you" and "okay" cost nothing.
+
+With every plan, many everyday orders need no AI at all: opening apps, files, folders and sites, searching the web, tabs,
+scrolling, saving, printing and other shortcuts of the app in front.
+
 ### Clicking with your eyes
 
 Windows has "Eye control", but it asks for a special eye-tracking device. Eyeline does it with an ordinary webcam. Right-click the
@@ -192,7 +223,7 @@ These files are on your computer, and you can delete them at any time. On Window
 | `~/.eyeline/token` | the key that every program needs to see the screen. Any program that you start yourself can read it |
 | `~/.eyeline/settings.json` | paused or not, clicking allowed or not |
 | `~/.eyeline/memory/` | notes that the AI in the eye makes about you and how you like things done. The AI gets them at every start |
-| `~/.eyeline/routines.json`, `habits.json`, `usage.json` | orders that it has learnt to do without the AI, and how many there were |
+| `~/.eyeline/routines.json`, `habits.json`, `usage.json` | orders that it has learnt to do without the AI, how many there were, which plan you have and how full it is |
 | `~/Library/Application Support/Eyeline/hearing.log` | when it heard something, how sure it was, and when a call began or ended, without the words |
 | `my-voice.json` and `my-voice-live.json` beside it | numbers that tell your voice from others, only with the third model |
 

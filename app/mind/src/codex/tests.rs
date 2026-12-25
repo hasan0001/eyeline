@@ -40,7 +40,15 @@ fn act(id: u64, turn: &str) -> String {
 }
 
 fn stage_with(recording: &str) -> Stage {
+    stage_that_lists(recording, None)
+}
+
+/// `models`: what `codex debug models` writes. None: this Codex does not know that.
+fn stage_that_lists(recording: &str, models: Option<&str>) -> Stage {
     let mut stage = Stage::new();
+    if let Some(models) = models {
+        fs::write(stage.folder.join("list"), models).unwrap();
+    }
     let program = stage.plays(recording);
     let setup = stage.setup();
     stage.begin(move |queue, tell| Codex::new(queue, tell, setup, Places::all(), Some(program)));
@@ -106,6 +114,179 @@ fn opens_a_conversation_that_is_kept_apart_from_their_own() {
     assert_eq!(servers["eyeline"]["tools"], json!({"act": {"approval_mode": "prompt"}}));
 }
 
+/// All that Codex would tell its model before the person has said anything, and that the person pays for.
+#[test]
+fn a_conversation_begins_with_few_words() {
+    let models = r#"{"models":[{"slug":"a","tool_mode":"code_mode_only","experimental_supported_tools":["clock"],"priority":1}]}"#;
+    let mut codex = stage_that_lists(READY, Some(models));
+    codex.start();
+    assert!(codex.has_no_plan(), "what was known of an older one is over");
+    let thread = &codex.asked("thread/start", 1)[0];
+    let config = &thread["config"];
+    assert_eq!([&config["include_permissions_instructions"], &config["include_environment_context"]], [false, false]);
+    let notes = text(&thread["developerInstructions"]);
+    let folder = codex.folder.join("work").display().to_string();
+    assert!(notes.contains("require_escalated") && notes.contains(&folder), "it still knows how to ask: {notes}");
+    assert!(system::time_zone().is_none_or(|zone| notes.contains(&format!("time zone is {zone}."))), "{notes}");
+
+    let list: Value = serde_json::from_slice(&fs::read(text(&config["model_catalog_json"])).unwrap()).unwrap();
+    assert_eq!(list, json!({"models": [{"slug": "a", "experimental_supported_tools": [], "priority": 1}]}));
+}
+
+#[test]
+fn begins_without_the_list_of_models_when_codex_does_not_take_it() {
+    let no = r#"> {"id":ID,"error":{"code":-32600,"message":"failed to load configuration"}}"#;
+    let recording = READY.replace("< thread*start\n", &format!("< thread*start\n{no}\n< thread*start\n"));
+    let mut codex = stage_that_lists(&recording, Some(r#"{"models":[{"slug":"a"}]}"#));
+    codex.start();
+    let threads = codex.asked("thread/start", 2);
+    let has_list = |thread: &Value| thread["config"]["model_catalog_json"].is_string();
+    assert_eq!([has_list(&threads[0]), has_list(&threads[1])], [true, false]);
+}
+
+#[test]
+fn the_first_conversation_waits_for_the_list_of_models() {
+    let mut codex = Stage::new();
+    fs::write(codex.folder.join("list"), r#"{"models":[{"slug":"a"}]}"#).unwrap();
+    fs::write(codex.folder.join("slow"), "").unwrap();
+    let (program, setup) = (codex.plays(READY), codex.setup());
+    codex.begin(move |queue, tell| Codex::new(queue, tell, setup, Places::all(), Some(program)));
+    codex.start();
+    assert!(codex.asked("thread/start", 1)[0]["config"]["model_catalog_json"].is_string());
+}
+
+/// Something else than a list, or none at all.
+#[test]
+fn a_codex_without_a_list_of_models_works_too() {
+    for list in ["error: what?", "{}", r#"{"models":[]}"#] {
+        let mut codex = stage_that_lists(READY, Some(list));
+        codex.start();
+        assert_eq!(codex.asked("thread/start", 1)[0]["config"]["model_catalog_json"], Value::Null, "{list}");
+    }
+}
+
+/// It wants to know something from the web, and a second conversation begins for that.
+fn searches() -> String {
+    let what = json!({"threadId": "T", "turnId": "A", "callId": "c", "tool": "search_web",
+        "arguments": {"question": "Who won?"}});
+    let delta = json!({"threadId": "S", "turnId": "B", "itemId": "m1", "delta": "The reds"});
+    [
+        "< turn*start".into(),
+        format!("> {}", started("A")),
+        format!("> {}", json!({"method": "item/tool/call", "id": 7, "params": what})),
+        "< thread*start".into(),
+        r#"> {"id":ID,"result":{"thread":{"id":"S"}}}"#.into(),
+        "< turn*start".into(),
+        format!("> {}", search_started()),
+        format!("> {}\n", json!({"method": "item/agentMessage/delta", "params": delta})),
+    ]
+    .join("\n")
+}
+
+fn search_started() -> String {
+    started("B").replace(r#""threadId":"T""#, r#""threadId":"S""#)
+}
+
+const FOUND: &str = r#"> {"method":"item/completed","params":{"threadId":"S","turnId":"B","item":{"type":"agentMessage","id":"m1","text":"The reds won."}}}"#;
+
+fn search_over(status: &str, error: Value) -> String {
+    let turn = json!({"id": "B", "status": status, "error": error});
+    json!({"method": "turn/completed", "params": {"threadId": "S", "turn": turn}}).to_string()
+}
+
+/// What was told to Codex of what a search has found.
+fn found(codex: &Stage) -> Vec<Value> {
+    let all = codex.heard().into_iter().filter(|line| line["result"]["contentItems"].is_array());
+    all.map(|mut line| line["result"].take()).collect()
+}
+
+#[test]
+fn looks_up_the_web_in_a_conversation_of_its_own() {
+    for is_found in [true, false] {
+        let over_there = if is_found {
+            format!("{FOUND}\n> {}", search_over("completed", Value::Null))
+        } else {
+            format!("> {}", search_over("failed", json!({"message": "No network."})))
+        };
+        let mut codex = stage(&format!(
+            "{}{over_there}\n< contentItems\n> {}\n> {}",
+            searches(),
+            delta("A", "m2", "The reds."),
+            over("A", "completed")
+        ));
+        codex.start();
+        codex.tell("Who won?");
+        assert_eq!(codex.until(&Done), [saying("The reds."), Done], "what the second one writes is not for the person");
+        let told = if is_found { "The reds won." } else { "The search did not work: No network." };
+        let content = json!([{"type": "inputText", "text": told}]);
+        assert_eq!(found(&codex), [json!({"contentItems": content, "success": is_found})]);
+        assert_eq!(codex.asked("thread/unsubscribe", 1), [json!({"threadId": "S"})]);
+        assert_eq!(text(&codex.asked("turn/start", 2)[1]["input"][0]["text"]), "Who won?");
+
+        let threads = codex.asked("thread/start", 2);
+        let (first, second) = (&threads[0], &threads[1]);
+        assert_eq!([&first["config"]["web_search"], &second["config"]["web_search"]], ["disabled", "live"]);
+        assert_eq!(first["dynamicTools"][0]["name"], "search_web");
+        assert!(
+            text(&second["baseInstructions"]).ends_with(&format!("Today is {}.", system::today())),
+            "or what is the last race?"
+        );
+        // A web page can want something from it, but it can do nothing.
+        assert_eq!(second["dynamicTools"], Value::Null);
+        let none = json!({"enabled": false});
+        assert_eq!(second["config"]["mcp_servers"], json!({"eyeline": none, "figma": none}));
+        let has = |name: &str| second["config"]["features"][name] != false;
+        assert!(!has("shell_tool") && !has("unified_exec"));
+        assert_eq!((&second["approvalPolicy"], &second["permissions"]), (&json!("never"), &json!("eyeline-bar")));
+        assert_eq!((&second["model"], &second["config"]["model_reasoning_effort"]), (&first["model"], &json!("low")));
+    }
+}
+
+/// Also when they say stop before the search has quite begun.
+#[test]
+fn a_search_ends_with_the_answer_that_wanted_it() {
+    let there = r#"> {"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":1,"windowDurationMins":300}}}}"#;
+    for has_begun in [true, false] {
+        let begins = format!("> {}\n", search_started());
+        let all = searches();
+        let before = if has_begun { &all[..] } else { all.split_once(&begins).unwrap().0 };
+        let mut codex = stage(&format!(
+            "{before}{there}\n< turn*interrupt\n{}< \"S\"\n{FOUND}\n> {}\n< unsubscribe",
+            if has_begun { "" } else { &begins },
+            search_over("interrupted", Value::Null)
+        ));
+        codex.start();
+        codex.tell("Who won?");
+        until_there_is_another(&mut codex);
+        codex.order(Order::Interrupt);
+        assert_eq!(codex.until(&Done), [Done]);
+        let stopped: Vec<_> = codex.asked("turn/interrupt", 2).iter().map(|what| what["turnId"].clone()).collect();
+        assert_eq!(stopped, ["A", "B"]);
+        assert_eq!(codex.asked("thread/unsubscribe", 1), [json!({"threadId": "S"})]);
+        codex.soon();
+        assert_eq!(found(&codex), [Value::Null; 0]);
+    }
+}
+
+/// They say stop while the second conversation is only being made.
+#[test]
+fn a_search_that_nobody_waits_for_is_not_begun() {
+    let all = searches();
+    let (before, _) = all.split_once(r#"> {"id":ID,"result":{"thread":{"id":"S"}}}"#).unwrap();
+    let mut codex = stage(&format!(
+        "{before}{ANOTHER_IS_THERE}\n< turn*interrupt\n> {}",
+        r#"{"id":6,"result":{"thread":{"id":"S"}}}"#
+    ));
+    codex.start();
+    codex.tell("Who won?");
+    until_there_is_another(&mut codex);
+    let id = codex.heard().iter().rfind(|line| line["method"] == "thread/start").unwrap()["id"].clone();
+    assert_eq!(id, 6, "the recording has to answer this one");
+    codex.order(Order::Interrupt);
+    assert_eq!(codex.asked("thread/unsubscribe", 1), [json!({"threadId": "S"})]);
+    assert_eq!(codex.asked("turn/start", 1).len(), 1);
+}
+
 #[test]
 fn knows_its_notes_and_changes_them_without_a_question() {
     let change = |id: &str, to: Option<&str>| {
@@ -149,7 +330,8 @@ fn has_no_commands_where_they_could_read_every_file() {
     let no = r#"> {"id":ID,"error":{"code":-32603,"message":"error creating thread: failed to prepare fs sandbox: windows unelevated restricted-token sandbox cannot enforce split filesystem read restrictions directly; refusing to run unsandboxed"}}"#;
     let (begin, opened) = READY.split_once("< thread*start\n").unwrap();
     let config = begin.split_once("< config\n").unwrap().1;
-    let mut codex = stage_with(&format!("{begin}< thread*start\n{no}\n< config\n{config}< thread*start\n{opened}"));
+    let mut codex =
+        stage_with(&format!("{begin}< thread*start\n{no}\n< config\n{config}< thread*start\n{opened}{}", searches()));
     codex.start();
     let threads = codex.asked("thread/start", 2);
     let (first, second) = (&threads[0], &threads[1]);
@@ -159,8 +341,16 @@ fn has_no_commands_where_they_could_read_every_file() {
     let has = |thread: &Value, name: &str| thread["config"]["features"][name] != false;
     assert!(has(first, "shell_tool") && has(first, "unified_exec"));
     assert!(!has(second, "shell_tool") && !has(second, "unified_exec"));
-    assert!(!text(&first["developerInstructions"]).contains("no command line"));
-    assert!(text(&second["developerInstructions"]).contains("no command line"));
+    let notes = |thread: &Value| text(&thread["developerInstructions"]).to_owned();
+    assert!(!notes(first).contains("no command line") && notes(first).contains("sandbox_permissions"));
+    assert!(notes(second).contains("no command line") && !notes(second).contains("sandbox_permissions"));
+
+    // Nor has the conversation that looks something up.
+    codex.tell("Who won?");
+    let search = &codex.asked("thread/start", 3)[2];
+    assert_eq!((&search["permissions"], &search["sandbox"]), (&Value::Null, &json!("read-only")));
+    assert_eq!(search["config"]["permissions"], json!({}));
+    assert!(!has(search, "shell_tool") && !has(search, "unified_exec"));
 }
 
 #[test]
@@ -207,6 +397,7 @@ fn long(tokens: u64) -> String {
 const ANOTHER: &str = r#"< thread*start
 > {"id":ID,"result":{"thread":{"id":"U"}}}
 > {"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":1,"windowDurationMins":300}}}}"#;
+const ANOTHER_IS_THERE: &str = r#"> {"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":1,"windowDurationMins":300}}}}"#;
 
 fn until_there_is_another(codex: &mut Stage) {
     let plan = Thought::Plan(vec![Window { hours: 5, used: 1.0, until: None }]);
@@ -230,7 +421,7 @@ fn goes_on_in_a_new_conversation_when_this_one_has_become_long() {
                 "> {}\n> {}\n> {}\n> {}",
                 started("B"),
                 delta("B", "m2", "Sent."),
-                long(30_000),
+                long(14_000 + LONG),
                 over("B", "completed")
             ),
             ANOTHER.into(),
@@ -274,17 +465,175 @@ fn tells_how_full_the_plan_is() {
     assert_eq!(codex.until(&Done), [plan, Done]);
 }
 
+/// An answer that has nothing to say, and how long the conversation is then.
+fn turn(id: &str, tokens: u64) -> String {
+    format!("< turn*start\n> {}\n> {}\n> {}\n", started(id), long(tokens), over(id, "completed"))
+}
+
+/// In which conversation each answer was given, and which model was asked for with it, and how much it is to think.
+fn turns(codex: &Stage, count: usize) -> Vec<String> {
+    let of = |turn: &Value| ["threadId", "model", "effort"].map(|name| text(&turn[name]).to_owned()).join(" ");
+    codex.asked("turn/start", count).iter().map(|turn| of(turn).trim_end().into()).collect()
+}
+
+/// The model of each conversation, and how much it is to think.
+fn models(codex: &Stage, count: usize) -> Vec<String> {
+    let of = |what: &Value| format!("{} {}", text(&what["model"]), text(&what["config"]["model_reasoning_effort"]));
+    codex.asked("thread/start", count).iter().map(of).collect()
+}
+
+#[test]
+fn what_it_has_read_is_worth_more_than_a_new_conversation_for_longer_than_with_claude() {
+    let mut codex = stage(&(turn("A", 14_000) + &turn("B", 14_000 + LONG - 1)));
+    codex.start();
+    for words in ["Open the chat", "Write to Kim"] {
+        codex.tell(words);
+        codex.until(&Done);
+    }
+    codex.soon();
+    assert_eq!(models(&codex, 1).len(), 1);
+    const { assert!(LONG > crate::past::LONG) };
+}
+
+/// An update names only what has changed.
+#[test]
+fn a_full_week_is_not_forgotten() {
+    let window = |used: u64, minutes: u64, until: u64| json!({"usedPercent": used, "windowDurationMins": minutes, "resetsAt": until});
+    let line = |limits: Value| json!({"method": "account/rateLimits/updated", "params": {"rateLimits": limits}});
+    let week = window(80, 10_080, 1_800_400_000);
+    let mut codex = stage(&format!(
+        "> {}\n> {}",
+        line(json!({"primary": window(40, 300, 1_800_000_000), "secondary": week})),
+        line(json!({"primary": window(41, 300, 1_800_000_000), "secondary": null}))
+    ));
+    codex.start();
+    let five = |used| Window { hours: 5, used, until: Some(1_800_000_000) };
+    let week = Window { hours: 168, used: 80.0, until: Some(1_800_400_000) };
+    let last = Thought::Plan(vec![five(41.0), week.clone()]);
+    assert_eq!(codex.until(&last), [Thought::Plan(vec![five(40.0), week]), last]);
+}
+
+#[test]
+fn whoever_changes_their_mind_gets_the_chosen_model() {
+    let mut codex = stage(&format!("{}{ANOTHER}\n< unsubscribe\n{}", turn("A", 14_000), turn("B", 15_000)));
+    codex.start();
+    codex.tell("Open the chat");
+    codex.until(&Done);
+    codex.order(Order::SavesUsage(true));
+    until_there_is_another(&mut codex);
+    codex.order(Order::SavesUsage(false));
+    codex.tell("Write to Kim");
+    codex.until(&Done);
+    assert_eq!(turns(&codex, 2), ["T", "T"], "not in the one that was made for the small model");
+    assert_eq!(codex.asked("thread/unsubscribe", 1), [json!({"threadId": "U"})]);
+}
+
 #[test]
 fn the_small_model_does_the_talk_while_usage_is_saved() {
-    let mut codex = stage(&format!("{ANOTHER}\n< turn*start\n> {}\n> {}", started("A"), over("A", "completed")));
+    let mut codex = stage(&format!("{}{ANOTHER}\n{}", turn("A", 14_000), turn("B", 14_000)));
     codex.start();
+    codex.tell("hello");
+    codex.until(&Done);
     codex.order(Order::SavesUsage(true));
-    let models: Vec<_> = codex.asked("thread/start", 2).iter().map(|what| text(&what["model"]).to_owned()).collect();
-    assert_eq!(models, ["some-model", SMALL_CODEX]);
+    assert!(!codex.holds(), "half a sentence costs as much as a whole one");
+    assert_eq!(models(&codex, 2), ["some-model low", "gpt-6-luna high"]);
     until_there_is_another(&mut codex);
     codex.tell("hello");
     codex.until(&Done);
-    assert_eq!(codex.asked("turn/start", 1)[0]["threadId"], "U");
+    assert_eq!(turns(&codex, 2), ["T", "U"]);
+}
+
+/// Whoever uses it for the first time: nobody knows before it has started what they pay for.
+#[test]
+fn with_a_small_plan_the_small_model_talks_from_the_first_sentence_on() {
+    let ready = READY.replace(r#""type":"chatgpt""#, r#""type":"chatgpt","planType":"plus""#);
+    let mut codex = stage_with(&(ready + &turn("A", 14_000) + &turn("B", 15_000)));
+    codex.order(Order::Start);
+    let plus = Thought::Account(Some(parts::Account { name: "ChatGPT Plus".into(), is_small: true }));
+    assert_eq!(codex.until(&Ready), [plus, Ready], "before anything can be answered");
+    codex.order(Order::SavesUsage(true));
+    for words in ["Open the chat", "Write to Kim"] {
+        codex.tell(words);
+        codex.until(&Done);
+    }
+    assert_eq!(turns(&codex, 2), ["T gpt-6-luna high", "T"], "it stays the small one");
+    codex.soon();
+    assert_eq!(models(&codex, 1), ["some-model low"], "a new conversation would have to read the instructions again");
+}
+
+#[test]
+fn the_small_model_waits_for_no_new_conversation_and_the_chosen_one_does() {
+    for saves in [true, false] {
+        // The new conversation does not come.
+        let mut codex = stage(&(turn("A", 14_000) + "< thread*start\n" + &turn("B", 15_000)));
+        codex.order(Order::SavesUsage(!saves));
+        codex.start();
+        codex.tell("Open the chat");
+        codex.until(&Done);
+        codex.order(Order::SavesUsage(saves));
+        codex.tell("Write to Kim");
+        codex.until(&Done);
+        let turn = if saves { "T gpt-6-luna high" } else { "T" };
+        assert_eq!(turns(&codex, 2)[1], turn, "the chosen one would read all of it as new");
+        assert_eq!(models(&codex, 2)[1], if saves { "gpt-6-luna high" } else { "some-model low" });
+    }
+}
+
+/// They have chosen so before they said anything.
+#[test]
+fn where_nothing_was_said_the_chosen_model_waits_for_nothing_either() {
+    let mut codex = stage(&turn("A", 14_000));
+    codex.order(Order::SavesUsage(true));
+    codex.start();
+    codex.order(Order::SavesUsage(false));
+    codex.tell("Open the chat");
+    codex.until(&Done);
+    assert_eq!(
+        (models(&codex, 1), turns(&codex, 1)),
+        (vec!["gpt-6-luna high".into()], vec!["T some-model low".into()])
+    );
+}
+
+#[test]
+fn several_small_orders_are_worth_no_note_while_it_saves() {
+    let click = json!({"type": "click", "x": 1, "y": 1});
+    let act = json!({"type": "mcpToolCall", "id": "c1", "tool": "act", "arguments": {"actions": [click, click]}});
+    let small = |id: &str| {
+        let begun = json!({"method": "item/started", "params": {"item": act, "threadId": "T", "turnId": id}});
+        format!("< turn*start\n> {}\n> {begun}\n> {}\n", started(id), over(id, "completed"))
+    };
+    for saves in [true, false] {
+        let mut codex = stage(&["A", "B", "C", "D"].map(small).concat());
+        codex.order(Order::SavesUsage(saves));
+        codex.start();
+        for _ in 0..4 {
+            codex.tell("Click it.");
+            codex.until(&Done);
+        }
+        codex.soon();
+        assert_eq!(told(&codex).len(), if saves { 4 } else { 5 }, "a note costs as much as an order");
+    }
+}
+
+#[test]
+fn says_that_its_hands_are_missing_instead_of_talking_without_them() {
+    let server = |name: &str, status: &str| {
+        let what = json!({"threadId": "T", "name": name, "status": status, "error": null, "failureReason": null});
+        json!({"method": "mcpServer/startupStatus/updated", "params": what})
+    };
+    let mut codex = stage(&format!(
+        "> {}\n> {}\n> {}\n{}> {}",
+        server("figma", "failed"),
+        server("eyeline", "starting"),
+        server("eyeline", "ready"),
+        turn("A", 14_000),
+        server("eyeline", "failed")
+    ));
+    codex.start();
+    codex.tell("hello");
+    assert_eq!(codex.until(&Done), [Done]);
+    let missing = failed("Eyeline's hands did not start. Quit Eyeline and open it again.");
+    assert_eq!(codex.until(&missing), [missing]);
 }
 
 #[test]
@@ -296,7 +645,7 @@ fn stays_in_the_old_conversation_while_a_question_is_open() {
         over("A", "completed"),
         started("B"),
         delta("B", "m2", "Kim Lee or Kim Berg?"),
-        long(30_000),
+        long(14_000 + LONG),
         over("B", "completed")
     ));
     codex.start();
@@ -355,7 +704,10 @@ fn says_what_it_does() {
         (tool("act", json!({"actions": [{"type": "click", "x": 979, "y": 674}]})), "Clicking"),
         (tool("act", json!({"actions": [{"type": "wait", "ms": 9}, {"type": "type", "text": "hi"}]})), "Typing"),
         (tool("act", json!({"actions": [{"type": "open_app", "app": "Safari"}]})), "Opening Safari"),
-        (json!({"id": "i1", "type": "webSearch", "query": "", "action": null}), "Searching the web"),
+        (
+            json!({"id": "i1", "type": "dynamicToolCall", "tool": "search_web", "arguments": {"question": "Who won?"}}),
+            "Searching the web",
+        ),
         (command("listFiles"), "Reading files"),
         (command("unknown"), "Running a command"),
     ] {

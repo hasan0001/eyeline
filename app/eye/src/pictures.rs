@@ -58,6 +58,7 @@ fn scenes() -> Vec<Scene> {
         scene("The AI starts", |state| (state.mode, state.hears) = (Mode::Waking, false)),
         scene("Muted", |state| (state.mode, state.hears) = (Mode::Muted, false)),
         scene("It waits for its name", |state| state.is_aside = true),
+        scene("Not sure whether that was for it", |state| state.is_unsure = true),
         scene("In a call", |state| (state.is_aside, state.is_in_call) = (true, true)),
         scene("It hears you", |state| {
             state.level = 0.6;
@@ -215,7 +216,7 @@ fn calm(taste: Taste, place: Option<(f64, f64)>) -> Panel {
         mind: "Claude".into(),
         may_click,
         usage: usage.map(Into::into).into(),
-        saving: Some(Saving::Never),
+        saving: Some(Saving::Automatic),
         ..State::default()
     };
     panel.hear(News::State(state), start);

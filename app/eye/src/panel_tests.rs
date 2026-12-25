@@ -1,6 +1,7 @@
 use super::*;
 use crate::providers::sample;
 use crate::state::{Face, Other, Question};
+use parts::Saving;
 
 const MS: fn(u64) -> Duration = Duration::from_millis;
 
@@ -438,6 +439,17 @@ fn only_my_voice_is_there_once_it_is_known() {
     assert!(!fixture.words().contains("[x] Only my voice"));
     fixture.choose(&["Only my voice"]);
     assert_eq!(fixture.acts(), [Act::HearsAnybody(false)]);
+}
+
+#[test]
+fn when_to_save_usage_is_the_choice_of_the_person_and_is_kept() {
+    let mut fixture = Fixture::new();
+    fixture.set(|state| (state.usage, state.saving) = (vec!["Today: 3 orders".into()], Some(Saving::Automatic)));
+    fixture.choose(&["Usage", "Never save usage"]);
+    assert_eq!(fixture.panel.wishes(), [Wish::Save(fixture.panel.kept.clone()), Wish::Act(Act::Save(Saving::Never))]);
+    fixture.set(|state| state.saving = Some(Saving::Never));
+    fixture.choose(&["Usage", "Never save usage"]);
+    assert_eq!(fixture.panel.kept.choices.saving, Saving::Never, "a second click does not switch it back");
 }
 
 #[test]

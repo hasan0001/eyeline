@@ -765,14 +765,25 @@ import Testing
         claude.mind.start()
         try await claude.until(.ready)
         #expect(claude.argument("--model") == ClaudeMind.small)
-        #expect(claude.argument("--agents")?.contains(#""model":"sonnet""#) == true, "the big jobs keep the chosen one")
+        #expect(claude.argument("--agents")?.contains(#""model":"inherit""#) == true, "a helper takes many steps, so it changes with the talk")
         try await claude.answers(Message(text: "Open the chat"))
+        #expect(!claude.mind.hold(), "half a sentence costs as much as a whole one")
+        claude.mind.savesUsage = false
         try await claude.untilItCanWait()
         claude.mind.release()
-        claude.mind.savesUsage = false
         try await claude.answers(Message(text: "Open Kim"))
         #expect(claude.told.map { $0.components(separatedBy: "\n").last } == ["Open the chat", "/clear", "Open Kim"])
         #expect(claude.heard.compactMap { ($0["request"] as? [String: Any])?["model"] as? String } == ["sonnet"])
+    }
+
+    @Test func saysWhatThePlanIsBeforeAnythingElse() async throws {
+        let claude = try StandIn("", account: #"{"tokenSource":"oauth","subscriptionType":"Claude Pro"}"#)
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.until(.ready)
+        #expect(claude.thoughts == [.account(Account(name: "Claude Pro", isSmall: true)), .ready])
+        #expect(Account(claude: "max") == Account(name: "Claude Max", isSmall: false) && Account(claude: nil) == nil && Account(codex: "unknown") == nil)
+        #expect(Account(codex: "prolite") == Account(name: "ChatGPT Pro", isSmall: false))
     }
 
     @Test func tellsHowFullThePlanIs() async throws {
@@ -857,7 +868,7 @@ import Testing
     var thoughts: [Thought] = []
     private let folder = FileManager.default.temporaryDirectory.appending(path: "claude-\(UUID().uuidString)")
 
-    init(_ branches: String, account: String = #"{"subscriptionType":"Claude Max"}"#, settings: String = "{}") throws {
+    init(_ branches: String, account: String = #"{"tokenSource":"oauth"}"#, settings: String = "{}") throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // After its input has ended it goes on, as Claude Code does while something runs in the background.
         let program = try standIn("claude", in: folder, script: """
@@ -882,7 +893,8 @@ import Testing
         mind = ClaudeMind(
             eyeline: URL(filePath: "/usr/bin/true"), folder: folder.appending(path: "work"), memory: memory, model: "sonnet",
             claude: program, settings: settingsFile)
-        mind.onThought = { [weak self] in self?.thoughts.append($0) }
+        // That the plan is not known is no news to most of them.
+        mind.onThought = { [weak self] in if $0 != .account(nil) { self?.thoughts.append($0) } }
         Briefing.quiet = .milliseconds(50)
     }
 

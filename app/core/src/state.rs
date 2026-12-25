@@ -51,6 +51,8 @@ pub struct BarState {
     pub is_aside: bool,
     /// And that is because another program has the microphone too, as in a call.
     pub is_in_call: bool,
+    /// Something was just said that did not sound as if it was for Eyeline. They can say its name.
+    pub is_unsure: bool,
     /// What goes on in the background.
     pub tasks: Vec<Task>,
     /// It knows how some of the person's own words were carried out, and does it without the AI.

@@ -324,12 +324,16 @@ beside any of these: one line for the AI, such as the files that could be meant.
 
 Known are, in English:
 
-- a page by its address or by the name of a well-known site, also "in Safari", and "in Helium, ..." before all of it
+- a page by its address or by the name of one of about 100 well-known sites, also "in Safari", and "in Helium, ..." before all of
+  it, and two of them in one sentence: "open YouTube and Gmail"
 - a search of the web, of YouTube, Google Maps, Wikipedia, Amazon, GitHub, Gmail and others. "Search for ..." alone only where
   the browser in front has an empty new tab, or after an order that opens one
-- a folder or file, if exactly one is called so. Without the word "folder" or "file" not by one word of everyday life
-- a new window, reload, save, the print dialog, close, minimise, full screen and "find ... on this page", each only in apps
-  where the shortcut is known to mean that
+- a folder or file, if exactly one is called so. Without the word "folder" or "file" not by one word of everyday life. The usual
+  folders of the person and the trash
+- going back to an app that runs, and quitting one of those that ask before anything is lost
+- about 60 shortcuts, each only in apps where it is known to mean that: tabs, windows, reload, bookmarks, zoom, save, print, paste,
+  bold, something new in the app in front, the views of the Finder and of the calendar, the next slide, "find ... on this page"
+- the key that plays and pauses, when they say what goes on: "pause the music"
 
 Questions, words that point at the screen or the talk ("this", "it", "the last one"), and sentences that take something back
 or say when are left to the AI.
