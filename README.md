@@ -2,6 +2,7 @@
 
 Your AI can write an email, but it cannot see the window you are stuck in. Eyeline shows it your screen and, if you allow it,
 lets it click and type there. It works with the AI program you already have, such as Claude Code or Codex.
+Google's Antigravity CLI is built in from Google's documentation, but has not been tried with a real account yet.
 
 ![Four states of the floating eye: it hears an order, searches the web, answers aloud, and asks before it runs a command](docs/eye.png)
 
@@ -23,10 +24,16 @@ You are giving an AI eyes and, perhaps, hands. So this is what you should know b
 - **What leaves your computer.** The engine sends nothing anywhere. But the AI that you connect gets pictures of your screen and the
   text of your windows, covered ones too, and its maker's servers see them. The eye sends what it hears to the AI you chose, unless
   it can do it alone, with a picture when the screen has changed, the names of the buttons in front, and its notes about you. Your
-  AI app may keep the pictures in its own history. With a model that runs on your computer, all of this stays there.
+  AI app may keep the pictures in its own history. With a model that runs on your computer, all of this stays there. What
+  Antigravity gets, Google also uses to improve its products, and people there may look at it, until you switch that off in
+  Antigravity's settings ([its terms](https://antigravity.google/terms)).
 - **The microphone is on** as soon as you have chosen an AI for the eye, and again at every start, also if you had switched it off.
   Click the eye to switch it off. Your voice is turned into text on your computer, but that text can go to the AI, also when somebody
   else said it.
+- **The camera is off** until you choose "Click with my eyes" in the menu of the eye, and off again after every start.
+  You choose which camera, as in Zoom: a webcam or the one of OBS, for example. While it is on, its light is on, if it has one. The pictures are
+  looked at on your computer and forgotten at once: none is saved, and none goes to the AI. What is kept, in
+  `~/.eyeline/eyes.json`, is a few dozen numbers for each camera.
 - **Anybody in the room can give it orders.** Once you have allowed clicking, a visitor or a film could make it click, type or
   send something.
 - **Clicking and typing are off** until you allow them, in Eyeline's window or, on Windows and Linux, when the eye asks. No tool that
@@ -34,8 +41,9 @@ You are giving an AI eyes and, perhaps, hands. So this is what you should know b
 - **Once they are on, nothing asks before a click.** The AI can then press Send, delete something in the Finder or open a web
   address, and an address can carry text from your screen away. It is told to do only what you ordered, and that is all that holds it.
 - **The Allow button** of the eye is for commands and changed files only, and it is a courtesy, not a wall: Codex runs commands that
-  only read without asking, and another program of your own may ask nothing at all. **Work without asking** ends all questions, and
-  stays on after a restart.
+  only read without asking, and another program of your own may ask nothing at all. Antigravity asks because of a rule that Eyeline
+  puts into the folder where it works. Should it do something without asking all the same, Eyeline stops it, but only after that
+  one thing. **Work without asking** ends all questions, and stays on after a restart.
 - **Text on the screen can fool an AI.** Eyeline tells it that only you give orders, but no such rule is safe against
   everything. Do not leave it alone with things you cannot undo.
 - It does not type into fields that the system marks as password fields. Card numbers and codes are only forbidden in what the AI
@@ -47,14 +55,37 @@ This is a young project, tested by one person. You will find mistakes. Please re
 
 | | macOS | Windows | Linux |
 |---|---|---|---|
-| State | in use on one Mac (M4, macOS 27.3) | builds, the installer was tried, the app has not been used on a real PC yet | builds, tried in a virtual machine with X11, never on a real PC |
+| State | in use on one Mac (M4, macOS 27.3) | the engine and the installer are tested on one real PC (Windows 11), the whole eye has hardly been used there | builds, tried in a virtual machine with X11, never on a real PC |
 | The AI sees the screen or one window | yes | yes | yes on X11; on Wayland only the whole screen |
 | Uses apps in the background | most apps | buttons, lists and text fields; the rest with your real mouse, when your hands are still | the same on X11; on Wayland only what an app lists |
 | Live video for programs (H.264) | yes | yes | no |
 | The floating eye | yes, macOS 26 and later | yes | yes |
+| Clicking with your eyes, by a common webcam | new, see below | new, see below | new, see below; not on Wayland |
 | Plugin for Claude Code and Codex | yes | not yet, connect it by hand | not yet, connect it by hand |
 
 If you try it on Windows or Linux, I would like to hear how it goes, whatever comes out.
+
+### Clicking with your eyes
+
+Windows has "Eye control", but it asks for a special eye-tracking device. Eyeline does it with an ordinary webcam. Right-click the
+eye, choose **Click with my eyes**, and look at 17 dots for about 40 seconds with your head still. After that, look at a button until
+it is marked and close both eyes for about half a second. Or look at it and say "click this".
+
+Do not expect too much of it. A webcam finds the place you look at within 2 to 4 cm at best, so when several buttons are that near to
+each other, or when one could do harm, Eyeline shows them large first and you choose with a second long blink. It is new: the first
+real person who tried it was told that it was too rough for them, and what has been made better since then has only been tried with
+simulated eyes. Light on your face from the front helps, and glasses that reflect the screen do not.
+
+### Saving how you work
+
+After a job, say "save what we did", or give it a name: "save this as weekly report". The AI in the eye writes down the steps, the
+apps, the names of the buttons and what you chose, in one file of plain text in `~/.eyeline/memory/`. Another day you say "do my
+weekly report", or "the same again, this time for orders five and six", and it carries that out and asks only for what has to be new.
+"What have you saved?" tells you the names. You can read, change and delete the files yourself. It also makes such notes by itself
+after longer jobs. It is told never to note passwords, codes, card numbers and what private messages say.
+
+This was tried with Claude and four practice apps, where it did the saved jobs again from a new conversation. Real apps change, so
+watch it the first time.
 
 ## Install it on a Mac
 

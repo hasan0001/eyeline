@@ -1,12 +1,17 @@
 use super::*;
 use std::process;
 
-/// What OpenCode is told when the person has these settings.
-fn permission(settings: &str) -> Option<Value> {
+fn folder() -> PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let folder = env::temp_dir().join(format!("eye-agents-{}-{}", process::id(), COUNT.fetch_add(1, SeqCst)));
     fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// What OpenCode is told when the person has these settings.
+fn permission(settings: &str) -> Option<Value> {
+    let folder = folder();
     fs::write(folder.join("opencode.jsonc"), settings).unwrap();
     let ours = opencode_settings(&folder);
     fs::remove_dir_all(folder).unwrap();
@@ -56,4 +61,35 @@ fn a_program_of_the_persons_own_is_a_command_line() {
     assert_eq!(own.arguments, ["--acp"]);
     assert!(with("program:").is_none() && with("nothing").is_none());
     assert_eq!(with("goose").unwrap().name, "Goose");
+}
+
+/// Started as Antigravity does it: by the shell of the system, in the folder where the rules are.
+#[test]
+fn antigravity_has_to_ask_before_everything() {
+    let folder = folder();
+    write_antigravity_rules(&folder).unwrap();
+    // Also when they are there from the last time.
+    write_antigravity_rules(&folder).unwrap();
+    let place = folder.join(".agents");
+    let rules: Value = serde_json::from_slice(&fs::read(place.join("hooks.json")).unwrap()).unwrap();
+    let answers = rules["eyeline"]["PreToolUse"].as_array().unwrap().iter().map(|rule| {
+        let command = rule["hooks"][0]["command"].as_str().unwrap();
+        let shell = if cfg!(windows) { ["cmd", "/C"] } else { ["sh", "-c"] };
+        let said = process::Command::new(shell[0]).args([shell[1], command]).current_dir(&place).output().unwrap();
+        assert!(said.status.success(), "{command}");
+        let said: Value = serde_json::from_slice(&said.stdout).unwrap();
+        (rule["matcher"].as_str().unwrap().to_owned(), said["decision"].as_str().unwrap().to_owned())
+    });
+    let answers: Vec<_> = answers.collect();
+    fs::remove_dir_all(&folder).unwrap();
+    let pair = |tools: &str, answer: &str| (tools.to_owned(), answer.to_owned());
+    assert_eq!(answers, [pair("ask_question", "deny"), pair("", "force_ask")]);
+}
+
+#[test]
+fn says_what_there_is_to_do_for_whoever_is_not_signed_in() {
+    let says = |id| with(id).unwrap().how_to_log_in(System::Mac);
+    assert_eq!(says("antigravity"), "Eyeline opens the page for that.");
+    assert!(says("gemini").ends_with("With an account of your own, choose Antigravity."));
+    assert_eq!(says("qwen"), "Open the Terminal app, type qwen, and log in.");
 }

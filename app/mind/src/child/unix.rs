@@ -12,7 +12,7 @@ const GUARDIAN: &str = r#"
 read -r _
 all=$(ps -A -o pid= -o ppid= -o comm= | awk -v top="$0" -v itself="$1" '
     { pid = $1; above[pid] = $2; $1 = $2 = ""; sub(/^ */, ""); sub(/.*\//, "") }
-    /^[Ee]yeline/ || (itself && !/^(claude|codex|node)/) { spared[pid] = 1 }
+    /^[Ee]yeline/ || (itself && !/^(claude|codex|gemini|agy|antigravity|node)/) { spared[pid] = 1 }
     END {
         found[top] = 1
         do {

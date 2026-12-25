@@ -20,6 +20,7 @@ pub use mac::*;
 #[cfg(windows)]
 pub use windows::*;
 
+use crate::lesson;
 use crate::look::Taste;
 use crate::panel::Piece;
 use crate::place::Rect;
@@ -29,8 +30,9 @@ use winit::window::{Theme, Window, WindowAttributes, WindowLevel};
 
 /// What the windows have in common. They are shown when there is something in them.
 fn attributes(piece: Piece, taste: Taste) -> WindowAttributes {
-    let common = Window::default_attributes().with_visible(false).with_resizable(false).with_title(start::TITLE);
-    if piece == Piece::Start {
+    let title = if piece == Piece::Intro { lesson::TITLE } else { start::TITLE };
+    let common = Window::default_attributes().with_visible(false).with_resizable(false).with_title(title);
+    if piece.is_plain() {
         return common.with_window_icon(crate::windows::icon()).with_theme(Some(theme(taste)));
     }
     common.with_decorations(false).with_transparent(true).with_active(false).with_window_level(WindowLevel::AlwaysOnTop)
@@ -69,6 +71,28 @@ fn solid(picture: &Pixmap) -> Vec<[u16; 4]> {
     parts
 }
 
+/// The same of a picture that has holes. Rows that look the same are one.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn lines(picture: &Pixmap) -> Vec<[u16; 4]> {
+    let mut rows: Vec<(u16, u16, Vec<[u16; 2]>)> = Vec::new();
+    for (y, row) in picture.pixels().chunks_exact(picture.width() as usize).enumerate() {
+        let mut runs: Vec<[u16; 2]> = Vec::new();
+        for (x, _) in row.iter().enumerate().filter(|(_, dot)| dot.alpha() > 127) {
+            match runs.last_mut() {
+                Some([start, width]) if *start + *width == x as u16 => *width += 1,
+                _ => runs.push([x as u16, 1]),
+            }
+        }
+        match rows.last_mut() {
+            Some((_, height, last)) if *last == runs => *height += 1,
+            _ => rows.push((y as u16, 1, runs)),
+        }
+    }
+    let parts =
+        |(y, height, runs): (u16, u16, Vec<[u16; 2]>)| runs.into_iter().map(move |[x, width]| [x, y, width, height]);
+    rows.into_iter().flat_map(parts).collect()
+}
+
 /// What the panels of the desktop leave free of this screen. `areas` are one for each screen, or one for all of them.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn area_of(whole: Rect, areas: &[Rect]) -> Rect {
@@ -96,6 +120,19 @@ mod tests {
         }
         assert_eq!(solid(&picture), [[1, 1, 4, 2]]);
         assert_eq!(blue_first(&picture)[7 * 4..8 * 4], [7, 8, 9, 255]);
+    }
+
+    #[test]
+    fn what_is_inside_of_a_line_is_seen() {
+        let mut picture = Pixmap::new(5, 5).expect("a picture");
+        let full = PremultipliedColorU8::from_rgba(9, 8, 7, 255).expect("a colour");
+        for (at, dot) in picture.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = (at % 5, at / 5);
+            if x == 0 || x == 4 || y == 0 || y == 4 {
+                *dot = full;
+            }
+        }
+        assert_eq!(lines(&picture), [[0, 0, 5, 1], [0, 1, 1, 3], [4, 1, 1, 3], [0, 4, 5, 1]]);
     }
 
     #[test]

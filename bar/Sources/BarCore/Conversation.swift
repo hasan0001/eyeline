@@ -166,6 +166,13 @@ import Foundation
         voice.onSilence = { [weak self] in self?.spoke() }
     }
 
+    /// What their eyes rest on. "Click this" and "what is this" mean that.
+    public func follow(eyes lookedAt: @escaping () -> Thing?) { reactions?.lookedAt = lookedAt }
+    /// They have clicked it with their eyes.
+    public func press(_ thing: Thing) { reactions?.press(thing) }
+    /// What it does cannot be taken back, or others see it. A blink alone is not enough for that.
+    public static func isRisky(_ thing: Thing) -> Bool { Risky.isRisky(thing.label) || Risky.sends(thing.label) }
+
     /// `isMuted`: the microphone stays off until the person switches it on.
     public func begin(isMuted: Bool = false) {
         mind.worksAlone = state.worksAlone

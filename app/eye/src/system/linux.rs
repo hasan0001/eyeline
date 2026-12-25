@@ -7,7 +7,7 @@
 //! takes no keyboard, and is where it has been put. Whatever takes the keyboard is an ordinary window without a frame,
 //! because only the window manager can give the keyboard to it.
 
-use super::{area_of, attributes, blue_first, is_page, solid, theme};
+use super::{area_of, attributes, blue_first, is_page, lines, solid, theme};
 use crate::look::Taste;
 use crate::panel::{Piece, Shown};
 use crate::place::{Rect, Screen};
@@ -15,7 +15,7 @@ use parts::Tell;
 use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tiny_skia::{Pixmap, PremultipliedColorU8};
 use winit::event_loop::{ActiveEventLoop, EventLoopBuilder};
@@ -32,7 +32,7 @@ use x11rb::protocol::xfixes::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     self, AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, EventMask,
-    ImageFormat, PropMode, Rectangle, StackMode,
+    GrabMode, ImageFormat, InputFocus, ModMask, PropMode, Rectangle, StackMode,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -157,9 +157,9 @@ impl Link {
         self.server.change_window_attributes(window, &ChangeWindowAttributesAux::new().background_pixmap(pixmap))?;
         self.server.free_gc(tool)?;
         self.server.free_pixmap(pixmap)?;
-        if piece != Piece::Start {
-            // Clicks go to what one sees, and not to its shadow.
-            let seen = rectangles(solid(picture));
+        if !piece.is_plain() {
+            // Clicks go to what one sees, and not to its shadow. The mark is only a line, and what is inside of it is seen too.
+            let seen = rectangles(if piece == Piece::Mark { lines(picture) } else { solid(picture) });
             let solid = if piece.is_only_seen() { &[][..] } else { &seen };
             let (set, order) = (shape::SO::SET, xproto::ClipOrdering::YX_BANDED);
             self.server.shape_rectangles(set, shape::SK::INPUT, order, window, 0, 0, solid)?;
@@ -198,9 +198,10 @@ pub struct Pane {
     is_mixed: bool,
 }
 
-/// These get the keyboard from the window manager. The menu too: then a click elsewhere takes it away, and so closes it.
+/// These get the keyboard from the window manager. The menu too: then a click elsewhere takes it away, and so closes it. The dark
+/// screen does not, since no panel may lie above it. It takes the keyboard itself.
 fn is_managed(piece: Piece) -> bool {
-    piece.takes_keys() || piece == Piece::Menu
+    (piece.takes_keys() && piece != Piece::Lesson) || piece == Piece::Menu
 }
 
 impl Pane {
@@ -209,7 +210,7 @@ impl Pane {
         let attributes =
             attributes(piece, taste).with_name("Eyeline", "eyeline").with_override_redirect(!is_managed(piece));
         let kind = match piece {
-            Piece::Start => WindowType::Normal,
+            Piece::Start | Piece::Intro => WindowType::Normal,
             // Window managers that lay windows side by side leave these alone.
             Piece::Field | Piece::Menu => WindowType::Dialog,
             Piece::Submenu => WindowType::PopupMenu,
@@ -234,7 +235,7 @@ impl Pane {
         let depth = shape.ok_or("the X server does not know the window")?.depth;
         let pane =
             Pane { window, number, depth, piece, picture: None, is_there: false, is_faint: false, is_mixed: false };
-        if is_managed(piece) && piece != Piece::Start {
+        if is_managed(piece) && !piece.is_plain() {
             let atoms = &link.atoms;
             let state = [atoms._NET_WM_STATE_ABOVE, atoms._NET_WM_STATE_SKIP_TASKBAR, atoms._NET_WM_STATE_SKIP_PAGER];
             let _ =
@@ -249,7 +250,7 @@ impl Pane {
 
     /// The pixels of a point there. The window of the first start can be moved to another screen by its title.
     pub fn dots(&self, screen: &Screen) -> f64 {
-        if self.piece == Piece::Start && self.is_there { self.window.scale_factor() } else { screen.dots }
+        if self.piece.is_plain() && self.is_there { self.window.scale_factor() } else { screen.dots }
     }
 
     /// It has to be drawn again although it has not changed.
@@ -284,7 +285,7 @@ impl Pane {
         let (width, height) = (picture.width(), picture.height());
         let mut place = ConfigureWindowAux::new().width(width).height(height);
         // The person can move the first window. It stays where they put it.
-        if !(self.piece == Piece::Start && self.is_there) {
+        if !(self.piece.is_plain() && self.is_there) {
             place = place.x(x).y(y);
         }
         if is_managed(self.piece) {
@@ -324,6 +325,16 @@ impl Pane {
     }
 
     pub fn hide(&mut self) {
+        if self.piece == Piece::Lesson
+            && let Some(link) = LINK.as_ref()
+            && self.window.has_focus()
+        {
+            // Back to the window in which they were.
+            let front = link.numbers(link.root, link.atoms._NET_ACTIVE_WINDOW).first().copied();
+            let to = front.filter(|window| *window != x11rb::NONE).unwrap_or(InputFocus::POINTER_ROOT.into());
+            let _ = link.server.set_input_focus(InputFocus::POINTER_ROOT, to, x11rb::CURRENT_TIME);
+            let _ = link.server.flush();
+        }
         (self.is_there, self.picture) = (false, None);
         above().remove(&self.piece);
         self.window.set_visible(false);
@@ -332,7 +343,12 @@ impl Pane {
     /// False when it has to be tried again: the window manager may not have seen the window yet.
     pub fn take_keys(&mut self) -> bool {
         self.window.set_ime_allowed(self.piece.takes_keys());
-        self.window.focus_window();
+        if is_managed(self.piece) {
+            self.window.focus_window();
+        } else if let Some(link) = LINK.as_ref() {
+            let _ = link.server.set_input_focus(InputFocus::POINTER_ROOT, self.number, x11rb::CURRENT_TIME);
+            let _ = link.server.flush();
+        }
         self.window.has_focus()
     }
 
@@ -340,7 +356,7 @@ impl Pane {
     pub fn paint(&mut self) {}
 
     pub fn suit(&mut self, taste: Taste) {
-        if self.piece == Piece::Start {
+        if self.piece.is_plain() {
             self.window.set_theme(Some(theme(taste)));
         }
     }
@@ -501,6 +517,71 @@ fn listen(tell: &Tell<()>) -> Outcome<()> {
         }
     }
 }
+
+/// How high the main screen is, in centimetres, as it says itself.
+pub fn height() -> Option<f64> {
+    let link = LINK.as_ref()?;
+    let monitors = link.server.randr_get_monitors(link.root, true).ok()?.reply().ok()?.monitors;
+    let main = monitors.iter().find(|monitor| monitor.primary).or(monitors.first())?;
+    Some(f64::from(main.height_in_millimeters) / 10.0)
+}
+
+/// As the engine finds out. An X server is there on Wayland too, but it knows of a few windows only.
+pub fn is_wayland() -> bool {
+    let is_set = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
+    is_set || std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland")
+}
+
+/// Tells of Esc wherever the keyboard is, until this is called with None.
+pub fn hold_escape(tell: Option<Tell<()>>) {
+    static HOLDS: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+    let mut holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(is_over) = holds.take() {
+        is_over.store(true, Ordering::Relaxed);
+    }
+    let Some(tell) = tell else { return };
+    let is_over = Arc::new(AtomicBool::new(false));
+    *holds = Some(is_over.clone());
+    let _ = std::thread::Builder::new().name("escape".into()).spawn(move || {
+        if let Err(problem) = wait_for_escape(&tell, &is_over) {
+            eprintln!("Esc only works while the dark screen has the keyboard: {problem}");
+        }
+    });
+}
+
+fn wait_for_escape(tell: &Tell<()>, is_over: &AtomicBool) -> Outcome<()> {
+    const ESCAPE: u32 = 0xff1b;
+    // The key goes back when this connection ends.
+    let (server, number) = x11rb::connect(None)?;
+    let (setup, root) = (server.setup(), server.setup().roots[number].root);
+    let (first, count) = (setup.min_keycode, setup.max_keycode - setup.min_keycode + 1);
+    let keys = server.get_keyboard_mapping(first, count)?.reply()?;
+    let is_escape = |signs: &[u32]| signs.contains(&ESCAPE);
+    let signs = keys.keysyms.chunks_exact(usize::from(keys.keysyms_per_keycode).max(1));
+    let codes: Vec<u8> = (first..=setup.max_keycode).zip(signs).filter(|(_, s)| is_escape(s)).map(|(c, _)| c).collect();
+    // Not with Alt and the like: window managers hold those, and then the server refuses all of them together. Caps lock and num
+    // lock count as held too.
+    let is_held = |held: ModMask, code: u8| -> Outcome<()> {
+        Ok(server.grab_key(false, root, held, code, GrabMode::ASYNC, GrabMode::ASYNC)?.check()?)
+    };
+    for code in codes {
+        is_held(ModMask::default(), code)?;
+        for lock in [ModMask::LOCK, ModMask::M2, ModMask::LOCK | ModMask::M2] {
+            let _ = is_held(lock, code);
+        }
+    }
+    while !is_over.load(Ordering::Relaxed) {
+        if let Some(Event::KeyPress(_)) = server.poll_for_event()? {
+            tell(());
+        }
+        // The dark screen is there for less than a minute.
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    Ok(())
+}
+
+/// Linux has no such place. The small window says what to do.
+pub fn camera_settings() {}
 
 pub fn visit(site: &str) {
     if is_page(site) {

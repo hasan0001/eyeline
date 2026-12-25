@@ -43,7 +43,7 @@ pub struct Pane {
 
 impl Pane {
     pub fn new(events: &ActiveEventLoop, piece: Piece, taste: Taste) -> Result<Pane, String> {
-        let attributes = attributes(piece, taste).with_accepts_first_mouse(true).with_has_shadow(piece == Piece::Start);
+        let attributes = attributes(piece, taste).with_accepts_first_mouse(true).with_has_shadow(piece.is_plain());
         let window = events.create_window(attributes).map_err(|error| error.to_string())?;
         let handle = window.window_handle().map_err(|error| error.to_string())?.as_raw();
         let RawWindowHandle::AppKit(handle) = handle else { return Err("not a window of a Mac".into()) };
@@ -51,7 +51,7 @@ impl Pane {
         let view = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }.ok_or("no view")?;
         let sheet = view.window().ok_or("no window")?;
         view.setWantsLayer(true);
-        if piece != Piece::Start {
+        if !piece.is_plain() {
             sheet.setLevel(if piece == Piece::Hand { HAND_LEVEL } else { LEVEL });
             let everywhere = NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -87,7 +87,7 @@ impl Pane {
         let size = NSSize::new(shown.rect.width, shown.rect.height);
         // The Mac counts from the bottom of its first screen.
         let mut inside = NSRect::new(NSPoint::new(x, first_height() - y - size.height), size);
-        if self.piece == Piece::Start {
+        if self.piece.is_plain() {
             // SAFETY: only counts.
             inside = unsafe { self.sheet.frameRectForContentRect(inside) };
             if self.is_there {
@@ -148,7 +148,7 @@ impl Pane {
     pub fn paint(&mut self) {}
 
     pub fn suit(&mut self, taste: Taste) {
-        if self.piece == Piece::Start {
+        if self.piece.is_plain() {
             self.window.set_theme(Some(theme(taste)));
         }
     }
@@ -228,8 +228,35 @@ pub fn let_the_other_forward() {}
 /// Tells when screens or colours change. On a Mac one sees it at the next start, which is enough for trying.
 pub fn watch(_: Tell<()>) {}
 
+/// How high the main screen is, in centimetres.
+pub fn height() -> Option<f64> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayScreenSize(display: u32) -> NSSize;
+    }
+    // SAFETY: plain questions to the system, with its own number of the screen.
+    Some(unsafe { CGDisplayScreenSize(CGMainDisplayID()) }.height / 10.0)
+}
+
+pub fn is_wayland() -> bool {
+    false
+}
+
+/// Esc has to be told wherever the keyboard is, until this is called with None. For trying it is enough that the dark window has
+/// the keyboard.
+pub fn hold_escape(_: Option<Tell<()>>) {}
+
 pub fn visit(site: &str) {
     if is_page(site) {
-        let _ = std::process::Command::new("open").arg(site).spawn();
+        open(site);
     }
+}
+
+pub fn camera_settings() {
+    open("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera");
+}
+
+fn open(place: &str) {
+    let _ = std::process::Command::new("open").arg(place).spawn();
 }

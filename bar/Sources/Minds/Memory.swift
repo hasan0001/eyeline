@@ -43,7 +43,13 @@ public struct Memory: Sendable {
             If a task fits one of them, follow it without a word about it. What the user chose the last time (when, \
             where, how) is what they want again: do not ask for it.
             What the user tells you for the future, such as "remember that", "next time" or "forget that", you change in \
-            them at once. After a task you are asked for a note; do not write one before. One file for each process, \
+            them at once. When they ask you to save what you did or how you work together ("save what we did", "save this as \
+            weekly report"), write it down at once too: each process that you have carried out for them in this conversation, \
+            from its first step to its last, in a file named as they call it. What lies further back stands in your newest notes: \
+            give those the name. Then tell them in one short sentence under \
+            which name it is saved. When they name it later or say "do that again", carry it out from the first step to the \
+            last, and ask only for what has to be new each time. When they ask what you have saved, tell them the names. \
+            Without such a word you are asked for a note after a task; do not write one before. One file for each process, \
             named in plain words after what it does: a line on what it is for, Where (site or app, account, folder), \
             Steps with the names of the buttons, What the user chose (the names and values \
             themselves, so that "this one too" is enough the next time: which account, which hour, and the day as "the day \

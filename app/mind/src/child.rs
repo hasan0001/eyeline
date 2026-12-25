@@ -69,7 +69,7 @@ fn start(mut command: Command, ends: Ends) -> io::Result<(process::Child, Held)>
     }
 }
 
-/// Ends its program when it is dropped. Nothing more is heard from it then.
+/// Ends its program when it is dropped, with all that it has started. Nothing more is heard from it then.
 pub(crate) struct Child {
     life: Life,
     input: Sender<Vec<u8>>,
@@ -78,9 +78,13 @@ pub(crate) struct Child {
 
 impl Child {
     /// What it says comes to `queue`.
-    pub fn start(mut command: Command, queue: &Sender<Event>) -> io::Result<Child> {
+    pub fn start(command: Command, queue: &Sender<Event>) -> io::Result<Child> {
+        Child::that_ends(Ends::All, command, queue)
+    }
+
+    pub fn that_ends(ends: Ends, mut command: Command, queue: &Sender<Event>) -> io::Result<Child> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let (mut program, leash) = start(command, Ends::All)?;
+        let (mut program, leash) = start(command, ends)?;
         let (Some(mut stdin), Some(stdout)) = (program.stdin.take(), program.stdout.take()) else {
             return Err(io::Error::other("it has no input or output"));
         };
@@ -121,6 +125,11 @@ impl Child {
         line.push(b'\n');
         // Fails when the program is gone, which `Event::Ended` tells.
         let _ = self.input.send(line);
+    }
+
+    /// There is nothing more to say to it. It can end by itself, and save before that what it wants to keep.
+    pub fn say_goodbye(&mut self) {
+        self.input = mpsc::channel().0;
     }
 }
 

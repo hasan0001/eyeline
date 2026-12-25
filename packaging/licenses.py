@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LINE = "\n" + "=" * 100 + "\n"
-MODELS = {"ears": "The ears", "voice": "The voice", "who": "Whose voice it is"}
+MODELS = {"ears": "The ears", "voice": "The voice", "who": "Whose voice it is", "face": "Where the eyes are"}
 
 
 def without_head(text):
@@ -44,7 +44,7 @@ def main():
             texts.append(f"The licence of sound/{folder.name}\n\n{licence.read_text().strip()}\n")
     texts.append("CC BY 4.0 is at https://creativecommons.org/licenses/by/4.0/legalcode\n")
     runtime = ROOT / "models/runtime"
-    texts.append(f"ONNX Runtime 1.32.0, which runs the ears, https://github.com/microsoft/onnxruntime\n\n{(runtime / 'LICENSE').read_text().strip()}\n")
+    texts.append(f"ONNX Runtime 1.32.0, which runs the ears and the eyes, https://github.com/microsoft/onnxruntime\n\n{(runtime / 'LICENSE').read_text().strip()}\n")
     texts.append("Rust crates in the programs. Each has its page, its makers and its licence at https://crates.io/crates/NAME\n\n" + "\n".join(crates(target)) + "\n")
     texts.append(f"What ONNX Runtime itself comes with\n\n{(runtime / 'ThirdPartyNotices.txt').read_text(errors='replace').strip()}\n")
     sys.stdout.write(LINE.join(texts))

@@ -74,6 +74,8 @@ pub struct Reflexes {
     pub last_scroll: i32,
     /// Something was done a moment ago, by the eye or by the AI. "Undo that" can mean that, and only the AI knows how.
     pub has_acted: bool,
+    /// What their eyes rest on, when a camera follows them.
+    pub looked_at: Option<Thing>,
     /// What can be clicked, each with its plain name, when somebody has looked.
     things: Option<Vec<Seen>>,
 }
@@ -102,7 +104,8 @@ impl Found {
 
 impl Reflexes {
     pub fn new(system: System, apps: Apps) -> Reflexes {
-        Reflexes { system, apps, folders: HashMap::new(), last_scroll: 0, has_acted: false, things: None }
+        let folders = HashMap::new();
+        Reflexes { system, apps, folders, last_scroll: 0, has_acted: false, looked_at: None, things: None }
     }
 
     pub fn see(&mut self, things: Option<Things>) {
@@ -396,6 +399,17 @@ impl Reflexes {
         }
         let name = without_articles(&said);
         start += said.len() - name.len();
+        // "Click", and they look at it. "Click this" is as clear, when nothing else follows.
+        if let Some(looked_at) = self.looked_at.as_ref().filter(|_| name.len() == said.len()) {
+            let what = name.iter().take_while(|word| words::POINTING.contains(word)).count();
+            if name[what..].iter().all(|word| words::TAILS.contains(word)) {
+                if looked_at.is_risky() {
+                    return Found::AI;
+                }
+                let from = if what == 0 { Moment::Pause } else { Moment::Breath };
+                return Found::One { reflex: Reflex::click(looked_at), end: start + name.len(), from };
+            }
+        }
         let Some(things) = &self.things else { return Found::NEEDS_THINGS };
         let Some(first) = name.first() else { return Found::MORE };
         if words::VAGUE.contains(first) {
@@ -476,7 +490,11 @@ impl Reflex {
         Reflex { deed, doing: doing.into(), done: done.into(), goes_on: false, says: None }
     }
 
-    fn click(thing: &Thing) -> Reflex {
+    pub fn click(thing: &Thing) -> Reflex {
+        if thing.label.is_empty() {
+            let done = format!("clicked a {} without a name", thing.role);
+            return Reflex::new(Deed::Click(thing.clone()), "Clicking", &done);
+        }
         let is_long = thing.label.chars().count() > 40;
         let short: String = thing.label.chars().take(38).collect();
         let name = if is_long { format!("{short}…") } else { thing.label.clone() };

@@ -57,7 +57,7 @@ private final class FakeEngine: URLProtocol, @unchecked Sendable {
             "value":null,"x":554,"y":85,"w":80,"h":26,"enabled":true,"focused":false}]}
             """#)
         let archive = Thing(id: 17, role: "button", label: "Archive", x: 554, y: 85, w: 80, h: 26)
-        #expect(await hands.look() == Things(app: "Mail", window: "Inbox", elements: [archive]))
+        #expect(await hands.look() == Things(app: "Mail", window: "Inbox", elements: [archive], picture: .init(w: 1280, h: 720)))
         let (request, _) = FakeEngine.asked[0]
         #expect(request.url?.path() == "/elements" && request.url?.query() == "preset=claude")
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer t")

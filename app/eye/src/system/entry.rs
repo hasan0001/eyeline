@@ -50,6 +50,8 @@ fn entry(program: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Only Linux has such a file, and Windows joins paths in another way.
+    #[cfg(unix)]
     #[test]
     fn a_folder_enters_itself_in_the_menu_and_finds_its_new_place() {
         let data = std::env::temp_dir().join(format!("eyeline-entry-{}", std::process::id()));

@@ -68,7 +68,9 @@ fn starts_what_is_behind_a_file_of_npm() {
     let (program, words) = starts(&places, &places.program(&gemini).unwrap());
     let behind = folder.0.join("npm/node_modules/@google/gemini-cli/dist/index.js");
     assert_eq!(program, node);
-    assert_eq!(words, ["--no-warnings=DEP0040".to_owned(), behind.display().to_string()]);
+    let [option, file] = &words[..] else { panic!("{words:?}") };
+    // As paths, since Windows takes both slashes for the same.
+    assert_eq!((option.as_str(), Path::new(file)), ("--no-warnings=DEP0040", behind.as_path()));
 
     let claude = "@ECHO off\r\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n";
     let claude = folder.program("npm/claude.cmd", claude);

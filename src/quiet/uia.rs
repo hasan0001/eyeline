@@ -155,6 +155,21 @@ impl Said {
             || matches!(self.kind, kind::TEXT | kind::IMAGE | kind::SEPARATOR | kind::SCROLL_BAR | kind::PROGRESS_BAR)
     }
 
+    /// A box of choices that Windows draws, with a window for itself and one for its list.
+    pub fn is_windows_own_box(&self) -> bool {
+        self.kind == kind::COMBO_BOX && self.window != 0
+    }
+
+    /// Whether `child`, which Windows says lies in this one, really does. The list of a box lies on the desktop beside the
+    /// windows of all apps, and while it is open Windows names every one of these as a part of the box too.
+    pub fn holds(&self, child: &Said) -> bool {
+        !self.is_windows_own_box()
+            || matches!(
+                child.kind,
+                kind::LIST | kind::LIST_ITEM | kind::EDIT | kind::BUTTON | kind::SCROLL_BAR | kind::TEXT
+            )
+    }
+
     /// Whether its text is worth asking for. The one of a link is where it leads.
     pub fn has_text(&self) -> bool {
         !self.password
@@ -346,6 +361,18 @@ mod tests {
         assert!(!Said { open: Some(1), ..colour.clone() }.is_leaf(), "open, its list lies in it");
         // One that also takes a text of one's own.
         assert_eq!(Said { picks: false, ..colour }.role(), "AXComboBox");
+    }
+
+    #[test]
+    fn the_windows_of_other_apps_do_not_lie_in_an_open_box() {
+        let colour = Said { picks: true, open: Some(1), window: 42, ..said(kind::COMBO_BOX) };
+        assert!([kind::LIST, kind::EDIT, kind::BUTTON].map(said).iter().all(|part| colour.holds(part)));
+        assert!(
+            [kind::WINDOW, kind::GROUP, kind::TOOL_BAR, DOCUMENT].map(said).iter().all(|other| !colour.holds(other))
+        );
+        // The page or the app draws this one itself, and nothing strange gets into it.
+        assert!(Said { window: 0, ..colour }.holds(&said(kind::GROUP)));
+        assert!(said(kind::GROUP).holds(&said(kind::WINDOW)));
     }
 
     #[test]

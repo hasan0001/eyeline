@@ -60,12 +60,16 @@ import Foundation
 
     /// Another AI that the person is signed in to, so that it can go on at once. It asks only their programs, and nothing goes to an AI.
     public func ready(besides mind: String) async -> Provider? {
-        for (id, words) in [("claude", ["auth", "status"]), ("codex", ["login", "status"])] where id != mind {
-            guard let program = places(id), let provider = (providers + Self.usual).first(where: { $0.id == id }),
+        let all = [
+            ("claude", "claude", ["auth", "status"]), ("codex", "codex", ["login", "status"]),
+            ("antigravity", "agy", ["login", "--status"]),
+        ]
+        for (id, name, words) in all where id != mind {
+            guard let provider = (providers + Self.usual).first(where: { $0.id == id }), let program = places(name),
                 let said = await output(of: program, words, within: .seconds(10), in: SignIn.environment(for: program))
             else { continue }
-            // Codex ends with an error when nobody is signed in. Claude Code says it in JSON.
-            if id == "codex" || (try? JSONDecoder().decode(Login.self, from: said))?.loggedIn == true { return provider }
+            // Claude Code says it in JSON. The others end with an error when nobody is signed in.
+            if id != "claude" || (try? JSONDecoder().decode(Login.self, from: said))?.loggedIn == true { return provider }
         }
         return nil
     }
@@ -84,12 +88,13 @@ import Foundation
         [
             Provider(
                 id: "claude", name: "Claude", installed: Places.find("claude") != nil, site: "https://claude.com/claude-code",
-                login: "Open the Terminal app, type claude, and log in.", models: Choices.claude),
+                login: opens, models: Choices.claude),
             Provider(
                 id: "codex", name: "ChatGPT", installed: Places.find("codex") != nil, site: "https://chatgpt.com/codex",
-                login: "Type codex login in the Terminal app.", models: Choices.codex),
+                login: opens, models: Choices.codex),
         ]
     }
+    private static let opens = "Eyeline opens the page for that."
 }
 
 extension URL {

@@ -2,16 +2,14 @@
 
 use crate::acp::{self, Offers};
 use crate::agents::{self, Agent};
-use crate::child::Child;
+use crate::child::Ends;
 use crate::find::Places;
-use crate::running::Event;
+use crate::talk::Talk;
 use crate::words::{list, text};
 use parts::Model;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::env;
-use std::process::Command;
-use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Somebody waits for the list.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -54,11 +52,11 @@ pub(crate) fn of_agent(agent: &Agent) -> Vec<Model> {
 pub(crate) fn ask_codex(places: &Places) -> Option<Vec<Model>> {
     let mut command = places.command(&places.find("codex")?);
     command.arg("app-server");
-    let mut codex = Talk::start(command)?;
+    let (mut codex, _) = Talk::start(command, Ends::All, LIMIT)?;
     let client = json!({"name": "eyeline", "title": "eyeline", "version": "1.0"});
-    codex.ask("initialize", json!({"clientInfo": client}))?;
-    codex.child.write(&json!({"method": "initialized"}));
-    let reply = codex.ask("model/list", json!({"limit": 100}))?;
+    codex.ask("initialize", json!({"clientInfo": client}))?.ok()?;
+    codex.tell(&json!({"method": "initialized"}));
+    let reply = codex.ask("model/list", json!({"limit": 100}))?.ok()?;
     let shown = list(&reply["data"]).iter().filter(|one| one["hidden"] != true);
     let all: Vec<_> = shown.map(|one| model(text(&one["model"]), text(&one["displayName"]))).collect();
     // Eyeline's own first choice stays the first one, for as long as there is this model.
@@ -73,46 +71,21 @@ pub(crate) fn ask_agent(places: &Places, agent: &Agent) -> Option<Vec<Model>> {
     if agent.id == "opencode" {
         command.env("OPENCODE_CONFIG_CONTENT", agents::opencode_settings(&agents::opencode_folder())?);
     }
-    let mut talk = Talk::start(command)?;
-    let hello = talk.ask("initialize", acp::hello())?;
+    if agent.id == "gemini" {
+        // Whoever is signed out would see its page open without having asked for it.
+        command.env("NO_BROWSER", "true");
+    }
+    let (mut talk, _) = Talk::start(command, Ends::All, LIMIT)?;
+    let hello = talk.ask("initialize", acp::hello())?.ok()?;
     let has_options = hello["agentCapabilities"]["sessionCapabilities"]["options"].is_object();
     let folder = env::temp_dir();
     let session = if has_options {
         talk.ask("session/options", json!({"cwd": folder}))?
     } else {
         talk.ask("session/new", json!({"cwd": folder, "mcpServers": []}))?
-    };
+    }
+    .ok()?;
     let (Offers::Option { all, .. } | Offers::Old { all, .. }) = acp::offers(&session, "model") else { return None };
     let theirs = all.iter().map(|(id, name)| model(id, name));
     Some(of_agent(agent).into_iter().chain(theirs).collect())
-}
-
-/// A short conversation of questions and answers with a program.
-struct Talk {
-    child: Child,
-    queue: Receiver<Event>,
-    last_id: u64,
-    end: Instant,
-}
-
-impl Talk {
-    fn start(mut command: Command) -> Option<Talk> {
-        let (sender, queue) = mpsc::channel();
-        command.current_dir(env::temp_dir());
-        let child = Child::start(command, &sender).ok()?;
-        Some(Talk { child, queue, last_id: 0, end: Instant::now() + LIMIT })
-    }
-
-    /// None when it refuses, ends or takes too long.
-    fn ask(&mut self, method: &str, params: Value) -> Option<Value> {
-        self.last_id += 1;
-        self.child.write(&json!({"jsonrpc": "2.0", "id": self.last_id, "method": method, "params": params}));
-        loop {
-            let left = self.end.saturating_duration_since(Instant::now());
-            let Event::Said(_, mut said) = self.queue.recv_timeout(left).ok()? else { return None };
-            if said["id"] == self.last_id && said["method"].is_null() {
-                return said.get_mut("result").map(Value::take);
-            }
-        }
-    }
 }

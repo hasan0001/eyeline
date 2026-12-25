@@ -2,11 +2,15 @@
 
 pub mod canvas;
 pub mod captions;
+pub mod chime;
 pub mod choices;
+pub mod clicks;
 pub mod hand;
 pub mod join;
+pub mod lesson;
 pub mod line;
 pub mod look;
+pub mod looking;
 pub mod menu;
 pub mod orb;
 pub mod panel;
@@ -14,6 +18,7 @@ pub mod pictures;
 pub mod pieces;
 pub mod place;
 pub mod pretend;
+pub mod pretend_eyes;
 pub mod providers;
 pub mod stage;
 pub mod start;

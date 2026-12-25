@@ -915,6 +915,21 @@ impl Node {
 
 impl Control {
     fn children(&self) -> Asked<Vec<Node>> {
+        let (mut all, said) = (self.named_children()?, lock(&self.read).said.clone());
+        if said.is_windows_own_box() {
+            let pid = |window| apps::pid_of(HWND(window as *mut _));
+            all.retain(|child| {
+                let Node::Control(child) = child else { return true };
+                let child = lock(&child.read).said.clone();
+                // Another app may have a list open too.
+                said.holds(&child) && (child.window == 0 || pid(child.window) == pid(said.window))
+            });
+        }
+        Ok(all)
+    }
+
+    /// All that Windows says lies in this one.
+    fn named_children(&self) -> Asked<Vec<Node>> {
         let mut read = lock(&self.read);
         if read.said.is_leaf() {
             return Ok(Vec::new());

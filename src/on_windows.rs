@@ -173,6 +173,11 @@ fn the_list_of_a_box_is_found_once_it_is_open() {
             state != 0
         };
         show("closed");
+        let others = |node: &desk::Node| {
+            let mut lines = Vec::new();
+            tree(node, 5, &mut lines);
+            lines.iter().filter(|line| line.contains("AXWindow") || line.contains("Taskbar")).count()
+        };
         let pressed = node(colour).perform("AXPress");
         println!("asked to open: {pressed:?}");
         let mut was_open = false;
@@ -180,6 +185,7 @@ fn the_list_of_a_box_is_found_once_it_is_open() {
             sleep(Duration::from_millis(wait));
             was_open |= show(&format!("{wait} ms later"));
         }
+        assert_eq!(others(&node(colour)), 0, "windows of other apps lie in the open box");
         let all = node(window);
         let mut lines = Vec::new();
         tree(&all, 5, &mut lines);

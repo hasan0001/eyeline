@@ -1,8 +1,9 @@
 //! `eyeline-eye --try FOLDER`: the eye without an AI, a microphone or a voice, to see how it looks and feels. Whatever one
 //! types is answered with a few sentences. "ask" brings a question, "fail" a problem, "out" a login, "point" Eyeline's own
-//! pointer.
+//! pointer. Clicking with the eyes has eyes of its own there: see `pretend_eyes`.
 
 use crate::hand::{Doing, Hand};
+use crate::pretend_eyes;
 use crate::state::{Act, Mode, News, Other, Question, State};
 use parts::{SignIn, Task, Tell};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,7 +27,17 @@ struct Play {
 pub fn start(tell: Tell<News>) -> Box<dyn FnMut(Act)> {
     let play = Arc::new(Mutex::new(Play::default()));
     begin(&play, &tell, wake);
+    let told = tell.clone();
+    let eyes = pretend_eyes::open(Arc::new(move |news| told(News::Eyes(news))));
     Box::new(move |act| match act {
+        Act::Eyes(order) => drop(eyes.send(order)),
+        Act::LookAround(id) => tell(News::Around { id, things: Some(pretend_eyes::things()) }),
+        Act::LooksAt(_) => {}
+        Act::Press(thing) => begin(&play, &tell, move |stage| {
+            stage.set(|state| state.doing = format!("Clicking {}", thing.label))?;
+            stage.wait(1_200)?;
+            stage.set(rest)
+        }),
         Act::ToggleMicrophone => set(&play, &tell, |state| {
             (state.hears, state.is_aside) = (!state.hears, false);
             rest(state);

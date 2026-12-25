@@ -167,7 +167,7 @@ pub fn rect(of: RECT) -> Rect {
 }
 
 /// The program that a window is of. Apps from the store lie in a frame that belongs to another program.
-fn pid_of(window: HWND) -> u32 {
+pub fn pid_of(window: HWND) -> u32 {
     let of = |window| {
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };

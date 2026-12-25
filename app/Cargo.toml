@@ -1,6 +1,6 @@
 # Eyeline's eye for Windows, Linux and the Mac. What each crate does: README.md
 [workspace]
-members = ["parts", "mind", "core", "sound", "eye"]
+members = ["parts", "mind", "core", "runtime", "sound", "gaze", "eye"]
 resolver = "3"
 
 [workspace.package]

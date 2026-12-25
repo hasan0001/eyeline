@@ -1,8 +1,8 @@
 use crate::hints::Hints;
 use crate::mel::{Mel, PITCHES};
-use crate::room::lock;
 use crate::second_look::{Guess, Known, Word, fit, guesses};
 use crate::words::{Fault, Written};
+use eye_runtime::runtime;
 use memmap2::Mmap;
 use ort::environment::Environment;
 use ort::inputs;
@@ -11,7 +11,6 @@ use ort::session::builder::{GraphOptimizationLevel, SessionBuilder};
 use ort::value::TensorRef;
 use std::fs::File;
 use std::path::Path;
-use std::sync::Mutex;
 
 /// Writes down up to 15 seconds of speech at once: NVIDIA's Parakeet, which Moondream has trained further, on the processor. It
 /// hears a sentence as a whole, and that is what people with an accent need.
@@ -65,16 +64,6 @@ impl Files {
         let [encoder, decoder] = PARTS;
         Ok(Self { environment, parts: [picture(folder, encoder)?, picture(folder, decoder)?], pieces })
     }
-}
-
-/// ONNX Runtime, from this library. There can only be one in a program, so the first one that is opened stays.
-pub(crate) fn runtime(library: &Path) -> Result<Environment, Fault> {
-    static OPEN: Mutex<Option<Environment>> = Mutex::new(None);
-    let mut open = lock(&OPEN);
-    if open.is_none() {
-        *open = Some(ort::init_from(library)?.build()?);
-    }
-    open.clone().ok_or_else(|| "the runtime is missing".into())
 }
 
 /// What lies in the light file, or else in the other one.

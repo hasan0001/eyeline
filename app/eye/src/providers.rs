@@ -42,8 +42,9 @@ fn ask() -> Option<Vec<Provider>> {
     serde_json::from_str(&answer.ok()?).ok()
 }
 
-/// What is offered when `eyeline-mind` does not answer.
+/// What is offered when `eyeline-mind` does not answer: the same as it says when none is on this computer.
 pub fn usual() -> Vec<Provider> {
+    const OPENS: &str = "Eyeline opens the page for that.";
     let model = |(id, name): (&str, &str)| Model { id: id.into(), name: name.into() };
     let provider = |id: &str, name: &str, site: &str, login: &str, models: &[(&str, &str)]| Provider {
         id: id.into(),
@@ -57,8 +58,8 @@ pub fn usual() -> Vec<Provider> {
         provider(
             "claude",
             "Claude",
-            "https://claude.com/product/claude-code",
-            "Open a terminal, type claude and follow what it says.",
+            "https://claude.com/claude-code",
+            OPENS,
             &[
                 ("claude-sonnet-5-6", "Sonnet 5.6"),
                 ("claude-opus-5-6", "Opus 5.6"),
@@ -69,17 +70,23 @@ pub fn usual() -> Vec<Provider> {
         provider(
             "codex",
             "ChatGPT",
-            "https://openai.com/codex",
-            "Open a terminal, type codex login and follow what it says.",
+            "https://chatgpt.com/codex",
+            OPENS,
             &[("gpt-6.1-terra", "GPT-6.1 Terra"), ("gpt-6.3-astra", "GPT-6.3 Astra"), ("gpt-6-luna", "GPT-6 Luna")],
         ),
         provider("opencode", "OpenCode", "https://opencode.ai", "Type opencode auth login in a terminal.", &[]),
-        provider("gemini", "Gemini", "https://geminicli.com", "Type gemini in a terminal.", &[]),
-        provider("goose", "Goose", "https://block.github.io/goose", "Type goose configure in a terminal.", &[]),
-        provider("cursor", "Cursor", "https://cursor.com/cli", "Type cursor-agent login in a terminal.", &[]),
-        provider("copilot", "Copilot", "https://github.com/features/copilot/cli", "Type copilot in a terminal.", &[]),
-        provider("qwen", "Qwen", "https://github.com/QwenLM/qwen-code", "Type qwen in a terminal.", &[]),
-        provider("kimi", "Kimi", "https://github.com/MoonshotAI/kimi-cli", "Type kimi in a terminal.", &[]),
+        provider("antigravity", "Antigravity CLI", "https://antigravity.google/product/antigravity-cli", OPENS, &[]),
+        provider("gemini", "Gemini CLI", "https://geminicli.com", OPENS, &[]),
+        provider(
+            "copilot",
+            "GitHub Copilot",
+            "https://github.com/features/copilot/cli",
+            "Type copilot login in a terminal.",
+            &[],
+        ),
+        provider("goose", "Goose", "https://goose-docs.ai", "Type goose configure in a terminal.", &[]),
+        provider("qwen", "Qwen Code", "https://qwenlm.github.io/qwen-code-docs/", "Type qwen in a terminal.", &[]),
+        provider("kimi", "Kimi", "https://moonshotai.github.io/kimi-code/", "Type kimi login in a terminal.", &[]),
     ]
 }
 
@@ -90,4 +97,31 @@ pub fn sample() -> Vec<Provider> {
         provider.installed = true;
     }
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::{Font, lay};
+
+    /// Whoever chose one that `eyeline-mind` does not know could not use it.
+    #[test]
+    fn the_usual_ones_are_those_that_there_are() {
+        let ids_and_sites = |list: Vec<Provider>| {
+            let mut all: Vec<_> = list.into_iter().map(|one| (one.id, one.site)).collect();
+            all.sort();
+            all
+        };
+        assert_eq!(ids_and_sites(usual()), ids_and_sites(eye_mind::providers()));
+    }
+
+    /// The window in which one chooses has two lines for it.
+    #[test]
+    fn what_to_do_to_sign_in_can_be_read_to_its_end() {
+        let font = Font::regular(12.0);
+        for one in eye_mind::providers() {
+            let words = format!("Not logged in to {} yet? {}", one.name, one.login);
+            assert!(lay(&words, font, Some(496.0)).height <= 2.0 * font.line() + 0.5, "{words}");
+        }
+    }
 }

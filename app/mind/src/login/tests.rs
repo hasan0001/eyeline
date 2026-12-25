@@ -53,6 +53,8 @@ fn finds_another_ai_that_they_are_signed_in_to() {
     let (claude_in, claude_out, claude_fails) =
         (claude("in", true), claude("out", false), folder.ai("bad", "claude", "echo '{\"loggedIn\": true}'; exit 1"));
     let (codex_in, codex_out) = (codex("codex-in", 0), codex("codex-out", 1));
+    let agy = |at, end| folder.ai(at, "agy", &answers("login --status", "Signed in, or not", end));
+    let (agy_in, agy_out) = (agy("agy-in", 0), agy("agy-out", 1));
     let other = |besides: &str, all: &[&PathBuf]| {
         elsewhere(&Places::only(all.iter().map(|one| one.to_path_buf()).collect()), besides)
     };
@@ -62,6 +64,9 @@ fn finds_another_ai_that_they_are_signed_in_to() {
     assert_eq!(other("codex", &[&claude_out, &codex_in]), None);
     assert_eq!(other("codex", &[&claude_fails]), None);
     assert_eq!(other("opencode", &[&claude_out, &codex_in]), Some("codex"));
+    assert_eq!(other("claude", &[&codex_out, &agy_in]), Some("antigravity"));
+    assert_eq!(other("antigravity", &[&codex_out, &agy_in]), None);
+    assert_eq!(other("gemini", &[&agy_out]), None);
     assert_eq!(other("claude", &[]), None);
 }
 
@@ -107,16 +112,82 @@ fn whoever_cancels_keeps_the_browser_that_it_has_opened() {
     // A program from npm is one of node's that starts the real one, and "sleep" is the browser here.
     let script = r#"cd "${0%/*}"
 echo $$ > first
-./node 60 & echo $! > second
+./node WAITS & echo $! > second
 sleep 61 & echo $! > browser
 wait"#;
-    let places = Places::only(vec![folder.ai("waits", "codex", script)]);
-    std::os::unix::fs::symlink("/bin/sleep", folder.0.join("waits/node")).unwrap();
+    // On some kinds of Linux "sleep" is one with many others, and does nothing under another name.
+    let (node, waits) =
+        if cfg!(target_os = "linux") { ("/bin/sh", "-c 'while :; do sleep 1; done'") } else { ("/bin/sleep", "60") };
+    let places = Places::only(vec![folder.ai("waits", "codex", &script.replace("WAITS", waits))]);
+    std::os::unix::fs::symlink(node, folder.0.join("waits/node")).unwrap();
     login.open(&places, places.find("codex").as_ref(), &["login"]);
     let [first, second, browser] = ["first", "second", "browser"].map(|file| folder.number(&format!("waits/{file}")));
     assert!(lives(&first) && lives(&second) && lives(&browser));
     login.close();
     eventually("the program has ended", || !lives(&first) && !lives(&second));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(lives(&browser), "that is the person's own");
+    unsafe { libc::kill(browser.trim().parse().unwrap(), libc::SIGKILL) };
+    assert!(events.recv_timeout(Duration::from_millis(100)).is_err(), "nobody waits for that any more");
+}
+
+/// Speaks the Agent Client Protocol, and does this when somebody is to sign in.
+fn speaks(does: &str) -> String {
+    let script = r#"
+cd "${0%/*}"
+while IFS= read -r line; do
+id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+case "$line" in
+*'"initialize"'*) echo '{"jsonrpc":"2.0","id":'$id',"result":{"protocolVersion":1,"authMethods":[{"id":"oauth-personal"}]}}' ;;
+*'"authenticate"'*'"methodId":"oauth-personal"'*) DOES ;;
+esac
+done
+"#;
+    script.replace("DOES", does)
+}
+
+fn ask(login: &mut Login, places: &Places) {
+    login.ask(places.command(&places.find("agy").unwrap()), "oauth-personal");
+}
+
+#[test]
+fn an_agent_signs_in_and_has_time_to_keep_it() {
+    let (folder, (mut login, events)) = (Folder::new(), login());
+    let script = speaks(r#"echo '{"jsonrpc":"2.0","id":'$id',"result":{}}'"#) + "sleep 0.3\necho kept > kept\n";
+    ask(&mut login, &Places::only(vec![folder.ai("yes", "agy", &script)]));
+    assert!(ended(&events));
+    assert!(folder.0.join("yes/kept").exists(), "whoever starts it next would have to sign in again");
+}
+
+#[test]
+fn an_agent_says_why_somebody_is_not_let_in() {
+    let (folder, (mut login, events)) = (Folder::new(), login());
+    let script = speaks(r#"echo '{"jsonrpc":"2.0","id":'$id',"error":{"code":-32000,"message":"Not for you."}}'"#);
+    ask(&mut login, &Places::only(vec![folder.ai("no", "agy", &script)]));
+    let event = events.recv_timeout(Duration::from_secs(10));
+    assert!(matches!(event, Ok(Event::TurnedAway(why)) if why == "Not for you."));
+    // One that knows no protocol, or ends.
+    ask(&mut login, &Places::only(vec![folder.ai("old", "agy", "exit 2")]));
+    assert!(!ended(&events));
+}
+
+#[test]
+fn the_page_of_an_agent_is_given_up_too() {
+    let (folder, (mut login, events)) = (Folder::new(), login());
+    login.longest = Duration::from_millis(400);
+    ask(&mut login, &Places::only(vec![folder.ai("waits", "agy", &speaks(":"))]));
+    assert!(!ended(&events));
+}
+
+#[test]
+fn whoever_cancels_the_page_of_an_agent_keeps_the_browser_too() {
+    let (folder, (mut login, events)) = (Folder::new(), login());
+    let script = speaks("echo $$ > first; sleep 62 & echo $! > browser");
+    ask(&mut login, &Places::only(vec![folder.ai("waits", "agy", &script)]));
+    let [first, browser] = ["first", "browser"].map(|file| folder.number(&format!("waits/{file}")));
+    assert!(lives(&first) && lives(&browser));
+    login.close();
+    eventually("the program has ended", || !lives(&first));
     std::thread::sleep(Duration::from_millis(100));
     assert!(lives(&browser), "that is the person's own");
     unsafe { libc::kill(browser.trim().parse().unwrap(), libc::SIGKILL) };

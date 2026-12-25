@@ -1,4 +1,5 @@
 import AppKit
+import Gaze
 import Minds
 import Sound
 
@@ -15,6 +16,14 @@ if CommandLine.arguments.contains("--check-sound") {
 if let at = CommandLine.arguments.firstIndex(of: "--check-hearing") {
     Task {
         do { try await checkHearing(Array(CommandLine.arguments[(at + 1)...]), names: names) } catch { print("FAILED: \(error)") }
+        exit(0)
+    }
+    RunLoop.main.run()
+}
+// Does the webcam work, and does it see eyes? It is on for three seconds.
+if CommandLine.arguments.contains("--check-eyes") {
+    Task {
+        print(await checkEyes())
         exit(0)
     }
     RunLoop.main.run()

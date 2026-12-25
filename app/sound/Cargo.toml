@@ -7,6 +7,7 @@ edition.workspace = true
 
 [dependencies]
 parts = { path = "../parts" }
+eye-runtime = { path = "../runtime" }
 eye-core = { path = "../core" }
 # Phonon, the voice.
 eyeline-voice = { path = "../../voice" }

@@ -10,6 +10,8 @@ on a Mac so that it can be tried there. `../bar` shows how everything has to beh
 | `mind` | every AI that Eyeline can use, and the program `eyeline-mind`, which the Mac's eye uses too | know the screen, sound or windows |
 | `core` | the conversation, instant commands, sentences, names: `../bar/Sources/BarCore` | open windows or threads of its own |
 | `sound` | microphone, when somebody speaks, words, the voice, and whether another program listens: `../bar/Sources/Sound` | need the internet |
+| `runtime` | ONNX Runtime, which runs the models of the ears and the eyes | know what they are for |
+| `gaze` | where somebody looks, by a webcam: cameras, the face model, the lesson and the maths: `../bar/Sources/Gaze` | keep or send a picture |
 | `eye` | the program: windows, menu, first start, and joining the parts | block its main thread |
 
 ## The AI
@@ -17,11 +19,27 @@ on a Mac so that it can be tried there. `../bar` shows how everything has to beh
 Eyeline has no login, takes no keys and pays nobody. It uses an AI program that the person already has:
 
 - **Claude** (`claude`) and **ChatGPT** (`codex`), each in its own protocol, as `../bar/Sources/Minds` does. They are the
-  quickest. Whoever is signed out of one of them signs in with one click: the eye runs `claude auth login` or `codex login`,
-  which opens its page in the browser. It also offers the other one, if they are signed in there.
-- **Everything else** through the Agent Client Protocol (agentclientprotocol.com): OpenCode, Gemini, Goose, Copilot, Qwen,
-  Kimi and any other program that speaks it. OpenCode brings local models and many services.
+  quickest.
+- **Everything else** through the Agent Client Protocol (agentclientprotocol.com): Antigravity, Gemini, OpenCode, Goose, Copilot,
+  Qwen, Kimi and any other program that speaks it. OpenCode brings local models and many services.
 - **Another program** that the person names, if it speaks that protocol.
+
+Whoever is signed out of Claude, ChatGPT, Antigravity or Gemini signs in with one click. The AI's own program opens its page in
+the browser, waits for the yes and keeps the login: `claude auth login`, `codex login`, and for the two of Google the protocol's
+`authenticate`. The eye also offers another one that they are signed in to. It asks the programs of Claude, ChatGPT and
+Antigravity for that. Gemini has no word for it.
+
+**Google has two programs.** Since 18 June 2026 the Gemini CLI (`gemini`) lets in only companies with a licence for Gemini Code
+Assist ([Google's note](https://github.com/google-gemini/gemini-cli#readme)). Everybody with an account of their own, free or paid,
+uses the Antigravity CLI (`agy`), which has Gemini's models and some others. The Antigravity app does not bring it.
+
+- Google allows other programs to use it like this: "wrapping it with a third-party user interface (e.g., via agent client
+  protocol)". It forbids them to use its logins themselves ([its terms](https://antigravity.google/terms)). Eyeline starts `agy acp`
+  ([its page](https://antigravity.google/docs/ide/extensions/acp/)) and never sees the login.
+- In that mode it has read and written files without a question
+  ([2459](https://github.com/google-antigravity/antigravity-cli/issues/2459)). So Eyeline writes a rule
+  ([hooks](https://antigravity.google/docs/hooks)) into the folder where it works, `.agents/hooks.json`, by which it has to ask before
+  each thing. If it does something without asking all the same, Eyeline ends it and says what it was.
 
 On its first start the eye asks which one. It shows those that are on the computer first, and for the others where one gets
 them. The AI and its model can be changed at any time in the menu.

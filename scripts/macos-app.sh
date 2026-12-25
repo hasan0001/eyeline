@@ -51,7 +51,8 @@ sign() { codesign --force --sign "${EYELINE_SIGN_IDENTITY:--}" --identifier "$1"
 # macOS asks for the microphone in the name of the outer app, also when it is the bar inside that listens. Without the
 # reason in both, it ends the bar at once.
 LISTENS="<key>NSMicrophoneUsageDescription</key><string>Eyeline listens to you while its microphone is on. Your voice is turned into text on this Mac.</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>Eyeline turns your voice into text on this Mac.</string>"
+  <key>NSSpeechRecognitionUsageDescription</key><string>Eyeline turns your voice into text on this Mac.</string>
+  <key>NSCameraUsageDescription</key><string>Eyeline finds out where you look, so that you can click with your eyes. The pictures stay on this Mac and are not kept.</string>"
 
 describe "$APP/Contents" dev.eyeline.engine Eyeline eyeline \
   "<key>NSScreenCaptureUsageDescription</key><string>Eyeline shows your screen to the AI assistant you connect.</string>

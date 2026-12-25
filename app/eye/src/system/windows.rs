@@ -10,27 +10,30 @@ use crate::panel::{Piece, Shown};
 use crate::place::{Rect, Screen};
 use parts::Tell;
 use std::ffi::c_void;
+use std::io::Error;
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use tiny_skia::Pixmap;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
-    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, HMONITOR,
-    MONITORINFO, ReleaseDC, SelectObject, SetDIBitsToDevice,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDeviceCaps, GetMonitorInfoW, HBITMAP, HDC,
+    HGDIOBJ, HMONITOR, MONITORINFO, ReleaseDC, SelectObject, SetDIBitsToDevice, VERTSIZE,
 };
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetDoubleClickTime, GetKeyState, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow, GetMessageExtraInfo,
     HWND_TOPMOST, IsWindow, MA_NOACTIVATE, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SW_HIDE, SW_SHOWNOACTIVATE,
     SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, ULW_ALPHA,
-    UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_SETTINGCHANGE,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_MOUSEACTIVATE,
+    WM_SETTINGCHANGE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event_loop::{ActiveEventLoop, EventLoopBuilder};
@@ -43,6 +46,11 @@ const ENGINE: isize = 100;
 
 /// Tells when a screen has come, gone or changed, or the system looks different.
 static CHANGED: OnceLock<Tell<()>> = OnceLock::new();
+
+/// Hears of Esc while the screen is dark.
+static ESCAPES: Mutex<Option<Tell<()>>> = Mutex::new(None);
+/// The number of that key, among those that a window can ask for.
+const ESCAPE: i32 = 1;
 
 /// The menu lies above all the others.
 pub const MENU_IS_BELOW: bool = false;
@@ -61,7 +69,7 @@ pub struct Pane {
 
 impl Pane {
     pub fn new(events: &ActiveEventLoop, piece: Piece, taste: Taste) -> Result<Pane, String> {
-        let is_plain = piece == Piece::Start;
+        let is_plain = piece.is_plain();
         let mut attributes = attributes(piece, taste).with_drag_and_drop(false);
         if !is_plain {
             // winit's own way to be transparent is another one.
@@ -93,7 +101,7 @@ impl Pane {
         // is then missing in all other pictures of the screen too. Windows knows this since version 2004 of Windows 10.
         // SAFETY: a plain setting of our own window.
         if unsafe { SetWindowDisplayAffinity(handle, WDA_EXCLUDEFROMCAPTURE) } == 0 {
-            eprintln!("The AI sees the eye in its pictures: {}", std::io::Error::last_os_error());
+            eprintln!("The AI sees the eye in its pictures: {}", Error::last_os_error());
         }
         Ok(Pane { window, handle, piece, picture: None, is_there: false, before: null_mut() })
     }
@@ -104,7 +112,7 @@ impl Pane {
 
     /// The pixels of a point there. The window of the first start can be moved to another screen by its title.
     pub fn dots(&self, screen: &Screen) -> f64 {
-        if self.piece == Piece::Start && self.is_there { self.window.scale_factor() } else { screen.dots }
+        if self.piece.is_plain() && self.is_there { self.window.scale_factor() } else { screen.dots }
     }
 
     /// It has to be drawn again although it has not changed.
@@ -119,7 +127,7 @@ impl Pane {
         let Some(sheet) = &self.picture else { return };
         let (x, y) = shown.screen.far((shown.rect.x, shown.rect.y));
         let (x, y) = (x.round() as i32, y.round() as i32);
-        if self.piece == Piece::Start {
+        if self.piece.is_plain() {
             let size = PhysicalSize::new(sheet.size.cx as u32, sheet.size.cy as u32);
             if self.window.inner_size() != size {
                 let _ = self.window.request_inner_size(size);
@@ -145,13 +153,19 @@ impl Pane {
                 self.is_there = true;
                 ShowWindow(self.handle, SW_SHOWNOACTIVATE);
                 SetWindowPos(self.handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                // Esc comes to this window while it is there, whoever has the keyboard.
+                if self.piece == Piece::Lesson
+                    && RegisterHotKey(self.handle, ESCAPE, MOD_NOREPEAT, VK_ESCAPE.into()) == 0
+                {
+                    eprintln!("Esc only works while the dark screen has the keyboard: {}", Error::last_os_error());
+                }
             }
         }
     }
 
     /// Above all others again.
     pub fn forward(&mut self) {
-        if self.piece == Piece::Start {
+        if self.piece.is_plain() {
             return self.window.set_minimized(false);
         }
         // SAFETY: a plain call for our own window.
@@ -160,7 +174,7 @@ impl Pane {
 
     pub fn hide(&mut self) {
         self.is_there = false;
-        if self.piece == Piece::Start {
+        if self.piece.is_plain() {
             return self.window.set_visible(false);
         }
         let before = std::mem::replace(&mut self.before, null_mut());
@@ -169,6 +183,9 @@ impl Pane {
             // The person goes on where they were, and not in whatever window lies next.
             if GetForegroundWindow() == self.handle && !before.is_null() && IsWindow(before) != 0 {
                 SetForegroundWindow(before);
+            }
+            if self.piece == Piece::Lesson {
+                UnregisterHotKey(self.handle, ESCAPE);
             }
             ShowWindow(self.handle, SW_HIDE);
         }
@@ -196,7 +213,7 @@ impl Pane {
 
     /// Windows asks for the picture of an ordinary window again and again.
     pub fn paint(&mut self) {
-        let (Piece::Start, Some(sheet)) = (self.piece, &self.picture) else { return };
+        let Some(sheet) = self.picture.as_ref().filter(|_| self.piece.is_plain()) else { return };
         // SAFETY: the picture is as large as it says, and the device goes back at once.
         unsafe {
             let (dc, info) = (GetDC(self.handle), header(sheet.size));
@@ -207,7 +224,7 @@ impl Pane {
     }
 
     pub fn suit(&mut self, taste: Taste) {
-        if self.piece == Piece::Start {
+        if self.piece.is_plain() {
             self.window.set_theme(Some(theme(taste)));
         }
     }
@@ -288,7 +305,8 @@ unsafe extern "system" fn listen(
     _: usize,
     piece: usize,
 ) -> LRESULT {
-    let is_plain = piece == Piece::Start as usize;
+    let is_plain = [Piece::Start, Piece::Intro].iter().any(|plain| *plain as usize == piece);
+    let takes_keys = [Piece::Field, Piece::Menu, Piece::Lesson].iter().any(|takes| *takes as usize == piece);
     let is_eye = piece == Piece::Orb as usize;
     match message {
         // Every window hears it, and one of them is enough. The first one is there on the first start.
@@ -302,8 +320,13 @@ unsafe extern "system" fn listen(
     match message {
         // These have the size of their picture, and get the picture for the next screen when they are there.
         WM_DPICHANGED if !is_plain => 0,
-        WM_MOUSEACTIVATE if !is_plain && piece != Piece::Field as usize && piece != Piece::Menu as usize => {
-            MA_NOACTIVATE as LRESULT
+        WM_MOUSEACTIVATE if !is_plain && !takes_keys => MA_NOACTIVATE as LRESULT,
+        WM_HOTKEY => {
+            let tell = ESCAPES.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(tell) = tell {
+                tell(());
+            }
+            0
         }
         // SAFETY: with just what we have been given.
         _ => unsafe { DefSubclassProc(window, message, first, second) },
@@ -395,12 +418,41 @@ pub fn watch(tell: Tell<()>) {
     let _ = CHANGED.set(tell);
 }
 
+/// How high the main screen is, in centimetres, as it says itself.
+pub fn height() -> Option<f64> {
+    // SAFETY: the device of the main screen goes back at once.
+    let millimetres = unsafe {
+        let dc = GetDC(null_mut());
+        let height = GetDeviceCaps(dc, VERTSIZE as i32);
+        ReleaseDC(null_mut(), dc);
+        height
+    };
+    (millimetres > 0).then(|| f64::from(millimetres) / 10.0)
+}
+
+pub fn is_wayland() -> bool {
+    false
+}
+
+/// Tells of Esc wherever the keyboard is, until this is called with None. The dark window asks Windows for the key.
+pub fn hold_escape(tell: Option<Tell<()>>) {
+    *ESCAPES.lock().unwrap_or_else(PoisonError::into_inner) = tell;
+}
+
 pub fn visit(site: &str) {
     if is_page(site) {
-        // SAFETY: the texts end with a zero and live through the call.
-        unsafe {
-            ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(site).as_ptr(), null(), null(), SW_SHOWNORMAL);
-        }
+        open(site);
+    }
+}
+
+pub fn camera_settings() {
+    open("ms-settings:privacy-webcam");
+}
+
+fn open(place: &str) {
+    // SAFETY: the texts end with a zero and live through the call.
+    unsafe {
+        ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(place).as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
 }
 

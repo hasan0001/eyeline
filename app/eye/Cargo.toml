@@ -14,6 +14,7 @@ parts = { path = "../parts" }
 eye-core = { path = "../core" }
 eye-mind = { path = "../mind" }
 eye-sound = { path = "../sound" }
+eye-gaze = { path = "../gaze" }
 # Tries on an old computer whether the voice works there.
 eyeline-voice = { path = "../../voice" }
 serde = { version = "1", features = ["derive"] }
@@ -27,6 +28,8 @@ cosmic-text = "0.19"
 sys-locale = "0.3"
 # Where a sentence and a letter end.
 unicode-segmentation = "1"
+# Two short sounds. The same as the voice has.
+cpal = "0.18"
 # Copy and paste in the fields.
 arboard = { version = "3", default-features = false }
 

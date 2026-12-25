@@ -1,5 +1,6 @@
 //! What the eye can see and do on this computer by itself. Slow answers come back to the conversation as `News`.
 
+use crate::risky::{is_risky, sends};
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
@@ -22,6 +23,21 @@ pub struct Thing {
     pub focused: bool,
 }
 
+impl Thing {
+    /// What it does cannot be taken back, or others see it. Eyes alone are not enough for that: a webcam can take them to look at
+    /// this one when they look at the one beside it.
+    pub fn is_risky(&self) -> bool {
+        is_risky(&self.label) || sends(&self.label)
+    }
+}
+
+/// How large a picture is, in its pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct Extent {
+    pub w: f64,
+    pub h: f64,
+}
+
 /// What can be clicked in the app in front.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Things {
@@ -29,6 +45,9 @@ pub struct Things {
     #[serde(default)]
     pub app: String,
     pub elements: Vec<Thing>,
+    /// How large the picture is in whose pixels they are. An older engine does not say.
+    #[serde(default)]
+    pub picture: Option<Extent>,
     /// The app was so slow that there may be more.
     #[serde(default)]
     pub partial: bool,

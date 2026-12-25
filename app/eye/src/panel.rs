@@ -3,10 +3,14 @@
 
 use crate::canvas::Canvas;
 use crate::captions::Captions;
+use crate::chime::Chime;
 use crate::choices::Kept;
+use crate::clicks::{Large, Mark};
 use crate::hand::{self, DropLook, Pointer};
+use crate::lesson::{Dark, Dot, Intro};
 use crate::line::{Clip, Held, Key, Line};
 use crate::look::{GAP, MARGIN, MOST_HANGING, ORB, ORB_MARGIN, PILL, Taste};
+use crate::looking::{self, Looking};
 use crate::menu::{self, Entry, List, Pick};
 use crate::orb::{self, Motion, Sight};
 use crate::pieces::{Bubble, Card, Field, Pill, Spot, Touch};
@@ -16,7 +20,8 @@ use crate::state::{Act, Mode, News, Orb, Other, State, Status, loudness};
 use parts::{Provider, SignIn, Task};
 use std::time::{Duration, Instant};
 
-/// Each has a window of its own that is just as large as what it shows, so that it covers nothing else.
+/// Each has a window of its own that is just as large as what it shows, so that it covers nothing else. The later ones lie above
+/// the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Piece {
     Orb,
@@ -26,21 +31,35 @@ pub enum Piece {
     Caption,
     Menu,
     Submenu,
+    /// What their eyes rest on.
+    Mark,
     /// Eyeline's own pointer.
     Hand,
+    /// What they can mean with their eyes, over the whole main screen.
+    Choice,
     /// The window of the first start, an ordinary one.
     Start,
+    /// What clicking with the eyes is, before anything happens. An ordinary window too.
+    Intro,
+    /// The dark main screen on which their eyes are learnt, and the dot on it.
+    Lesson,
+    Dot,
 }
 
 impl Piece {
     /// Clicks go through to what is behind it.
     pub fn is_only_seen(self) -> bool {
-        matches!(self, Piece::Caption | Piece::Hand)
+        matches!(self, Piece::Caption | Piece::Hand | Piece::Mark | Piece::Dot)
+    }
+
+    /// An ordinary window, with a title by which one can move it.
+    pub fn is_plain(self) -> bool {
+        matches!(self, Piece::Start | Piece::Intro)
     }
 
     /// The person types here.
     pub fn takes_keys(self) -> bool {
-        matches!(self, Piece::Field | Piece::Start)
+        matches!(self, Piece::Field | Piece::Start | Piece::Intro | Piece::Lesson)
     }
 }
 
@@ -55,6 +74,11 @@ pub enum View {
     List(List),
     Hand(DropLook),
     Start(Box<Start>),
+    Mark(Mark),
+    Large(Box<Large>),
+    Intro(Box<Intro>),
+    Dark(Box<Dark>),
+    Dot(Dot),
 }
 
 impl View {
@@ -69,6 +93,11 @@ impl View {
             View::List(list) => list.size(),
             View::Hand(_) => (hand::SIDE, hand::SIDE),
             View::Start(start) => start.size(),
+            View::Mark(mark) => mark.size(),
+            View::Large(large) => large.size,
+            View::Intro(intro) => intro.size(),
+            View::Dark(dark) => dark.size,
+            View::Dot(_) => (Dot::SIDE, Dot::SIDE),
         }
     }
 
@@ -76,7 +105,8 @@ impl View {
     pub fn margin(&self) -> f64 {
         match self {
             View::Orb(_) => ORB_MARGIN,
-            View::Hand(_) | View::Start(_) => 0.0,
+            View::Mark(_) => Mark::MARGIN,
+            View::Hand(_) | View::Start(_) | View::Large(_) | View::Intro(_) | View::Dark(_) | View::Dot(_) => 0.0,
             _ => MARGIN,
         }
     }
@@ -92,6 +122,11 @@ impl View {
             View::List(list) => list.draw(dots),
             View::Hand(look) => hand::draw(*look, dots),
             View::Start(start) => start.draw(dots),
+            View::Mark(mark) => mark.draw(dots),
+            View::Large(large) => large.draw(dots),
+            View::Intro(intro) => intro.draw(dots),
+            View::Dark(dark) => dark.draw(dots),
+            View::Dot(dot) => dot.draw(dots),
         }
     }
 
@@ -103,7 +138,10 @@ impl View {
             View::Field(_) => vec![(Rect::new(0.0, 0.0, Field::SIZE.0, Field::SIZE.1), Spot::Line)],
             View::List(list) => list.spots(),
             View::Start(start) => start.spots(),
-            View::Orb(_) | View::Bubble(_) | View::Hand(_) => Vec::new(),
+            View::Large(large) => large.spots(),
+            View::Intro(intro) => intro.spots(),
+            View::Dark(dark) => dark.spots(),
+            View::Orb(_) | View::Bubble(_) | View::Hand(_) | View::Mark(_) | View::Dot(_) => Vec::new(),
         }
     }
 }
@@ -143,6 +181,9 @@ pub enum Wish {
     Copy(String),
     /// Tell `Panel::write` what is in the clipboard.
     Paste(Piece),
+    Chime(Chime),
+    /// Open the settings of the system in which programs are allowed to use the camera.
+    CameraSettings,
 }
 
 /// What the computer is like.
@@ -153,6 +194,10 @@ pub struct Surroundings {
     pub taste: Taste,
     /// Two clicks within this time are a double click.
     pub double: Duration,
+    /// How high the main screen is, in centimetres. Some do not say.
+    pub high: Option<f64>,
+    /// A Wayland desktop, which tells no program where the windows of the others are.
+    pub is_wayland: bool,
 }
 
 /// How long "Listening", "Muted" and "Say “Eyeline”" are told.
@@ -266,6 +311,8 @@ pub struct Panel {
     click_until: Instant,
     /// It hops since then.
     hops: Option<Instant>,
+    /// Clicking with the eyes.
+    looking: Looking,
     wishes: Vec<Wish>,
 }
 
@@ -308,6 +355,7 @@ impl Panel {
             looks_until: Some(now + LOOKS),
             click_until: now,
             hops: None,
+            looking: Looking::default(),
             wishes: vec![Wish::Providers],
             state,
             kept,
@@ -323,6 +371,7 @@ impl Panel {
 
     /// What has to be done outside, in this order.
     pub fn wishes(&mut self) -> Vec<Wish> {
+        self.wishes.extend(self.looking.wishes());
         std::mem::take(&mut self.wishes)
     }
 
@@ -364,7 +413,14 @@ impl Panel {
             }
             News::Surroundings => {}
             News::Again => self.come_forward(now),
+            News::Eyes(news) => {
+                self.looking.hear(news, &self.around, now);
+                self.renew_cameras();
+            }
+            News::Around { id, things } => self.looking.saw(id, things, now),
+            News::Escape => self.looking.escape(),
         }
+        self.follow_eyes(now);
     }
 
     fn see(&mut self, state: State, now: Instant) {
@@ -381,6 +437,18 @@ impl Panel {
         self.motion.show(Orb::new(&self.state), loudness(self.state.level), now);
         self.settle(now);
         self.ask_click(now);
+    }
+
+    /// They may have clicked something with their eyes.
+    fn follow_eyes(&mut self, now: Instant) {
+        for wish in self.looking.wishes() {
+            // The hands say that they may not. Here they can be allowed to.
+            let is_press = matches!(wish, Wish::Act(Act::Press(_)));
+            if is_press && self.state.may_click == Some(false) && self.start.is_none() {
+                self.show_click(now);
+            }
+            self.wishes.push(wish);
+        }
     }
 
     /// Somebody looks for the eye.
@@ -480,6 +548,7 @@ impl Panel {
             is_new.then_some(self.asked_until),
             is_click_new.then_some(self.click_until),
             self.hops.map(|_| now + STEP),
+            self.looking.next(),
             self.menu.as_ref().and_then(|menu| menu.soon).map(|(_, time)| time),
         ];
         times.into_iter().flatten().min()
@@ -502,12 +571,19 @@ impl Panel {
         if let Some((index, _)) = soon {
             self.open_more(index);
         }
+        self.looking.wake(&self.around, now);
+        self.follow_eyes(now);
     }
 
     // What is to be seen.
 
     /// Everything in its place, from the orb outwards.
     pub fn scene(&mut self, now: Instant) -> Vec<Shown> {
+        let eyes = self.looking.scene(&self.around, |piece| self.touch(piece));
+        if self.looking.is_dark() {
+            // Nothing may draw their eyes away from the dots.
+            return eyes;
+        }
         let Seat { screen, orb } = self.seat;
         let (room, taste) = (screen.room(), self.around.taste);
         let mut scene = Vec::new();
@@ -579,6 +655,7 @@ impl Panel {
             let rect = keep(Rect::new(x - width / 2.0, y - height / 2.0, width, height), room);
             scene.push(Shown { piece: Piece::Start, view, screen, rect, opacity: 1.0 });
         }
+        scene.extend(eyes);
         scene
     }
 
@@ -820,7 +897,27 @@ impl Panel {
                 let decided = self.start.as_mut().and_then(|start| start.press(spot, &self.kept.choices));
                 self.decide(decided, now);
             }
+            (Piece::Intro | Piece::Lesson | Piece::Choice, spot) => {
+                let decided = self.looking.pick(piece, spot, &self.around, now);
+                self.decide_eyes(decided, now);
+            }
             _ => {}
+        }
+    }
+
+    fn decide_eyes(&mut self, decided: Option<looking::Decided>, now: Instant) {
+        match decided {
+            Some(looking::Decided::Camera(id)) => self.keep_camera(id),
+            Some(looking::Decided::Settings) => self.wishes.push(Wish::CameraSettings),
+            None => {}
+        }
+        self.follow_eyes(now);
+    }
+
+    fn keep_camera(&mut self, id: String) {
+        if self.kept.camera.as_ref() != Some(&id) {
+            self.kept.camera = Some(id);
+            self.save();
         }
     }
 
@@ -873,6 +970,7 @@ impl Panel {
     /// The keys go to this piece now, or not any more.
     pub fn keys(&mut self, piece: Piece, has: bool) {
         match piece {
+            Piece::Intro if has => self.looking.has_keys(),
             Piece::Field => {
                 self.has_keys = has;
                 // Whoever has written something finds it again.
@@ -943,6 +1041,11 @@ impl Panel {
                 self.decide(decided, now);
                 clip
             }
+            Piece::Intro | Piece::Lesson => {
+                let decided = self.looking.key(piece, key, &self.around, now);
+                self.decide_eyes(decided, now);
+                None
+            }
             _ => None,
         };
         match clip {
@@ -985,7 +1088,7 @@ impl Panel {
     /// The person has clicked on the orb with the right button. The menu hangs from it, and does not cover it.
     pub fn open_menu(&mut self) {
         let Seat { screen: seat, orb } = self.seat;
-        let entries = menu::entries(&self.state, &self.kept.choices, self.kept.captions, &self.providers);
+        let entries = self.entries();
         let room = seat.room();
         let list = List::new(&entries, self.around.taste, room.height - 2.0 * GAP);
         let (width, height) = list.size();
@@ -994,6 +1097,24 @@ impl Panel {
         let rect = keep(Rect::new(orb.x, y, width, height), room);
         self.menu = Some(Menu { entries, list, rect, seat, more: None, soon: None });
         (self.hold, self.unmutes) = (None, None);
+    }
+
+    fn entries(&self) -> Vec<Entry> {
+        let Kept { choices, captions, .. } = &self.kept;
+        menu::entries(&self.state, choices, *captions, &self.providers, &self.looking.menu())
+    }
+
+    /// It has been looked which cameras there are, and the menu is open.
+    fn renew_cameras(&mut self) {
+        let eyes = self.looking.menu();
+        let Some(menu) = &mut self.menu else { return };
+        let Some(index) = menu::renew_cameras(&mut menu.entries, &eyes) else { return };
+        menu.list.rows[index] = menu::Row::from(&menu.entries[index]);
+        let (width, height) = menu.list.size();
+        menu.rect = keep(Rect { width, height, ..menu.rect }, menu.seat.room());
+        if menu.more.as_ref().is_some_and(|more| more.index == index) {
+            self.show_more(index);
+        }
     }
 
     pub fn has_menu(&self) -> bool {
@@ -1036,10 +1157,19 @@ impl Panel {
 
     /// Opens the menu that belongs to this entry, and closes any other.
     fn open_more(&mut self, index: Option<usize>) {
-        let taste = self.around.taste;
         let Some(menu) = &mut self.menu else { return };
         menu.more = None;
         let Some(index) = index else { return };
+        if menu.entries.get(index).is_some_and(menu::is_of_cameras) {
+            // One may have been plugged in.
+            self.looking.ask();
+        }
+        self.show_more(index);
+    }
+
+    fn show_more(&mut self, index: usize) {
+        let taste = self.around.taste;
+        let Some(menu) = &mut self.menu else { return };
         let Some(Entry::Opens { entries, .. }) = menu.entries.get(index) else { return };
         let room = menu.seat.room();
         let mut list = List::new(entries, taste, room.height - 2.0 * GAP);
@@ -1136,6 +1266,16 @@ impl Panel {
                 (self.kept.choices.place, self.kept.screen) = (None, None);
                 self.save();
             }
+            // Without an AI there is no conversation yet, and so nobody who clicks.
+            Pick::Eyes | Pick::TeachEyes if self.kept.choices.provider.is_none() => self.choose_ai(),
+            Pick::Eyes => self.looking.toggle(&self.around, now),
+            Pick::TeachEyes => self.looking.teach(&self.around),
+            Pick::ForgetEyes => self.looking.forget(),
+            Pick::Camera(_) if is_on => {}
+            Pick::Camera(id) => {
+                self.keep_camera(id.clone());
+                self.looking.choose(id, now);
+            }
             Pick::Quit => self.act(Act::Quit),
         }
         self.settle(now);
@@ -1198,6 +1338,15 @@ impl Panel {
         }
     }
 
+    /// The person has closed this window by its title.
+    pub fn close(&mut self, piece: Piece) {
+        match piece {
+            Piece::Start => self.close_start(),
+            Piece::Intro | Piece::Lesson => self.looking.leave(),
+            _ => {}
+        }
+    }
+
     fn decide(&mut self, decided: Option<Decided>, now: Instant) {
         match decided {
             Some(Decided::Use { provider, model }) => {
@@ -1230,7 +1379,7 @@ impl Panel {
 }
 
 /// Before the system has told of any screen.
-const NOWHERE: Screen = Screen {
+pub const NOWHERE: Screen = Screen {
     whole: Rect::new(0.0, 0.0, 1280.0, 800.0),
     area: Rect::new(0.0, 0.0, 1280.0, 800.0),
     unit: 1.0,

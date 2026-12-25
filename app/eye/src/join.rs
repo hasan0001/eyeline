@@ -7,7 +7,8 @@
 use crate::menu::VOICES;
 use crate::state::{Act, Mode, News, Other, Question, State, loudness};
 use crate::strength::{self, NoEars, NoVoice, Trouble};
-use eye_core::{BarState, Conversation, Engine, EngineHands, EngineScreen, Owner, Parts, apps::spoken};
+use eye_core::{BarState, Conversation, Engine, EngineHands, EngineScreen, Owner, Parts, Thing, Things, apps::spoken};
+use eye_gaze::service;
 use parts::{Choices, Ears, Heard, Mind, Order, Saving, SignIn, Tell, Thought, Voice};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -94,6 +95,22 @@ pub type Permit = Arc<dyn Fn(Option<bool>) -> Option<bool> + Send + Sync>;
 /// Another AI than this one that the person is signed in to. It takes some seconds.
 pub type Besides = Arc<dyn Fn(&str) -> Option<Other> + Send + Sync>;
 
+/// What can be clicked now in the app in front. It takes a moment. None: that cannot be known.
+pub type Around = Arc<dyn Fn() -> Option<Things> + Send + Sync>;
+
+/// The part that has the camera and finds out where the person looks. It does not wait for anything, and tells its news to the
+/// windows by itself.
+pub type Eyes = Box<dyn FnMut(service::Order) + Send>;
+
+/// All that is behind the eye. Tests have others.
+pub struct Behind {
+    pub make: Make,
+    pub permit: Permit,
+    pub besides: Besides,
+    pub around: Around,
+    pub eyes: Eyes,
+}
+
 enum Comes {
     Act(Act),
     /// They are signed out of their AI, in the conversation with this number, but not of this one.
@@ -115,7 +132,7 @@ pub struct Joined {
 
 impl Joined {
     /// `choices` are those of the last time. With no AI chosen, nothing begins before `Act::Use`.
-    pub fn new(tell: Tell<News>, choices: Choices, make: Make, permit: Permit, besides: Besides) -> Joined {
+    pub fn new(tell: Tell<News>, choices: Choices, behind: Behind) -> Joined {
         let (line, comes) = channel();
         let (ended, has_ended) = channel();
         let back = line.clone();
@@ -124,9 +141,8 @@ impl Joined {
                 tell,
                 line: back,
                 choices,
-                make,
-                permit,
-                besides,
+                behind,
+                looks_at: None,
                 talk: None,
                 number: 0,
                 others_listen: false,
@@ -165,9 +181,9 @@ struct Room {
     tell: Tell<News>,
     line: Sender<Comes>,
     choices: Choices,
-    make: Make,
-    permit: Permit,
-    besides: Besides,
+    behind: Behind,
+    /// What their eyes rest on now. The next conversation has to know it too.
+    looks_at: Option<Thing>,
     talk: Option<Conversation>,
     number: u64,
     others_listen: bool,
@@ -233,6 +249,13 @@ impl Room {
             Act::SignIn => To::SignIn,
             Act::CancelSignIn => To::CancelSignIn,
             Act::Quit => To::Quit,
+            Act::Eyes(order) => return (self.behind.eyes)(order),
+            Act::LookAround(id) => return self.look_around(id),
+            Act::LooksAt(thing) => {
+                self.looks_at.clone_from(&thing);
+                To::LooksAt(thing)
+            }
+            Act::Press(thing) => To::Press(thing),
             Act::MayClick(on) => return self.ask_permit(Some(on)),
             Act::Use { provider, model } => {
                 self.choices.models.insert(provider.clone(), model);
@@ -284,7 +307,7 @@ impl Room {
             return;
         }
         let lines = self.lines();
-        let Some((mut parts, name)) = (self.make)(&self.choices, lines) else {
+        let Some((mut parts, name)) = (self.behind.make)(&self.choices, lines) else {
             let problem = Some("This AI is not there any more. Please choose another one in the menu.".into());
             return (self.tell)(News::State(State { problem, ..State::default() }));
         };
@@ -295,6 +318,7 @@ impl Room {
         self.pass(eye_core::News::WorksAlone(is_alone));
         self.pass(eye_core::News::HearsAnybody(hears_anybody));
         self.pass(eye_core::News::Saving(self.saving()));
+        self.pass(eye_core::News::LooksAt(self.looks_at.clone()));
         self.pass(eye_core::News::Begin);
         if !hears {
             self.pass(eye_core::News::ToggleMicrophone);
@@ -305,7 +329,7 @@ impl Room {
 
     /// The engine may only just be starting, so it is asked until it answers. What the person wants is said to it once.
     fn ask_permit(&self, mut wish: Option<bool>) {
-        let (line, permit) = (self.line.clone(), self.permit.clone());
+        let (line, permit) = (self.line.clone(), self.behind.permit.clone());
         let _ = std::thread::Builder::new().name("permit".into()).spawn(move || {
             let start = Instant::now();
             let mut answer = permit(wish.take());
@@ -315,6 +339,13 @@ impl Room {
             }
             let _ = line.send(Comes::MayClick(answer));
         });
+    }
+
+    /// An app can take its time to tell what is in it.
+    fn look_around(&self, id: u64) {
+        let (tell, around) = (self.tell.clone(), self.behind.around.clone());
+        let look = move || tell(News::Around { id, things: around() });
+        let _ = std::thread::Builder::new().name("around".into()).spawn(look);
     }
 
     fn lines(&self) -> Lines {
@@ -336,7 +367,7 @@ impl Room {
             return;
         }
         self.other = None;
-        let (line, number, besides) = (self.line.clone(), self.number, self.besides.clone());
+        let (line, number, besides) = (self.line.clone(), self.number, self.behind.besides.clone());
         let mine = self.choices.provider.clone().unwrap_or_default();
         let _ = std::thread::Builder::new().name("other AI".into()).spawn(move || {
             let _ = line.send(Comes::Other(number, besides(&mine)));
@@ -489,6 +520,21 @@ pub fn besides() -> Besides {
     Arc::new(|mine| eye_mind::signed_in(mine).map(|other| Other { id: other.id, name: other.name }))
 }
 
+/// The engine on this computer sees them.
+pub fn around() -> Around {
+    let engine = Engine::here();
+    Arc::new(move || engine.in_front())
+}
+
+/// The eyes of the person, by a camera of this computer. The camera is off until they want it.
+pub fn eyes(places: &Places, camera: Option<String>, tell: Tell<News>) -> Eyes {
+    let tell: Tell<service::News> = Arc::new(move |news| tell(News::Eyes(news)));
+    let (models, kept) = (places.sound.join("face"), places.home.join("eyes.json"));
+    let library = eye_sound::Settings::beside(&places.sound).runtime;
+    let gaze = service::Gaze::new(&library, &models, &kept, camera, tell);
+    Box::new(move |order| gaze.order(order))
+}
+
 struct Sends(Box<dyn Mind + Send>);
 
 impl Mind for Sends {
@@ -544,7 +590,7 @@ impl Drop for Running {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eye_core::{Screen, Sight};
+    use eye_core::Screen;
 
     /// Each of them is left out silently when it is not named, and the ears then work, only worse.
     #[test]
@@ -614,6 +660,21 @@ mod tests {
             tell(thought);
         }
 
+        /// One thing can be clicked, and whoever has the camera notes what it is told.
+        fn behind(&self, make: Make) -> Behind {
+            let (eyes, around) = (self.clone(), self.clone());
+            Behind {
+                make,
+                permit: slow_permit(self),
+                besides: others(self),
+                around: Arc::new(move || {
+                    around.note("looks around");
+                    Some(Things { app: "Mail".into(), elements: vec![archive()], ..Things::default() })
+                }),
+                eyes: Box::new(move |order| eyes.note(format!("eyes {order:?}"))),
+            }
+        }
+
         fn make(&self) -> Make {
             let world = self.clone();
             Box::new(move |choices, lines| {
@@ -675,9 +736,13 @@ mod tests {
     impl Screen for Fake {
         fn warm(&mut self) {}
         fn look(&mut self) {
-            self.1.as_ref().expect("a line")(eye_core::News::Seen(Sight::Same));
+            self.1.as_ref().expect("a line")(eye_core::News::Seen(eye_core::Sight::Same));
         }
         fn forget(&mut self) {}
+    }
+
+    fn archive() -> Thing {
+        Thing { id: 7, role: "button".into(), label: "Archive".into(), enabled: true, ..Thing::default() }
     }
 
     struct Eye {
@@ -695,7 +760,7 @@ mod tests {
                     let _ = send.send(state);
                 }
             });
-            Eye { joined: Joined::new(tell, choices, world.make(), slow_permit(&world), others(&world)), world, states }
+            Eye { joined: Joined::new(tell, choices, world.behind(world.make())), world, states }
         }
 
         fn with(provider: &str) -> Eye {
@@ -880,6 +945,24 @@ mod tests {
         assert_eq!((eye.world.count("may click true"), eye.world.count("may click false")), (1, 1));
     }
 
+    /// Also before an AI is chosen: the small window works then too.
+    #[test]
+    fn the_eyes_and_what_is_around_need_no_conversation() {
+        let world = World::default();
+        let (send, news) = channel();
+        let tell: Tell<News> = Arc::new(move |news| drop(send.send(news)));
+        let joined = Joined::new(tell, Choices::default(), world.behind(world.make()));
+        joined.act(Act::Eyes(service::Order::Start));
+        joined.act(Act::LookAround(3));
+        world.wait_for("eyes Start");
+        let Ok(News::Around { id: 3, things: Some(things) }) = news.recv_timeout(Duration::from_secs(5)) else {
+            panic!("it does not tell what is around")
+        };
+        assert_eq!(things.elements, [archive()]);
+        joined.act(Act::Press(archive()));
+        assert_eq!(world.count("made claude "), 0);
+    }
+
     #[test]
     fn an_ai_that_is_gone_is_said() {
         let eye = Eye::with("gone");
@@ -937,7 +1020,7 @@ mod tests {
             Some((parts, choices.provider.clone()?))
         });
         let choices = Choices { provider: Some("claude".into()), ..Choices::default() };
-        let joined = Joined::new(tell, choices, make, slow_permit(&world), others(&world));
+        let joined = Joined::new(tell, choices, world.behind(make));
         let eye = Eye { world, joined, states };
         eye.until(|state| state.problem.as_deref() == Some(strength::TOO_WEAK) && !state.hears);
         eye.joined.act(Act::Retry);

@@ -248,15 +248,22 @@ public struct Thing: Sendable, Equatable, Decodable {
 
 /// What can be clicked in the app in front.
 public struct Things: Sendable, Equatable, Decodable {
+    public struct Picture: Sendable, Equatable, Decodable {
+        public var w: Double, h: Double
+        public init(w: Double, h: Double) { (self.w, self.h) = (w, h) }
+    }
+
     public var app: String
     public var window: String?
     public var elements: [Thing]
+    /// How large the picture is in whose pixels they are.
+    public var picture: Picture?
     /// The app was so slow, or has so much, that there may be more.
     private var partial: Bool?
     var isPartial: Bool { partial == true || elements.count >= 250 }
 
-    public init(app: String, window: String? = nil, elements: [Thing]) {
-        (self.app, self.window, self.elements) = (app, window, elements)
+    public init(app: String, window: String? = nil, elements: [Thing], picture: Picture? = nil) {
+        (self.app, self.window, self.elements, self.picture) = (app, window, elements, picture)
     }
 
     /// The field that has the keyboard. The engine calls more than that focused: the chosen tab of a browser too.

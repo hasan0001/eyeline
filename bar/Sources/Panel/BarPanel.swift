@@ -211,6 +211,24 @@ import SwiftUI
     /// Whether it follows only the voice it has learnt. Nil when it has learnt none.
     public var myVoice: () -> (isOn: Bool, toggle: () -> Void)? = { nil }
 
+    /// Clicking with the eyes, for whoever wants it.
+    public struct Eyes {
+        let isOn: Bool, knows: Bool
+        let toggle: () -> Void, teach: () -> Void, forget: () -> Void
+        let camera: () -> Choice
+
+        /// `knows`: it has learnt their eyes. `teach`: they show it their eyes again. `forget`: what it knows of them is deleted.
+        /// `camera`: the cameras to choose from. It is only asked when somebody points at them.
+        public init(
+            isOn: Bool, knows: Bool, toggle: @escaping () -> Void, teach: @escaping () -> Void, forget: @escaping () -> Void,
+            camera: @escaping () -> Choice
+        ) {
+            (self.isOn, self.knows, self.toggle, self.teach, self.forget, self.camera) = (isOn, knows, toggle, teach, forget, camera)
+        }
+    }
+
+    public var eyes: () -> Eyes? = { nil }
+
     func menu() -> NSMenu {
         let menu = NSMenu()
         func add(_ name: String, isOn: Bool = false, _ action: @escaping () -> Void) {
@@ -231,15 +249,26 @@ import SwiftUI
         add("Work without asking", isOn: model.state.worksAlone) { [model] in model.toggleWorksAlone() }
         if model.actions.hasLearnt { add("Forget what you have learnt") { [model] in model.actions.forgetHabits() } }
         add("Move to the top centre") { [weak self] in self?.goHome() }
+        if let eyes = eyes() {
+            menu.addItem(.separator())
+            add("Click with my eyes", isOn: eyes.isOn, eyes.toggle)
+            if eyes.knows {
+                add("Teach it my eyes again...", eyes.teach)
+                add("Forget my eyes", eyes.forget)
+            }
+            let more = NSMenuItem(title: "Camera", action: nil, keyEquivalent: "")
+            more.submenu = LateMenu {
+                let camera = eyes.camera()
+                if camera.all.isEmpty { $0.addItem(NSMenuItem(title: "No camera is connected", action: nil, keyEquivalent: "")) }
+                Self.list(camera, in: $0)
+            }
+            menu.addItem(more)
+        }
         menu.addItem(.separator())
         let choices = choices()
         for choice in choices {
             let more = NSMenuItem(title: choice.name, action: nil, keyEquivalent: ""), list = NSMenu()
-            for (index, name) in choice.all.enumerated() {
-                let item = Item(name) { if index != choice.chosen { choice.choose(index) } }
-                item.state = index == choice.chosen ? .on : .off
-                list.addItem(item)
-            }
+            Self.list(choice, in: list)
             if let open = choice.more {
                 if !choice.all.isEmpty { list.addItem(.separator()) }
                 list.addItem(Item("More...", open))
@@ -252,6 +281,14 @@ import SwiftUI
         if let page { add("Eyeline's window...", page) }
         add("Quit Eyeline") { [model] in model.actions.quit() }
         return menu
+    }
+
+    private static func list(_ choice: Choice, in menu: NSMenu) {
+        for (index, name) in choice.all.enumerated() {
+            let item = Item(name) { if index != choice.chosen { choice.choose(index) } }
+            item.state = index == choice.chosen ? .on : .off
+            menu.addItem(item)
+        }
     }
 
     /// How much they have used it, how full their plan is, and what makes it less.
@@ -354,6 +391,24 @@ import SwiftUI
     private func move(to orb: CGRect) {
         self.orb = orb
         arrange()
+    }
+}
+
+/// A menu that is made when somebody points at it.
+private final class LateMenu: NSMenu, NSMenuDelegate {
+    private let fill: (NSMenu) -> Void
+
+    init(_ fill: @escaping (NSMenu) -> Void) {
+        self.fill = fill
+        super.init(title: "")
+        delegate = self
+    }
+
+    required init(coder: NSCoder) { fatalError("made in code only") }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        fill(menu)
     }
 }
 

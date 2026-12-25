@@ -45,6 +45,7 @@ import Sound
         eye.panel.show()
         self.eye = eye
         eye.conversation.begin(isMuted: CommandLine.arguments.contains("--muted"))
+        if CommandLine.arguments.contains("--teach-eyes") { eye.looking.begin() }
         Task {
             try? await Task.sleep(for: Self.asksModelsAfter)
             catalogue.askModels(of: mind)

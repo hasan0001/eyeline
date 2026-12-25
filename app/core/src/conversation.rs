@@ -5,7 +5,7 @@ use crate::aside;
 use crate::draft::Draft;
 use crate::ending::Ending;
 use crate::habits::Habits;
-use crate::hands::{Folder, Halt, Handled, Hands, Known, Outcome, Screen, Sight, Things};
+use crate::hands::{Folder, Halt, Handled, Hands, Known, Outcome, Screen, Sight, Thing, Things};
 use crate::reactions::{Event, Reactions, Sentence, is_looking};
 use crate::reflexes::Moment;
 use crate::sentences::Sentences;
@@ -111,6 +111,10 @@ pub enum News {
     OthersListen(bool),
     /// The person's switch "Only my voice", the other way round.
     HearsAnybody(bool),
+    /// What their eyes rest on now, when a camera follows them. "Click this" and "what is this" mean that.
+    LooksAt(Option<Thing>),
+    /// They have clicked it with their eyes.
+    Press(Thing),
     /// Stop speaking and stop what the AI does now.
     Stop,
     /// End this task in the background, and let everything else go on.
@@ -468,6 +472,8 @@ impl Conversation {
                 self.hears_anybody = on;
                 self.ears.set_hears_anybody(on);
             }
+            News::LooksAt(thing) => self.with_hands(|hands| hands.looks_at(thing)),
+            News::Press(thing) => self.with_hands(|hands| hands.press(&thing)),
             News::Stop => self.stop(false),
             News::StopTask(id) => self.stop_task(id),
             News::ForgetHabits => {

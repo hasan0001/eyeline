@@ -28,6 +28,8 @@ pub enum Spot {
     One(usize),
     /// Where one gets the AI of that number.
     Get(usize),
+    /// Opens the list of the cameras.
+    Cameras,
     Back,
     Go,
 }
@@ -41,7 +43,7 @@ pub struct Touch {
 
 impl Touch {
     /// How much stronger or weaker the ground of a button is because of it.
-    fn on(&self, spot: Spot) -> f32 {
+    pub fn on(&self, spot: Spot) -> f32 {
         match self.over == Some(spot) {
             true if self.pressed => 0.2,
             true => 0.1,
@@ -63,13 +65,18 @@ pub fn ground((width, height): (f64, f64), radius: f64, look: Look, cover: f32, 
     canvas
 }
 
-/// A button as wide as `rect`, with round ends.
+/// A button as wide as `rect`, with round ends. A main one that cannot be pressed has no ground, so that its name can be read.
 pub fn button(canvas: &mut Canvas, rect: Rect, name: &str, strong: bool, look: Look, touched: f32, enabled: bool) {
+    let name = lay(name, Font::strong(if rect.height > 40.0 { 16.0 } else { 13.0 }), None);
+    if strong && !enabled {
+        canvas.edge(rect, rect.height / 2.0, look.edge);
+        return canvas.label(&name, rect, look.quiet);
+    }
     let part = if enabled { 1.0 } else { 0.4 };
     let (ink, under) = if strong { (look.on_accent, look.accent) } else { (look.ink, look.ink) };
     let rest = if strong { 1.0 - touched } else { 0.1 + touched };
     canvas.round(rect, rect.height / 2.0, fade(under, rest * part));
-    canvas.label(&lay(name, Font::strong(13.0), None), rect, fade(ink, part));
+    canvas.label(&name, rect, fade(ink, part));
 }
 
 /// A word or two about what goes on, and the button that ends it.

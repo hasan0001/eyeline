@@ -30,6 +30,11 @@ impl Canvas {
         Transform::from_scale(self.dots as f32, self.dots as f32)
     }
 
+    /// All of it in this colour, whatever was there.
+    pub fn wash(&mut self, colour: Color) {
+        self.picture.fill(colour);
+    }
+
     pub fn fill(&mut self, path: &Path, colour: Color) {
         self.fill_with(path, Shader::SolidColor(colour));
     }

@@ -1,0 +1,34 @@
+[package]
+name = "eye-gaze"
+version.workspace = true
+license = "MIT"
+rust-version = "1.94"
+edition.workspace = true
+
+[dependencies]
+parts = { path = "../parts" }
+eye-runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Runs the face model. The same version and the same library as the ears.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
+# Most webcams send a large picture as a JPEG.
+zune-jpeg = "0.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+# DirectShow, where webcams and the cameras of programs are in one list.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Security_Authorization_AppCapabilityAccess",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_DirectShow",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }
+windows-core = "0.62"

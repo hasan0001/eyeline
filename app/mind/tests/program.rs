@@ -58,6 +58,25 @@ esac
 done
 "#;
 
+/// Nobody is signed in to this one either. It opens its page when it is asked over the protocol, and lets in whoever has the
+/// file `account`. What it offers is what Antigravity 1.5.30 does.
+const AGENT_SIGNED_OUT: &str = r#"
+cd "${0%/*}"
+echo "$* $NO_BROWSER" >> words
+answer() { echo '{"jsonrpc":"2.0","id":'$id',"'$1'":'"$2"'}'; }
+while IFS= read -r line; do
+id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+case "$line" in
+*'"initialize"'*) answer result '{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{}}},"authMethods":[{"id":"oauth-personal","name":"Continue with Google"}]}' ;;
+*'"session/new"'*) if [ -e page ]; then answer result '{"sessionId":"S","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Gemini 4 Neon"},{"value":"claude-opus-5-5","name":"Claude Opus 5.5"}]},{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"}]}]}'
+    else answer error '{"code":-32000,"message":"Authentication required"}'; fi ;;
+*'"session/set_config_option"'*) answer result '{"configOptions":[]}' ;;
+*'"authenticate"'*'"oauth-personal"'*) if [ -e account ]; then echo opened > page; answer result '{}'
+    else answer error '{"code":-32000,"message":"This client is not for individuals.\\n\\nSet a variable."}'; fi ;;
+esac
+done
+"#;
+
 struct Home(PathBuf);
 
 impl Home {
@@ -121,9 +140,15 @@ fn lists_what_is_on_this_computer_first() {
     assert!(all[..missing].iter().any(|one| one.id == "opencode"));
     assert!(all[missing..].iter().all(|one| !one.installed));
     let ids: Vec<_> = all.iter().map(|one| one.id.as_str()).collect();
-    for id in ["claude", "codex", "opencode", "gemini", "copilot", "goose", "qwen", "kimi"] {
+    for id in ["claude", "codex", "opencode", "antigravity", "gemini", "copilot", "goose", "qwen", "kimi"] {
         assert!(ids.contains(&id), "{id}");
     }
+    // What there is to get for it, until it is there.
+    let name = |all: &[Provider]| all.iter().find(|one| one.id == "antigravity").unwrap().name.clone();
+    assert_eq!(name(&all), "Antigravity CLI");
+    home.install(".local/bin/agy", "exit 1");
+    let with_it: Vec<Provider> = serde_json::from_slice(&home.output(&["list"]).stdout).unwrap();
+    assert_eq!(name(&with_it), "Antigravity");
     assert!(all.iter().all(|one| !one.models.is_empty() && one.site.starts_with("https://") && !one.login.is_empty()));
     let opencode = all.iter().find(|one| one.id == "opencode").unwrap();
     assert_eq!((opencode.models[0].id.as_str(), opencode.models[0].name.as_str()), ("", "What is set in OpenCode"));
@@ -257,6 +282,49 @@ fn one_word_signs_in_and_then_it_starts() {
     );
     let words = |order: Order| serde_json::to_string(&order).unwrap();
     assert_eq!([words(Order::SignIn), words(Order::CancelSignIn)], [r#""sign_in""#, r#""cancel_sign_in""#]);
+}
+
+#[test]
+fn one_word_signs_in_to_what_is_googles_too() {
+    let home = Home::new();
+    let folder = home.install(".local/bin/agy", AGENT_SIGNED_OUT);
+    let set = "What is set in Antigravity";
+    assert_eq!(home.models("antigravity"), pairs(&[("", set)]), "nobody is signed in, and no page opens for that");
+    assert!(!folder.join("page").exists());
+
+    fs::write(folder.join("account"), "").unwrap();
+    let mut antigravity = Conversation::with(&home, "antigravity", &[]);
+    antigravity.order(&Order::Start);
+    assert_eq!(antigravity.thought(), Thought::SignedOut);
+    antigravity.order(&Order::SignIn);
+    assert_eq!(antigravity.thought(), Thought::SignedIn(true));
+    antigravity.order(&Order::Start);
+    assert_eq!(antigravity.thought(), Thought::Ready);
+    let theirs = [("", set), ("gemini-4-neon", "Gemini 4 Neon"), ("claude-opus-5-5", "Claude Opus 5.5")];
+    assert_eq!(home.models("antigravity"), pairs(&theirs));
+    let words = fs::read_to_string(folder.join("words")).unwrap();
+    assert!(words.lines().all(|line| line == "acp "), "{words}");
+}
+
+/// Since June 2026 Gemini is only for companies.
+#[test]
+fn whoever_google_does_not_let_in_reads_what_else_there_is() {
+    let home = Home::new();
+    let folder = home.install(".local/bin/gemini", AGENT_SIGNED_OUT);
+    let mut gemini = Conversation::with(&home, "gemini", &[]);
+    gemini.order(&Order::Start);
+    assert_eq!(gemini.thought(), Thought::SignedOut);
+    gemini.order(&Order::SignIn);
+    let why = "Gemini says: This client is not for individuals.\n\
+        Google lets only companies in there. With an account of your own, choose Antigravity.";
+    assert_eq!(gemini.thought(), Thought::Failed(why.into()));
+    // And they can try again.
+    gemini.order(&Order::Start);
+    assert_eq!(gemini.thought(), Thought::SignedOut);
+    // Gemini opens its page by itself when it is asked for its models, unless it is told not to.
+    home.models("gemini");
+    let words = fs::read_to_string(folder.join("words")).unwrap();
+    assert_eq!(words.lines().collect::<Vec<_>>(), ["--acp ", "--acp ", "--acp ", "--acp true"]);
 }
 
 #[test]

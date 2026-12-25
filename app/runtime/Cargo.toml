@@ -1,0 +1,10 @@
+[package]
+name = "eye-runtime"
+version.workspace = true
+license = "MIT"
+rust-version = "1.94"
+edition.workspace = true
+
+[dependencies]
+# Runs the models. Its library is not part of the build: it lies beside them.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }

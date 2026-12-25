@@ -55,6 +55,7 @@ pub fn run(store: Store, start: impl FnOnce(Tell<News>) -> Rest) -> Result<(), S
         wants_keys: None,
         finger: None,
         is_right: false,
+        is_dark: false,
         problem: None,
     };
     events.run_app(&mut program).map_err(|error| error.to_string())?;
@@ -80,6 +81,8 @@ struct Program {
     finger: Option<u64>,
     /// The person holds the right button on the orb.
     is_right: bool,
+    /// The main screen is dark while it learns their eyes. Esc ends that, wherever the keyboard is.
+    is_dark: bool,
     problem: Option<String>,
 }
 
@@ -94,7 +97,13 @@ struct Drawn {
 
 impl Program {
     fn surroundings(events: &ActiveEventLoop) -> Surroundings {
-        Surroundings { screens: system::screens(events), taste: system::taste(), double: system::double_click() }
+        Surroundings {
+            screens: system::screens(events),
+            taste: system::taste(),
+            double: system::double_click(),
+            high: system::height().filter(|high| (10.0..=100.0).contains(high)),
+            is_wayland: system::is_wayland(),
+        }
     }
 
     fn piece(&self, id: WindowId) -> Option<Piece> {
@@ -211,6 +220,8 @@ impl Program {
                         let there = self.panes.values_mut().filter(|drawn| drawn.shown.is_some());
                         there.for_each(|drawn| drawn.pane.forward());
                     }
+                    Wish::Chime(chime) => chime.play(),
+                    Wish::CameraSettings => system::camera_settings(),
                     Wish::Providers => {
                         let tell = self.tell.clone();
                         providers::look_for(Arc::new(move |list| tell(News::Providers(list))));
@@ -233,8 +244,7 @@ impl Program {
         let Some(panel) = &mut self.panel else { return };
         let calm = panel.taste().calm;
         // Whoever wants to type does not wait, and whoever has sent something looks at the eye.
-        let at_once =
-            |piece| calm || matches!(piece, Piece::Menu | Piece::Submenu | Piece::Hand | Piece::Start | Piece::Field);
+        let at_once = |piece| calm || !matches!(piece, Piece::Orb | Piece::Pill | Piece::Card | Piece::Caption);
         let mut scene = panel.scene(now);
         if system::MENU_IS_BELOW
             && let Some(menu) = scene.iter().find(|shown| shown.piece == Piece::Menu).map(|shown| shown.rect)
@@ -243,6 +253,7 @@ impl Program {
             let waits = [Piece::Pill, Piece::Card, Piece::Caption];
             scene.retain(|shown| !waits.contains(&shown.piece) || shown.rect.shares(&menu) == 0.0);
         }
+        let is_dark = scene.iter().any(|shown| shown.piece == Piece::Lesson);
         self.stage.set(scene, at_once, now);
         let sight = self.stage.sight(now);
         for shown in &sight {
@@ -273,6 +284,11 @@ impl Program {
                 self.pointers.remove(piece);
                 self.wants_keys = self.wants_keys.filter(|(wants, _)| wants != piece);
             }
+        }
+        if is_dark != self.is_dark {
+            self.is_dark = is_dark;
+            let tell = self.tell.clone();
+            system::hold_escape(is_dark.then(|| -> Tell<()> { Arc::new(move |()| tell(News::Escape)) }));
         }
         for piece in [Piece::Field, Piece::Start] {
             let cursor = if panel.is_over_line() { CursorIcon::Text } else { CursorIcon::Default };
@@ -410,8 +426,8 @@ impl ApplicationHandler<News> for Program {
                 }
             }
             WindowEvent::CloseRequested => {
-                if let (Piece::Start, Some(panel)) = (piece, &mut self.panel) {
-                    panel.close_start();
+                if let Some(panel) = &mut self.panel {
+                    panel.close(piece);
                 }
             }
             WindowEvent::RedrawRequested => {

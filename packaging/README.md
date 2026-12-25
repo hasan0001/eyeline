@@ -21,6 +21,7 @@ makers and its licence. From these and the list of Rust crates it writes `LICENS
 |---|---|---|
 | `ears-new` | the ears: Parakeet Ultra in the format of ONNX Runtime | see its README |
 | `who` | whose voice it is, in two steps: `python3 -I app/sound/round-voice.py voxceleb_resnet34_LM.onnx ROUND.onnx`, then `check-voice --lighten RUNTIME ROUND.onnx models/who` | huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM |
+| `face` | where the eyes are, for clicking with them: `python3 -I app/gaze/face-model.py face_landmarker.task models/face` | storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task (3.8 MB, Apache 2.0) |
 | `runtime/*` | the library of ONNX Runtime 1.32.0 for each system, with its `LICENSE` and `ThirdPartyNotices.txt` | github.com/microsoft/onnxruntime/releases |
 | `runtime/windows-x64` | also `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll` and `vcruntime140_1.dll`, 14.40 or later | see below |
 
@@ -40,6 +41,7 @@ On 2026-12-23, in MB:
 | The ears | 588 | 673 |
 | The voice | 57 | 67 |
 | Whose voice it is | 25 | 27 |
+| Where the eyes are | 2 | 3 |
 | ONNX Runtime | 7 to 13 | 21 to 35 |
 | The three programs | 8 | 17 to 20 |
 | **All of it** | **682** (Windows), **688 to 690** (Linux) | **about 800** |

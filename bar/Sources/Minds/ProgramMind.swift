@@ -27,6 +27,8 @@ import Foundation
     private var early: [Message] = []
     /// The person may not have finished their sentence.
     private var isHolding = false
+    /// Waits for the end of the page on which they sign in.
+    private var page: CheckedContinuation<Bool, Never>?
 
     private enum Asked {
         /// May it hear the beginning of a sentence?
@@ -96,6 +98,25 @@ import Foundation
 
     public func stopTask(_ id: String) { order(["stop_task": id]) }
 
+    public func signIn() async -> Bool {
+        close(false)
+        guard child != nil else { return false }
+        return await withCheckedContinuation {
+            page = $0
+            order("sign_in")
+        }
+    }
+
+    public func cancelSignIn() {
+        if page != nil { order("cancel_sign_in") }
+        close(false)
+    }
+
+    private func close(_ isIn: Bool) {
+        page?.resume(returning: isIn)
+        page = nil
+    }
+
     /// Whether its hands can wait it says itself, which takes a moment, but this has to be answered at once. So the first
     /// time the answer is no, and from then on it is what it said the last time. Should that have changed, `tell` still keeps
     /// back what it is told until `release`: nothing is ever done before the end of the sentence.
@@ -122,6 +143,7 @@ import Foundation
         child = nil
         (isReady, isAnswering, isHolding, canWait) = (false, false, false, false)
         (asked, early) = ([], [])
+        close(false)
     }
 
     private func tellEarly() {
@@ -160,9 +182,11 @@ import Foundation
             think(.plan(windows))
         case "asked_no_more": think(.askedNoMore(id: text))
         case "failed":
-            // It goes on running, and `start` lets it try again.
-            (isReady, isAnswering, isHolding, canWait, early) = (false, false, false, false, [])
-            think(.failed(text))
+            fall(.failed(text))
+            // With the reason why they are not signed in, which says more than that they are not.
+            close(false)
+        case "signed_out": fall(.signedOut)
+        case "signed_in": close(more as? Bool ?? false)
         case _ where asked.contains(.fence): break
         case "saying": think(.saying(text))
         case "doing": think(.doing(text))
@@ -175,6 +199,12 @@ import Foundation
             think(.done)
         default: break
         }
+    }
+
+    /// It goes on running, and `start` lets it try again.
+    private func fall(_ why: Thought) {
+        (isReady, isAnswering, isHolding, canWait, early) = (false, false, false, false, [])
+        think(why)
     }
 
     private func end() {

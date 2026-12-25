@@ -30,7 +30,7 @@ pub mod words;
 
 pub use conversation::{Conversation, News, Parts};
 pub use engine::{Engine, EngineHands, EngineScreen};
-pub use hands::{Deed, Folder, Halt, Handled, Hands, Known, Outcome, Screen, Sight, Thing, Things};
+pub use hands::{Deed, Extent, Folder, Halt, Handled, Hands, Known, Outcome, Screen, Sight, Thing, Things};
 pub use owner::Owner;
 pub use state::{BarState, Mode, Question};
 pub use system::System;

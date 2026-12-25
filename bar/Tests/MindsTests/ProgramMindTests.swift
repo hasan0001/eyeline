@@ -167,6 +167,45 @@ import Testing
         #expect(mind.starts == 1)
     }
 
+    @Test func oneClickSignsInAndThenItStarts() async throws {
+        let mind = try StandIn(
+            #"""
+            '"start"') if [ -e page ]; then say '"ready"'; else say '"signed_out"'; fi ;;
+            '"sign_in"') if [ -e account ]; then touch page; say '{"signed_in":true}'
+                elif [ -e company ]; then say '{"failed":"Gemini says: Only for companies."}'
+                else touch company; say '{"signed_in":false}'; fi ;;
+            """#)
+        #expect(await !mind.mind.signIn(), "it does not run yet")
+        mind.mind.start()
+        try await mind.until(.signedOut)
+        #expect(await !mind.mind.signIn())
+        #expect(mind.thoughts == [.signedOut])
+        // Why it did not work comes before the end, so that nothing else is said about it.
+        #expect(await !mind.mind.signIn())
+        #expect(mind.thoughts == [.signedOut, .failed("Gemini says: Only for companies.")])
+        try Data().write(to: mind.folder.appending(path: "account"))
+        #expect(await mind.mind.signIn())
+        mind.mind.start()
+        try await mind.until(.ready)
+        #expect(mind.starts == 1)
+    }
+
+    @Test func whoeverCancelsThePageDoesNotWait() async throws {
+        let mind = try StandIn(#"'"start"') say '"signed_out"' ;;"#)
+        mind.mind.start()
+        try await mind.until(.signedOut)
+        // That nothing is open is no reason to close it.
+        mind.mind.cancelSignIn()
+        for ends in [mind.mind.cancelSignIn, mind.mind.stop] {
+            Task {
+                try? await Task.sleep(for: .milliseconds(100))
+                ends()
+            }
+            #expect(await !mind.mind.signIn())
+        }
+        #expect(mind.said == ["start", "sign_in", "cancel_sign_in", "sign_in"])
+    }
+
     @Test func oneThatStopsByItselfIsStartedAnew() async throws {
         let mind = try StandIn(
             #"""

@@ -742,7 +742,9 @@ version = "0.3.0"
 dependencies = [
  "arboard",
  "cosmic-text",
+ "cpal",
  "eye-core",
+ "eye-gaze",
  "eye-mind",
  "eye-sound",
  "eyeline-voice",
@@ -778,6 +780,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "eye-gaze"
+version = "0.3.0"
+dependencies = [
+ "eye-runtime",
+ "libc",
+ "ort",
+ "parts",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-core",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "eye-mind"
 version = "0.3.0"
 dependencies = [
@@ -789,11 +806,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "eye-runtime"
+version = "0.3.0"
+dependencies = [
+ "ort",
+]
+
+[[package]]
 name = "eye-sound"
 version = "0.3.0"
 dependencies = [
  "cpal",
  "eye-core",
+ "eye-runtime",
  "eyeline-voice",
  "memmap2",
  "ort",
@@ -3528,3 +3553,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zune-core"
+version = "0.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15"
+dependencies = [
+ "zune-core",
+]

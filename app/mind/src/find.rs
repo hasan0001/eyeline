@@ -105,6 +105,7 @@ fn usual() -> Vec<PathBuf> {
         let known = |name: &str, at: &str| env::var_os(name).map(|folder| Path::new(&folder).join(at));
         all.extend(known("APPDATA", "npm"));
         all.extend(known("LOCALAPPDATA", "Programs\\OpenAI\\Codex\\bin"));
+        all.extend(known("LOCALAPPDATA", "agy\\bin"));
         all.extend(known("LOCALAPPDATA", "Microsoft\\WinGet\\Links"));
         all.extend(known("LOCALAPPDATA", "pnpm"));
         all.extend(known("LOCALAPPDATA", "Volta\\bin"));

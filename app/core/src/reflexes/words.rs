@@ -111,6 +111,10 @@ pub const VAGUE: &[&str] = &[
     "second", "third", "last", "next", "other", "2nd", "3rd", "1st", "button", "link", "another", "right", "left",
     "through", "around",
 ];
+/// After "click", while a camera follows their eyes. "One" is heard as a number.
+pub const POINTING: &[&str] = &["this", "that", "it", "here", "there", "one", "1"];
+/// The same in any sentence. "It" and "there" mostly mean nothing that can be seen.
+const SHOWS: &[&str] = &["this", "that", "these", "those", "here"];
 #[rustfmt::skip]
 pub const VERBS: &[&str] = &[
     "open", "launch", "switch", "go", "click", "press", "tap", "hit", "scroll", "type", "write", "copy", "paste", "undo",
@@ -162,6 +166,12 @@ const EVERYDAY: &[&str] = &[
     "files", "videos", "camera", "store", "paint", "terminal", "explorer", "word", "teams", "people", "movies", "documents", "software",
     "writer", "boxes", "characters", "fonts", "logs", "disks", "web",
 ];
+
+/// It can be about what they look at: "What is this?"
+pub fn points(text: &str) -> bool {
+    let text = text.to_lowercase();
+    text.split(|letter: char| !letter.is_alphabetic()).any(|word| SHOWS.contains(&word))
+}
 
 /// It asks for something to be done in an app, so that the AI will want to know what can be used there.
 pub fn wants_hands(text: &str) -> bool {

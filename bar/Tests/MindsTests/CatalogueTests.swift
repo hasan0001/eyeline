@@ -48,7 +48,7 @@ private final class Settings: UserDefaults {
         let claude = try ai("claude", "auth status", #"{"loggedIn": true, "authMethod": "claude.ai"}"#)
         let claudeOut = try ai("claude-out", "auth status", #"{"loggedIn": false}"#)
         func other(_ mind: String, _ claude: URL?, _ codex: URL?) async -> String? {
-            await Catalogue(program: nil, places: { $0 == "claude" ? claude : codex }).ready(besides: mind)?.name
+            await Catalogue(program: nil, places: { ["claude": claude, "codex": codex][$0] ?? nil }).ready(besides: mind)?.name
         }
         #expect(await other("claude", claudeOut, isIn) == "ChatGPT")
         #expect(await other("claude", claudeOut, isOut) == nil)
@@ -56,6 +56,18 @@ private final class Settings: UserDefaults {
         #expect(await other("codex", claudeOut, isOut) == nil)
         #expect(await other("opencode", claudeOut, isIn) == "ChatGPT")
         #expect(await other("claude", nil, nil) == nil)
+
+        // Antigravity is only known once `eyeline-mind` has answered.
+        let agy = try ai("agy", "login --status", ""), agyOut = try ai("agy-out", "login --status", "", end: 1)
+        let list = #"[{"id":"antigravity","name":"Antigravity","installed":true,"site":"","login":"","models":[]}]"#
+        let mind = try standIn("eyeline-mind", in: folder, script: "echo '\(list)'")
+        for (program, name) in [(agy, "Antigravity"), (agyOut, nil)] {
+            let catalogue = Catalogue(program: mind, places: { $0 == "agy" ? program : nil })
+            #expect(await catalogue.ready(besides: "claude") == nil)
+            try await answer(of: catalogue) { catalogue.look() }
+            #expect(await catalogue.ready(besides: "claude")?.name == name)
+            #expect(await catalogue.ready(besides: "antigravity") == nil)
+        }
     }
 
     @Test func theProgramOfTheAISignsIn() async throws {
@@ -69,13 +81,13 @@ private final class Settings: UserDefaults {
         let start = ContinuousClock.now
         #expect(await !login.open(waits, []))
         #expect(ContinuousClock.now - start > .milliseconds(350))
+        let long = SignIn(limit: .seconds(60))
         Task {
             try await Task.sleep(for: .milliseconds(100))
-            login.cancel()
+            long.cancel()
         }
-        let again = ContinuousClock.now
-        #expect(await !login.open(waits, []))
-        #expect(ContinuousClock.now - again < .milliseconds(350))
+        #expect(await !long.open(waits, []))
+        #expect(ContinuousClock.now - start < .seconds(30), "whoever cancels does not wait")
     }
 
     @Test func knowsWhatTheProgramSays() async throws {

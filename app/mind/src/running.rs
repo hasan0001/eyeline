@@ -15,6 +15,8 @@ pub(crate) enum Event {
     Ready(String, String),
     /// The page where the person signs in is over, and whether they have.
     SignedIn(bool),
+    /// The same when they have not, and the AI's program has said why.
+    TurnedAway(String),
     /// Nobody needs the mind any more.
     Over,
 }
@@ -27,6 +29,7 @@ pub(crate) trait Adapter {
     fn ended(&mut self);
     fn ready(&mut self, _id: &str, _said: &str) {}
     fn signed_in(&mut self, _is_in: bool) {}
+    fn turned_away(&mut self, _why: &str) {}
     /// How long it waits for an answer of the program. When that time comes, `late` is called.
     fn limit(&self) -> Option<Instant> {
         None
@@ -62,6 +65,7 @@ impl Running {
                     Ok(Event::Ended(life)) if life.goes_on() => adapter.ended(),
                     Ok(Event::Ready(id, said)) => adapter.ready(&id, &said),
                     Ok(Event::SignedIn(is_in)) => adapter.signed_in(is_in),
+                    Ok(Event::TurnedAway(why)) => adapter.turned_away(&why),
                     Ok(Event::Said(..) | Event::Ended(_)) => {}
                     Err(RecvTimeoutError::Timeout) if adapter.limit().is_some_and(|limit| limit <= Instant::now()) => {
                         adapter.late();

@@ -22,6 +22,9 @@ pub struct Kept {
     /// The top left of the screen that the eye was on, in the desktop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<(f64, f64)>,
+    /// The camera that the person has chosen for clicking with the eyes, by its id. Whether that is on is not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
     /// What a newer Eyeline has written. It stays there.
     #[serde(flatten)]
     rest: Map<String, Value>,
@@ -34,7 +37,8 @@ fn yes() -> bool {
 impl Default for Kept {
     fn default() -> Kept {
         let choices = Choices::default();
-        Kept { choices, captions: true, knows_alone: false, asked_click: false, screen: None, rest: Map::new() }
+        let (captions, rest) = (true, Map::new());
+        Kept { choices, captions, knows_alone: false, asked_click: false, screen: None, camera: None, rest }
     }
 }
 
@@ -97,6 +101,7 @@ mod tests {
         kept.choices.provider = Some("claude".into());
         kept.choices.models.insert("claude".into(), "claude-opus-5-6".into());
         kept.choices.place = Some((734.0, 46.0));
+        kept.camera = Some("usb".into());
         store.write(&kept).expect("it can be written");
         assert_eq!(store.read(), kept);
         // Every part reads the same file.

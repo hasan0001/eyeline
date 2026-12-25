@@ -141,7 +141,8 @@ fn sees_what_can_be_clicked() {
     let (mut hands, news) = engine.hands(System::Mac);
     hands.look(7);
     let archive = crate::Thing { x: 554.0, y: 85.0, w: 80.0, h: 26.0, ..thing(17, "button", "Archive") };
-    let things = Things { app: text("Mail"), elements: vec![archive], ..Things::default() };
+    let picture = Some(crate::Extent { w: 1280.0, h: 720.0 });
+    let things = Things { app: text("Mail"), elements: vec![archive], picture, ..Things::default() };
     assert_eq!(news.next(), News::Things { id: 7, things: Some(things) });
     let asked = &engine.asked()[0];
     assert_eq!(asked.line, "GET /elements?preset=claude");

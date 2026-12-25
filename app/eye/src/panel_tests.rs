@@ -19,7 +19,8 @@ fn laptop() -> Screen {
 }
 
 fn around() -> Surroundings {
-    Surroundings { screens: vec![laptop()], taste: Taste::default(), double: MS(500) }
+    let (screens, taste) = (vec![laptop()], Taste::default());
+    Surroundings { screens, taste, double: MS(500), high: Some(21.0), is_wayland: false }
 }
 
 fn kept() -> Kept {
@@ -118,12 +119,7 @@ impl Fixture {
     }
 
     fn words(&mut self) -> String {
-        menu::words(&menu::entries(
-            &self.panel.state,
-            &self.panel.kept.choices,
-            self.panel.kept.captions,
-            &self.panel.providers,
-        ))
+        menu::words(&self.panel.entries())
     }
 
     fn type_text(&mut self, text: &str) {

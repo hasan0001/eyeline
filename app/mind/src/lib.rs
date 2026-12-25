@@ -18,6 +18,7 @@ mod past;
 mod running;
 mod sight;
 mod system;
+mod talk;
 mod tasks;
 #[cfg(all(test, unix))]
 mod testing;
@@ -89,22 +90,25 @@ pub fn signed_in(besides: &str) -> Option<Provider> {
 /// Every AI that Eyeline knows, those on this computer first. It only looks, and starts none of them.
 pub fn providers() -> Vec<Provider> {
     let places = Places::all();
-    let provider = |id: &str, name: &str, site: &str, login: String, models| Provider {
+    let provider = |id: &str, name: &str, site: &str, models| Provider {
         id: id.into(),
         name: name.into(),
         installed: places.find(id).is_some(),
         site: site.into(),
-        login,
+        login: agents::OPENS.into(),
         models,
     };
-    let login = || "Eyeline opens the page for that.".to_string();
     let mut all = vec![
-        provider("claude", "Claude", "https://claude.com/claude-code", login(), models::of_claude()),
-        provider("codex", "ChatGPT", "https://chatgpt.com/codex", login(), models::of_codex()),
+        provider("claude", "Claude", "https://claude.com/claude-code", models::of_claude()),
+        provider("codex", "ChatGPT", "https://chatgpt.com/codex", models::of_codex()),
     ];
     for agent in agents::all() {
+        let installed = program(&places, &agent).is_some();
         let login = agent.how_to_log_in(System::THIS);
-        all.push(provider(&agent.id, &agent.name, &agent.site, login, models::of_agent(&agent)));
+        let models = models::of_agent(&agent);
+        // Whoever has the app Antigravity would not know what else to get.
+        let name = agent.download.filter(|_| !installed).map_or(agent.name, Into::into);
+        all.push(Provider { id: agent.id, name, installed, site: agent.site, login, models });
     }
     all.sort_by_key(|one| !one.installed);
     all

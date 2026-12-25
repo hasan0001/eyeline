@@ -27,6 +27,8 @@ struct Reflexes {
     var things: Things?
     /// The folders found for a name, when somebody has searched.
     var folders: [String: [Folder]] = [:]
+    /// What their eyes rest on, when a camera follows them.
+    var lookedAt: Thing?
     /// How far it scrolled last, for "keep going".
     var lastScroll = 0
     /// Something was done a moment ago, by the bar or by the AI. "Undo that" can mean that, and only the AI knows how.
@@ -306,6 +308,15 @@ struct Reflexes {
         }
         let articles = said.prefix { Self.articles.contains($0) }.count
         (said, start) = (Array(said.dropFirst(articles)), start + articles)
+        // "Click", and they look at it. "Click this" is as clear, when nothing else follows.
+        if let lookedAt, articles == 0 {
+            let what = said.prefix { Self.pointing.contains($0) }.count
+            if said.dropFirst(what).allSatisfy(Self.tails.contains) {
+                // A webcam can be a button beside it, and this one would be hard to take back.
+                guard !Risky.isRisky(lookedAt.label), !Risky.sends(lookedAt.label) else { return .not(.ai) }
+                return .one(Self.click(lookedAt), end: start + said.count, from: what == 0 ? .pause : .breath)
+            }
+        }
         guard let things else { return .not(.needsThings) }
         guard !said.isEmpty else { return .not(.more) }
         guard !Self.vague.contains(said[0]) else { return .not(.ai) }
@@ -436,7 +447,8 @@ struct Reflexes {
         abs(a.x - b.x) <= b.w / 2 && abs(a.y - b.y) <= b.h / 2
     }
 
-    private static func click(_ thing: Thing) -> Reflex {
+    static func click(_ thing: Thing) -> Reflex {
+        guard !thing.label.isEmpty else { return Reflex(deed: .click(thing), doing: "Clicking", done: "clicked a \(thing.role) without a name") }
         let name = thing.label.count > 40 ? thing.label.prefix(38) + "…" : thing.label[...]
         return Reflex(deed: .click(thing), doing: "Clicking \(name)", done: "clicked “\(name)”")
     }
@@ -459,6 +471,10 @@ struct Reflexes {
         "tips", "phone", "tv", "podcasts", "games", "journal", "preview", "shortcuts", "numbers", "pages", "console", "chess", "dictionary", "calculator",
         "passwords", "settings", "zoom", "resolve", "motion", "things", "code", "cursor", "craft", "spark", "bear", "arc", "screenshot",
     ]
+    /// After "click". "One" is heard as a number.
+    private static let pointing: Set = ["this", "that", "it", "here", "there", "one", "1"]
+    /// In any sentence. "It" and "there" mostly mean nothing that can be seen.
+    static let shows: Set = ["this", "that", "these", "those", "here"]
     private static let presses: Set = ["press", "tap", "hit", "push", "hid"]
     private static let links: Set = ["and", "then", "them", "also"]
     static let tails: Set = ["please", "now", "for", "me", "thanks", "thank", "you", "quickly", "okay", "again"]

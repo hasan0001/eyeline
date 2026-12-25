@@ -1,14 +1,15 @@
 // Windows opens no black window beside the eye.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use eye::choices::Store;
+use eye::choices::{Kept, Store};
 use eye::hand::{ENGINE, Following, PAUSE};
-use eye::join::{Joined, Places, besides, permit, real};
+use eye::join::{Behind, Joined, Places, around, besides, eyes, permit, real};
 use eye::state::News;
 use eye::system::again;
 use eye::windows::{Rest, run};
 use eye::{pictures, pretend, strength};
-use parts::{Choices, Tell};
+use eye_gaze::service::Order;
+use parts::Tell;
 use std::fs::File;
 use std::path::Path;
 use std::process::ExitCode;
@@ -63,12 +64,12 @@ fn show() -> Result<(), String> {
         }
     }
     let store = Store::new(folder);
-    let choices = store.read().choices;
-    run(store, |tell| join(tell, choices, places))
+    let kept = store.read();
+    run(store, |tell| join(tell, kept, places))
 }
 
 /// The rest of the program behind the eye.
-fn join(tell: Tell<News>, choices: Choices, places: Places) -> Rest {
+fn join(tell: Tell<News>, kept: Kept, places: Places) -> Rest {
     let hands = tell.clone();
     if let Err(error) = again::listen(&places.home, tell.clone()) {
         eprintln!("A second start will not bring this eye forward: {error}");
@@ -76,7 +77,11 @@ fn join(tell: Tell<News>, choices: Choices, places: Places) -> Rest {
     let home = places.home.clone();
     let token = move || std::fs::read_to_string(home.join("token")).ok();
     let hand = Following::new(ENGINE.into(), token, PAUSE, Arc::new(move |hand| hands(News::Hand(hand))));
-    let joined = Joined::new(tell, choices, real(places), permit(), besides());
+    let mut eyes = eyes(&places, kept.camera, tell.clone());
+    // The menu has to know which cameras there are, and whether it knows the person's eyes. None goes on because of that.
+    eyes(Order::Look);
+    let behind = Behind { make: real(places), permit: permit(), besides: besides(), around: around(), eyes };
+    let joined = Joined::new(tell, kept.choices, behind);
     eye_sound::calls::watch(joined.others_listen());
     Rest { act: Box::new(move |act| joined.act(act)), hand: Some(hand) }
 }

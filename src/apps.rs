@@ -27,7 +27,7 @@ pub use os::app_of;
 #[cfg(windows)]
 pub use os::{
     Window, class, executable, frame, handle, is_out_of_reach, move_pointer, open, open_page, open_url, openable,
-    out_of_reach, pointer, popups, rect, sending, use_objects, wide, window_at, windows,
+    out_of_reach, pid_of, pointer, popups, rect, sending, use_objects, wide, window_at, windows,
 };
 #[cfg(target_os = "linux")]
 pub use os::{age, executable, open, open_url, openable, sending};

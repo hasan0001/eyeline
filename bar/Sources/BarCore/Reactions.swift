@@ -56,6 +56,8 @@ import Foundation
     var onAnswer: ((Sentence, Bool) -> Void)?
     /// For the person to hear.
     var onSay: ((String) -> Void)?
+    /// What their eyes rest on, when a camera follows them.
+    var lookedAt: () -> Thing? = { nil }
     /// What it does now, or has done a moment ago. Or empty.
     private(set) var doing = "" { didSet { if doing != oldValue { onChange?() } } }
     private(set) var sentence = Sentence()
@@ -248,7 +250,8 @@ import Foundation
     /// What can be used in the app in front, for an AI that would otherwise have to ask first, which takes it a second or two.
     /// Nothing when the sentence wants nothing done, or when the app is slow to answer.
     func controls(for text: String) async -> String {
-        guard Reflexes.wantsHands(text) else { return "" }
+        let eyes = meant(by: text)
+        guard Reflexes.wantsHands(text) else { return eyes }
         readApps()
         let front = Likeness.plain(hands.nameInFront ?? "")
         let named = reflexes.appsNamed(in: text).first { Likeness.plain($0) != front && !Habits.isVault($0) }
@@ -260,9 +263,18 @@ import Foundation
         }
         defer { limit.cancel() }
         let here = await look.value, there = await lookThere?.value
-        guard !Task.isCancelled else { return "" }
-        return (here.map(Self.inFront) ?? "") + (there.map { Self.elsewhere($0, than: here) } ?? "")
+        guard !Task.isCancelled else { return eyes }
+        return eyes + (here.map(Self.inFront) ?? "") + (there.map { Self.elsewhere($0, than: here) } ?? "")
     }
+
+    /// "What is this?" means what they look at.
+    private func meant(by text: String) -> String {
+        guard !Reflexes.shows.isDisjoint(with: text.lowercased().split { !$0.isLetter }.map(String.init)), let thing = lookedAt() else { return "" }
+        return "\n(\"This\" may be what their eyes rest on, as far as a webcam can tell: \(Self.line(thing)), at \(Int(thing.x)), \(Int(thing.y)).)"
+    }
+
+    /// They have clicked it with their eyes.
+    func press(_ thing: Thing) { run(Reflexes.click(thing), for: Sentence()) }
 
     private static func inFront(_ things: Things) -> String {
         let usable = things.elements.filter { $0.enabled && !($0.label.isEmpty && !$0.focused) }.prefix(mostControls)
@@ -371,6 +383,7 @@ import Foundation
         readApps()
         reflexes.hasActed = acted.map { .now - $0 < Self.actedFor } ?? false
         if .now - looked > Self.known { reflexes.things = nil }
+        reflexes.lookedAt = lookedAt()
         while true {
             let reading = reflexes.read(sentence.text, sentence.moment, from: sentence.read, after: sentence.last)
             guard let step = reading.steps.first, !sentence.refused, !sentence.failed else {

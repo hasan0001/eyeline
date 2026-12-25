@@ -5,17 +5,23 @@ use crate::canvas::Canvas;
 use crate::choices::Kept;
 use crate::hand::{self, Doing, DropLook};
 use crate::line::{Held, Key};
-use crate::look::{Taste, hex};
+use crate::look::{Look, Taste, hex};
 use crate::menu;
-use crate::panel::{By, Panel, Piece, Shown, Surroundings};
+use crate::panel::{By, Panel, Piece, Shown, Surroundings, Wish};
 use crate::pieces::Spot;
 use crate::place::{Rect, Screen};
+use crate::pretend_eyes;
 use crate::providers;
-use crate::state::{Mode, News, Other, Question, State};
+use crate::state::{Act, Mode, News, Other, Question, State};
 use crate::text::{Font, lay};
+use eye_gaze::Place;
+use eye_gaze::camera::Camera;
+use eye_gaze::lesson::{Hint, Page, Verdict};
+use eye_gaze::service::{self, Sight, Status};
 use parts::{Saving, SignIn, Task};
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tiny_skia::Color;
 
@@ -165,9 +171,13 @@ pub fn write(folder: &Path) -> io::Result<Vec<String>> {
         for (page, canvas) in starts(taste) {
             save(&format!("start-{page}-{name}.png"), &canvas)?;
         }
+        save(&format!("eyes-window-{name}.png"), &eyes_windows(taste))?;
     }
+    save("eyes-lesson.png", &eyes_lesson())?;
+    save("eyes-clicks.png", &eyes_clicks())?;
     let panel = calm(Taste::default(), None);
-    let entries = menu::entries(panel.state(), &panel.kept().choices, true, &providers::sample());
+    let entries =
+        menu::entries(panel.state(), &panel.kept().choices, true, &providers::sample(), &menu::Eyes::default());
     std::fs::write(folder.join("menu.txt"), menu::words(&entries))?;
     names.push("menu.txt".into());
     Ok(names)
@@ -178,11 +188,16 @@ fn screen() -> Screen {
     Screen { whole, area: whole, unit: 1.0, dots: DOTS }
 }
 
+fn around(taste: Taste) -> Surroundings {
+    let double = Duration::from_millis(500);
+    Surroundings { screens: vec![screen()], taste, double, high: Some(30.0), is_wayland: false }
+}
+
 /// The eye while it listens and there is nothing to say.
 fn calm(taste: Taste, place: Option<(f64, f64)>) -> Panel {
     let mut kept = Kept::default();
     (kept.choices.provider, kept.choices.place, kept.asked_click) = (Some("claude".into()), place, true);
-    let around = Surroundings { screens: vec![screen()], taste, double: Duration::from_millis(500) };
+    let around = around(taste);
     let start = began();
     let mut panel = Panel::new(kept, around, start);
     panel.hear(News::Providers(providers::sample()), start);
@@ -357,26 +372,33 @@ fn pointers() -> Canvas {
     sheet
 }
 
-/// The menu with each of the three that belong to it.
+/// The menu with each of those that belong to it.
 fn menus(taste: Taste) -> Canvas {
     const EACH: f64 = 480.0;
-    let height = 640.0;
-    let mut sheet = Canvas::new((4.5 * EACH, height), DOTS);
+    let height = 700.0;
+    let mut sheet = Canvas::new((5.5 * EACH, height), DOTS);
     let behind = if taste.dark { hex(0x24343B) } else { hex(0xE4EAEC) };
-    sheet.round(Rect::new(0.0, 0.0, 4.5 * EACH, height), 0.0, behind);
+    sheet.round(Rect::new(0.0, 0.0, 5.5 * EACH, height), 0.0, behind);
     let now = began() + Duration::from_secs(4);
-    for at in 0..4 {
+    for at in 0..5 {
         let mut panel = calm(taste, Some((470.0, 14.0)));
-        // As it is allowed, as it is not, without an engine, and how much was used.
-        let may_click = [Some(true), Some(false), None, Some(true)][at];
+        // As it is allowed, as it is not, without an engine, how much was used, and once it knows their eyes.
+        let may_click = [Some(true), Some(false), None, Some(true), Some(true)][at];
         panel.hear(News::State(State { may_click, ..panel.state().clone() }), now);
+        if at == 4 {
+            let knows = Status { knows: true, knows_here: true, error: 0.07, ..on(Sight::Sees, "usb") };
+            tell(&mut panel, service::News::Status(knows), now);
+            choose(&mut panel, "Click with my eyes", now);
+        }
         panel.open_menu();
-        for _ in 0..[4, 5, 6, 10][at] {
+        for _ in 0..[4, 5, 6, 10, 15][at] {
             panel.menu_key(Key::Down, now);
         }
         panel.menu_key(Key::Right, now);
         for shown in panel.scene(now) {
-            let place = (at as f64 * EACH + shown.rect.x - 450.0, shown.rect.y);
+            // The fourth one is wide.
+            let beside = if at == 4 { 120.0 } else { 0.0 };
+            let place = (at as f64 * EACH + beside + shown.rect.x - 450.0, shown.rect.y);
             sheet.put(&shown.view.draw(DOTS), place);
         }
     }
@@ -386,7 +408,7 @@ fn menus(taste: Taste) -> Canvas {
 /// The pages of the first window: which AI, which model, whether it may click, and how it looks when there is no AI at all.
 fn starts(taste: Taste) -> Vec<(&'static str, Canvas)> {
     let now = began();
-    let around = Surroundings { screens: vec![screen()], taste, double: Duration::from_millis(500) };
+    let around = around(taste);
     let open = |providers| {
         let mut panel = Panel::new(Kept::default(), around.clone(), now);
         panel.hear(News::Providers(providers), now);
@@ -412,11 +434,177 @@ fn starts(taste: Taste) -> Vec<(&'static str, Canvas)> {
 }
 
 fn click(panel: &mut Panel, spot: Spot, now: Instant) {
-    let Some(shown) = panel.scene(now).into_iter().find(|shown| shown.piece == Piece::Start) else { return };
+    click_in(panel, Piece::Start, spot, now);
+}
+
+fn click_in(panel: &mut Panel, piece: Piece, spot: Spot, now: Instant) {
+    let Some(shown) = panel.scene(now).into_iter().find(|shown| shown.piece == piece) else { return };
     let Some((rect, _)) = shown.view.spots().into_iter().find(|(_, one)| *one == spot) else { return };
-    panel.press(Piece::Start, rect.middle(), (0.0, 0.0), By::Person, now);
-    panel.release(Piece::Start, rect.middle(), now);
-    panel.left(Piece::Start);
+    panel.press(piece, rect.middle(), (0.0, 0.0), By::Person, now);
+    panel.release(piece, rect.middle(), now);
+    panel.left(piece);
+}
+
+// Clicking with the eyes.
+
+fn cameras() -> Vec<Camera> {
+    let camera = |id: &str, name: &str, is_virtual| Camera { id: id.into(), name: name.into(), is_virtual };
+    vec![camera("usb", "USB Camera", false), camera("obs", "OBS Virtual Camera", true)]
+}
+
+/// The camera is on, and this comes of it.
+fn on(sight: Sight, used: &str) -> Status {
+    let (is_on, cameras, used) = (true, cameras(), Some(used.into()));
+    Status { sight, is_on, cameras, used, turn: 1, ..Status::default() }
+}
+
+fn tell(panel: &mut Panel, news: service::News, now: Instant) {
+    panel.hear(News::Eyes(news), now);
+}
+
+/// The small window that comes first, with each camera that there can be.
+fn eyes_windows(taste: Taste) -> Canvas {
+    let now = began() + Duration::from_secs(4);
+    let sees = on(Sight::Sees, "usb");
+    let loose = Some("USB Camera".to_string());
+    let none = Status { cameras: Vec::new(), used: None, ..on(Sight::NoCamera, "") };
+    // Whether there is a picture, the list is open, and the desktop is one of Wayland.
+    let windows = [
+        (sees.clone(), true, false, false),
+        (sees, true, true, false),
+        (on(Sight::Blind, "usb"), true, false, false),
+        (Status { loose, ..on(Sight::Blind, "obs") }, false, false, false),
+        (none, false, false, false),
+        (on(Sight::Refused, "usb"), false, false, false),
+        (on(Sight::Unable, "usb"), false, false, false),
+        (on(Sight::Off, "usb"), false, false, true),
+    ];
+    const GAP: f64 = 24.0;
+    let mut pictures = Vec::new();
+    for (status, has_picture, is_open, is_wayland) in windows {
+        let mut panel = calm(taste, None);
+        panel.surround(Surroundings { is_wayland, ..around(taste) });
+        choose(&mut panel, "Click with my eyes", now);
+        tell(&mut panel, service::News::Status(status), now);
+        if has_picture {
+            tell(&mut panel, service::News::Mirror(Arc::new(pretend_eyes::face(20))), now);
+        }
+        if is_open {
+            click_in(&mut panel, Piece::Intro, Spot::Cameras, now);
+            panel.key(Piece::Intro, Key::Down, Held::default(), now);
+        }
+        let shown = panel.scene(now).into_iter().find(|shown| shown.piece == Piece::Intro);
+        pictures.extend(shown.map(|shown| (shown.view.size(), shown.view.draw(DOTS))));
+    }
+    let (wide, high) = pictures.first().map_or((1.0, 1.0), |(size, _)| *size);
+    let mut sheet = Canvas::new((4.0 * (wide + GAP) + GAP, 2.0 * (high + GAP) + GAP), DOTS);
+    sheet.wash(hex(0x6B7678));
+    for (at, (_, picture)) in pictures.iter().enumerate() {
+        let place = (GAP + (at % 4) as f64 * (wide + GAP), GAP + (at / 4) as f64 * (high + GAP));
+        sheet.put(picture, place);
+    }
+    sheet
+}
+
+/// So much smaller are whole screens in their sheet.
+const SCREEN: (f64, f64) = (720.0, 450.0);
+
+fn screens(all: Vec<Canvas>, columns: usize) -> Canvas {
+    let rows = all.len().div_ceil(columns);
+    let mut sheet = Canvas::new((columns as f64 * (SCREEN.0 + 8.0), rows as f64 * (SCREEN.1 + 8.0)), DOTS);
+    sheet.wash(hex(0x6B7678));
+    for (at, one) in all.into_iter().enumerate() {
+        // Points of the screen are half as large here.
+        let place = ((at % columns) as f64 * (SCREEN.0 + 8.0), (at / columns) as f64 * (SCREEN.1 + 8.0));
+        sheet.put(&one, place);
+    }
+    sheet
+}
+
+/// All that is there, as it lies on the screen, with one pixel for a point.
+fn whole(shown: &[Shown], under: impl FnOnce(&mut Canvas)) -> Canvas {
+    let mut canvas = Canvas::new((screen().whole.width, screen().whole.height), 1.0);
+    under(&mut canvas);
+    for one in shown {
+        canvas.put_faded(&one.view.draw(1.0), (one.rect.x, one.rect.y), one.opacity);
+    }
+    canvas
+}
+
+/// What is on the dark screen, from the first dot to the result.
+fn eyes_lesson() -> Canvas {
+    let now = began() + Duration::from_secs(4);
+    let dot = Page::Dot { place: [0.72, 0.29], filled: 0.6 };
+    let done = |verdict, error| Some((Page::Done { verdict, error }, None));
+    let pages = [
+        Some((dot, None)),
+        Some((Page::Dot { place: [0.5, 0.5], filled: 0.0 }, Some(Hint::KeepStill))),
+        Some((Page::Dot { place: [0.5, 0.5], filled: 0.0 }, Some(Hint::Blind))),
+        Some((Page::CloseEyes, None)),
+        done(Verdict::Good, 0.07),
+        done(Verdict::Rough, 0.13),
+        done(Verdict::Poor, 0.3),
+        Some((Page::Failed, None)),
+        None,
+    ];
+    let page = |page: Option<(Page, Option<Hint>)>| {
+        let mut panel = calm(Taste::default(), None);
+        choose(&mut panel, "Click with my eyes", now);
+        tell(&mut panel, service::News::Status(on(Sight::Sees, "usb")), now);
+        click_in(&mut panel, Piece::Intro, Spot::Strong, now);
+        match page {
+            Some((page, hint)) => tell(&mut panel, service::News::Lesson { page, hint }, now),
+            None => tell(&mut panel, service::News::Status(on(Sight::Silent, "usb")), now),
+        }
+        whole(&panel.scene(now), |_| ())
+    };
+    screens(pages.into_iter().map(page).collect(), 3)
+}
+
+/// An app with some buttons, for the marks.
+fn draw_app(canvas: &mut Canvas, taste: Taste) {
+    let look = Look::new(taste);
+    canvas.wash(look.surface);
+    let (wide, high) = (screen().whole.width / 1280.0, screen().whole.height / 720.0);
+    for thing in pretend_eyes::things().elements {
+        let place = Rect::new((thing.x - 31.0) * wide, (thing.y - 14.0) * high, 62.0 * wide, 28.0 * high);
+        crate::pieces::button(canvas, place, &thing.label, false, look, 0.0, true);
+    }
+}
+
+/// The mark on a button, filled while the eyes are closed, and where nothing can be clicked. Then what can be chosen.
+fn eyes_clicks() -> Canvas {
+    let now = began() + Duration::from_secs(4);
+    let (light, dark) = (Taste::default(), Taste { dark: true, ..Taste::default() });
+    let (archive, delete, bold, nothing) = ([0.21, 0.36], [0.79, 0.33], [0.52, 0.76], [0.5, 0.2]);
+    type Then = Option<service::News>;
+    let deeds: [(Taste, Place, Then); 6] = [
+        (light, archive, None),
+        (dark, archive, Some(service::News::Armed)),
+        (light, nothing, None),
+        (dark, bold, None),
+        (light, bold, Some(service::News::Clicks(bold))),
+        (dark, delete, Some(service::News::Clicks(delete))),
+    ];
+    let one = |(taste, place, then): (Taste, Place, Then)| {
+        let mut panel = calm(taste, None);
+        let knows = Status { knows: true, knows_here: true, error: 0.07, ..on(Sight::Sees, "usb") };
+        tell(&mut panel, service::News::Status(knows), now);
+        choose(&mut panel, "Click with my eyes", now);
+        let is_choice = matches!(then, Some(service::News::Clicks(_)));
+        let rests = |place| Some(service::News::Rests(place));
+        // First it finds out what is there, then they look at it.
+        for news in [rests(place), rests(place), then, rests([0.5, 0.45]).filter(|_| is_choice)].into_iter().flatten() {
+            tell(&mut panel, news, now);
+            for wish in panel.wishes() {
+                if let Wish::Act(Act::LookAround(id)) = wish {
+                    panel.hear(News::Around { id, things: Some(pretend_eyes::things()) }, now);
+                }
+            }
+        }
+        whole(&panel.scene(now), |canvas| draw_app(canvas, taste))
+    };
+    screens(deeds.into_iter().map(one).collect(), 3)
 }
 
 #[cfg(test)]

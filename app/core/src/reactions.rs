@@ -157,6 +157,10 @@ pub struct Reactions {
     work: VecDeque<Piece>,
     under_way: Option<UnderWay>,
     is_finding: bool,
+    /// What their eyes rest on, when a camera follows them.
+    looked_at: Option<Thing>,
+    /// The same for the sentence that goes to the AI now, if it can be about that.
+    meant: Option<Thing>,
     /// What can be used in the app in front, for the sentence that goes to the AI now, and in the one that it names.
     list: List,
     named: List,
@@ -331,6 +335,8 @@ impl Reactions {
             work: VecDeque::new(),
             under_way: None,
             is_finding: false,
+            looked_at: None,
+            meant: None,
             list: List::None,
             named: List::None,
             round: 0,
@@ -548,6 +554,7 @@ impl Reactions {
     /// that is asked at the same time.
     pub fn begin_list(&mut self, text: &str, now: Instant) {
         (self.list, self.named) = (List::None, List::None);
+        self.meant = self.looked_at.clone().filter(|_| words::points(text));
         if !wants_hands(text) {
             return;
         }
@@ -568,14 +575,15 @@ impl Reactions {
         self.list.is_awaited() || self.named.is_awaited()
     }
 
-    /// Empty when the sentence wants nothing done, or when the apps were slow to answer.
+    /// Empty when the sentence wants nothing done and is not about what they look at, or when the apps were slow to answer.
     pub fn take_list(&mut self) -> String {
+        let meant = self.meant.take().as_ref().map(looked_at);
         let here = |list: List| if let List::Here(things) = list { Some(things) } else { None };
         let (front, named) = (here(std::mem::take(&mut self.list)), here(std::mem::take(&mut self.named)));
         let front_name = front.as_ref().map_or("", |things| things.app.as_str());
         let elsewhere =
             named.filter(|things| ![front_name, ""].contains(&things.app.as_str()) && !keeps_passwords(&things.app));
-        let lists = [front.as_ref().and_then(listed), elsewhere.as_ref().and_then(listed_elsewhere)];
+        let lists = [meant, front.as_ref().and_then(listed), elsewhere.as_ref().and_then(listed_elsewhere)];
         lists.into_iter().flatten().collect()
     }
 
@@ -696,6 +704,7 @@ impl Reactions {
         if self.looked.is_none_or(|looked| now.duration_since(looked) > KNOWN) {
             self.see(None);
         }
+        self.reflexes.looked_at.clone_from(&self.looked_at);
         loop {
             let mut heard = sentence.0.borrow_mut();
             if heard.is_question {
@@ -735,6 +744,20 @@ impl Reactions {
             return self.do_known(sentence, known, now);
         }
         self.find(sentence);
+    }
+
+    /// Their eyes rest on this now, or on nothing that can be clicked.
+    pub fn looks_at(&mut self, thing: Option<Thing>) {
+        self.looked_at = thing;
+    }
+
+    /// They have clicked it with their eyes.
+    pub fn press(&mut self, thing: &Thing) {
+        self.stop_scrolling();
+        let reflex = Reflex::click(thing);
+        self.doing.clone_from(&reflex.doing);
+        let order = Order { reflex, sentence: Sentence::default(), round: self.round, habit: None };
+        self.work.push_back(Piece::Do(Box::new(order)));
     }
 
     fn see(&mut self, things: Option<Things>) {
@@ -1233,6 +1256,16 @@ fn one_line(thing: &Thing) -> String {
     let label = thing.label.split_whitespace().collect::<Vec<_>>().join(" ");
     let label: String = label.chars().take(50).collect();
     format!("{} {} \"{label}\"", thing.id, thing.role)
+}
+
+/// "What is this?" means what they look at.
+fn looked_at(thing: &Thing) -> String {
+    format!(
+        "\n(\"This\" may be what their eyes rest on, as far as a webcam can tell: {}, at {}, {}.)",
+        one_line(thing),
+        thing.x.round(),
+        thing.y.round()
+    )
 }
 
 /// For the AI to read, or None when there is nothing to use.

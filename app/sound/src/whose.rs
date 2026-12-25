@@ -1,5 +1,6 @@
-use crate::parakeet::{picture, runtime};
+use crate::parakeet::picture;
 use crate::words::Fault;
+use eye_runtime::runtime;
 use ort::inputs;
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;

@@ -2,6 +2,8 @@
 //! `News` comes in, `Act`s go out.
 
 use crate::hand::Hand;
+use eye_core::{Thing, Things};
+use eye_gaze::service;
 use parts::{Provider, Saving, SignIn, Task};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -82,6 +84,15 @@ pub enum News {
     Hand(Option<Hand>),
     /// The AIs that there are, some of them on this computer.
     Providers(Vec<Provider>),
+    /// What the camera sees of the person's eyes.
+    Eyes(service::News),
+    /// The answer to `Act::LookAround` with the same number. None: that cannot be known.
+    Around {
+        id: u64,
+        things: Option<Things>,
+    },
+    /// The person has pressed Esc while the screen was dark, wherever the keyboard was.
+    Escape,
     /// A screen has come, gone or changed, or the system looks different now.
     Surroundings,
     /// Somebody has started Eyeline again, although it is open.
@@ -126,6 +137,14 @@ pub enum Act {
     },
     /// Speak with this voice from now on.
     Speak(String),
+    /// For the part that sees the person's eyes.
+    Eyes(service::Order),
+    /// Find out what can be clicked in the app in front. `News::Around` answers.
+    LookAround(u64),
+    /// Their eyes rest on this now, or on nothing that can be clicked.
+    LooksAt(Option<Thing>),
+    /// They have clicked it with their eyes.
+    Press(Thing),
     Quit,
 }
 

@@ -38,7 +38,25 @@ pub enum Pick {
     /// Forget how the person's own words were carried out.
     Forget,
     Home,
+    /// Clicking with the eyes.
+    Eyes,
+    /// It learns their eyes anew.
+    TeachEyes,
+    ForgetEyes,
+    /// The camera of this id.
+    Camera(String),
     Quit,
+}
+
+/// Clicking with the eyes, for whoever wants it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Eyes {
+    pub is_on: bool,
+    /// It has learnt their eyes.
+    pub knows: bool,
+    /// Each by its id and its name.
+    pub cameras: Vec<(String, String)>,
+    pub used: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,7 +77,7 @@ pub enum Entry {
 }
 
 /// All that there is to choose, as it is now.
-pub fn entries(state: &State, choices: &Choices, captions: bool, providers: &[Provider]) -> Vec<Entry> {
+pub fn entries(state: &State, choices: &Choices, captions: bool, providers: &[Provider], eyes: &Eyes) -> Vec<Entry> {
     let does = |name: &str, is_on, pick| Entry::Does { name: name.into(), is_on, is_grey: false, pick };
     let mut menu = vec![does(if state.hears { "Mute" } else { "Unmute" }, false, Pick::Microphone)];
     if state.hears {
@@ -126,9 +144,46 @@ pub fn entries(state: &State, choices: &Choices, captions: bool, providers: &[Pr
     menu.extend([
         does("Move to the top centre", false, Pick::Home),
         Entry::Gap,
-        does("Quit Eyeline", false, Pick::Quit),
+        does("Click with my eyes", eyes.is_on, Pick::Eyes),
     ]);
+    if eyes.knows {
+        menu.push(does("Teach it my eyes again...", false, Pick::TeachEyes));
+        menu.push(does("Forget my eyes", false, Pick::ForgetEyes));
+    }
+    menu.extend([cameras(eyes), Entry::Gap, does("Quit Eyeline", false, Pick::Quit)]);
     menu
+}
+
+const CAMERA: &str = "Camera";
+
+/// As in Zoom: all of them, with a tick at the one that is used.
+fn cameras(eyes: &Eyes) -> Entry {
+    let one = |(at, (id, name)): (usize, &(String, String))| Entry::Does {
+        name: name.clone(),
+        is_on: eyes.used == Some(at),
+        is_grey: false,
+        pick: Pick::Camera(id.clone()),
+    };
+    let mut entries: Vec<Entry> = eyes.cameras.iter().enumerate().map(one).collect();
+    if entries.is_empty() {
+        entries.push(Entry::Reads("No camera is connected".into()));
+    }
+    let now = eyes.used.and_then(|used| eyes.cameras.get(used)).map_or(String::new(), |(_, name)| name.clone());
+    Entry::Opens { name: CAMERA.into(), now, entries }
+}
+
+pub fn is_of_cameras(entry: &Entry) -> bool {
+    matches!(entry, Entry::Opens { name, .. } if name == CAMERA)
+}
+
+/// The cameras have been found while the menu was open. Which entry has changed: nothing else moves under the person's hand.
+pub fn renew_cameras(menu: &mut [Entry], eyes: &Eyes) -> Option<usize> {
+    let index = menu.iter().position(is_of_cameras)?;
+    let new = cameras(eyes);
+    (menu[index] != new).then(|| {
+        menu[index] = new;
+        index
+    })
 }
 
 /// How much they have used it, how full their plan is, and what makes it less.
@@ -231,17 +286,22 @@ const BEFORE: f64 = 26.0;
 const MOST: f64 = 400.0;
 const MOST_NOW: f64 = 110.0;
 
-impl List {
-    pub fn new(entries: &[Entry], taste: Taste, most: f64) -> List {
-        let row = |entry: &Entry| match entry {
+impl From<&Entry> for Row {
+    fn from(entry: &Entry) -> Row {
+        match entry {
             Entry::Gap => Row::Gap,
             Entry::Reads(line) => Row::Reads(line.clone()),
             Entry::Does { name, is_on, is_grey, .. } => {
                 Row::Does { name: name.clone(), is_on: *is_on, is_grey: *is_grey }
             }
             Entry::Opens { name, now, .. } => Row::Opens { name: name.clone(), now: now.clone() },
-        };
-        List { rows: entries.iter().map(row).collect(), over: None, most, scrolled: 0.0, taste }
+        }
+    }
+}
+
+impl List {
+    pub fn new(entries: &[Entry], taste: Taste, most: f64) -> List {
+        List { rows: entries.iter().map(Row::from).collect(), over: None, most, scrolled: 0.0, taste }
     }
 
     fn height(row: &Row) -> f64 {
@@ -386,7 +446,7 @@ mod tests {
     }
 
     fn told(choices: &Choices, providers: &[Provider]) -> String {
-        words(&entries(&State::default(), choices, true, providers))
+        words(&entries(&State::default(), choices, true, providers, &Eyes::default()))
     }
 
     #[test]
@@ -425,7 +485,8 @@ mod tests {
     #[test]
     fn whether_it_may_click_is_grey_without_an_engine() {
         let list = |may_click| {
-            let entries = entries(&State { may_click, ..State::default() }, &chosen("claude"), true, &sample());
+            let state = State { may_click, ..State::default() };
+            let entries = entries(&state, &chosen("claude"), true, &sample(), &Eyes::default());
             let told = words(&entries);
             let list = List::new(&entries, Taste::default(), 900.0);
             let is_it = |row: &Row| matches!(row, Row::Does { name, .. } if name == "May click and type");
@@ -440,13 +501,34 @@ mod tests {
     fn says_how_much_was_used_and_offers_to_save() {
         let list = |saving| {
             let usage = vec!["Today: 81 orders".into(), "Claude has not told how full your plan is".into()];
-            words(&entries(&State { usage, saving, ..State::default() }, &chosen("claude"), true, &sample()))
+            let state = State { usage, saving, ..State::default() };
+            words(&entries(&state, &chosen("claude"), true, &sample(), &Eyes::default()))
         };
         let menu = list(Some(Saving::Never));
         assert!(menu.contains("Usage >") && menu.contains("Today: 81 orders\n"), "{menu}");
         assert!(menu.contains("        Save usage\n") && menu.contains("now and then it misses a step"), "{menu}");
         assert!(list(Some(Saving::Always)).contains("[x] Save usage\n"));
         assert!(!list(None).contains("Save usage"), "there is no small model");
+    }
+
+    #[test]
+    fn the_cameras_are_listed_as_in_zoom() {
+        let list = |eyes: &Eyes| words(&entries(&State::default(), &chosen("claude"), true, &sample(), eyes));
+        let menu = list(&Eyes::default());
+        assert!(menu.contains("    Click with my eyes\n") && !menu.contains("[x] Click with"), "{menu}");
+        assert!(menu.contains("Camera >  \n") && menu.contains("No camera is connected"), "{menu}");
+        assert!(
+            !menu.contains("my eyes again") && !menu.contains("Forget my eyes"),
+            "it knows nothing of them: {menu}"
+        );
+        let cameras = [("usb", "USB Camera"), ("obs", "OBS Virtual Camera")].map(|(id, name)| (id.into(), name.into()));
+        let menu = list(&Eyes { is_on: true, knows: true, cameras: cameras.into(), used: Some(1) });
+        for line in
+            ["[x] Click with my eyes", "Teach it my eyes again...", "Forget my eyes", "Camera >  OBS Virtual Camera"]
+        {
+            assert!(menu.contains(line), "no {line} in\n{menu}");
+        }
+        assert!(menu.contains("[x] OBS Virtual Camera") && menu.contains("    USB Camera"), "{menu}");
     }
 
     #[test]

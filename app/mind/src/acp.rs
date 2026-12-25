@@ -5,6 +5,7 @@ use crate::agents::{self, Agent};
 use crate::briefing::{Briefing, Hands, QUIET};
 use crate::child::Child;
 use crate::find::{Places, Program};
+use crate::login::Login;
 use crate::memory::Memory;
 use crate::running::{Adapter, Event};
 use crate::system::{self, System};
@@ -14,6 +15,8 @@ use parts::{Order, Tell, Thought};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -25,6 +28,13 @@ const STOP: Duration = Duration::from_secs(10);
 /// The user speaks while it works. Most programs can take only one message at a time, so what they were doing ends.
 const SPOKE: &str = "(The user says this while you were working, and it has stopped you. Answer it first, then go on with \
     what you were doing until it is finished, unless they want something else now. Do not say that you go on.)";
+/// Eyeline's tools for the AI.
+const TOOLS: [&str; 6] = ["look", "elements", "watch", "wait_for_change", "tell_me_when", "act"];
+/// How Antigravity names the tool through which it uses those that it has not loaded yet.
+const PROXY: &str = "call_mcp_tool";
+/// How it names the one that shows the person a question with several answers.
+pub(crate) const QUIZ: &str = "ask_question";
+
 const BLIND: &str = "This program cannot be sent pictures with a message, so look at the screen with the tool look \
     whenever a message is about it or you are to do something there.";
 
@@ -81,6 +91,7 @@ pub(crate) struct Acp {
     agent: Agent,
     program: Option<Program>,
     briefing: Briefing,
+    login: Login,
 
     child: Option<Child>,
     asked: HashMap<u64, Asked>,
@@ -125,6 +136,7 @@ impl Acp {
     ) -> Acp {
         let watches = Watches::new(queue.clone(), setup.eyeline.clone(), setup.folder.join("watch"));
         Acp {
+            login: Login::new(queue.clone()),
             queue,
             tell,
             places,
@@ -162,13 +174,13 @@ impl Acp {
             return;
         }
         let name = &self.agent.name;
-        let Some(program) = &self.program else {
+        let Some(mut command) = self.command() else {
+            let what = self.agent.download.map_or_else(|| name.clone(), |download| format!("The {download}"));
             let from = if self.agent.site.is_empty() { "" } else { &format!(" Get it at {}.", self.agent.site) };
             let computer = System::THIS.computer();
-            return self.think(Thought::Failed(format!("{name} is not on this {computer}.{from}")));
+            return self.think(Thought::Failed(format!("{what} is not on this {computer}.{from}")));
         };
-        let mut command = self.places.command(program);
-        command.args(&self.agent.arguments).current_dir(&self.setup.folder);
+        command.current_dir(&self.setup.folder);
         if let Some(flag) = self.agent.model_flag.filter(|_| !self.setup.model.is_empty()) {
             command.args([flag, &self.setup.model]);
         }
@@ -180,12 +192,29 @@ impl Acp {
             };
             command.env("OPENCODE_CONFIG_CONTENT", settings);
         }
-        match fs::create_dir_all(&self.setup.folder).and_then(|()| Child::start(command, &self.queue)) {
+        let mut folder = fs::create_dir_all(&self.setup.folder);
+        if self.agent.asks_by_rules {
+            folder = folder.and_then(|()| agents::write_antigravity_rules(&self.setup.folder));
+        }
+        match folder.and_then(|()| Child::start(command, &self.queue)) {
             Ok(child) => self.child = Some(child),
             Err(why) => return self.think(Thought::Failed(format!("{name} could not be started. {why}"))),
         }
         self.limit = Some(Instant::now() + START);
         self.ask("initialize", hello(), Asked::Initialize);
+    }
+
+    fn command(&self) -> Option<Command> {
+        let mut command = self.places.command(self.program.as_ref()?);
+        command.args(&self.agent.arguments);
+        Some(command)
+    }
+
+    fn sign_in(&mut self) {
+        // The others are never said to be signed out.
+        if let (Some(method), Some(command)) = (self.agent.sign_in, self.command()) {
+            self.login.ask(command, method);
+        }
     }
 
     fn tell(&mut self, message: Message) {
@@ -305,7 +334,10 @@ impl Acp {
     fn refused(&mut self, asked: Asked, error: &Value) {
         let name = &self.agent.name;
         let why = reason(error);
-        if error["code"] == -32000 && !matches!(asked, Asked::Setting(_)) {
+        if is_signed_out(error) && !matches!(asked, Asked::Setting(_)) {
+            if self.agent.sign_in.is_some() {
+                return self.end_with(Thought::SignedOut);
+            }
             let login = self.agent.how_to_log_in(System::THIS);
             return self.fail(format!("{name} is not logged in. {login}"));
         }
@@ -336,6 +368,10 @@ impl Acp {
             "cwd": self.setup.folder,
             "mcpServers": [{"name": "eyeline", "command": self.setup.eyeline, "args": ["mcp"], "env": environment}],
         });
+        if can["_meta"]["antigravity"].is_object() {
+            // Else it reads in a file how to use each tool before it does, and takes twice as long.
+            session["_meta"] = json!({"antigravity": {"eagerMcpServers": ["eyeline"]}});
+        }
         if can["sessionCapabilities"]["additionalDirectories"].is_object() {
             session["additionalDirectories"] = json!([self.setup.memory]);
         }
@@ -453,8 +489,13 @@ impl Acp {
         }
         let call = &self.calls[&id];
         let doing = self.doing(&call.about);
-        if call.about["status"] == "completed" && !call.has_asked && self.touches(&call.about) {
-            self.acts_unasked = true;
+        if call.about["status"] == "completed" && !call.has_asked {
+            let has_to_ask = self.agent.asks_by_rules && !self.briefing.works_alone;
+            if has_to_ask && self.breaks_rules(&call.about) {
+                self.stop_for(&question_about(&call.about));
+                return id;
+            }
+            self.acts_unasked |= self.touches(&call.about);
         }
         // Whichever tool it was: not every program says what the AI gave it.
         if call.about["status"] == "completed" && self.watches.collect() {
@@ -489,7 +530,7 @@ impl Acp {
             call.has_asked = true;
         }
         let Some(call) = self.calls.get(&id) else { return };
-        let is_note = self.is_note(&call.about);
+        let (is_note, is_harmless) = (self.is_note(&call.about), self.is_harmless(&call.about));
         let what = question_about(&call.about);
         match (self.eyeline(&call.about), text(&call.about["kind"])) {
             (Some("act"), _) => {
@@ -499,6 +540,9 @@ impl Acp {
                 self.go_on(question);
             }
             (Some(_), _) => self.reply(question.request, question.yes),
+            // A yes would be the first of its answers.
+            _ if call.about["name"] == QUIZ => self.reply(question.request, question.no),
+            _ if is_harmless => self.reply(question.request, question.yes),
             (_, "read") if is_note => self.reply(question.request, question.yes),
             (_, "edit") if is_note => self.go_on(question),
             _ if self.briefing.works_alone => self.go_on(question),
@@ -549,6 +593,8 @@ impl Acp {
     /// Which of Eyeline's tools this is. Only by what the program itself has put there: what the AI writes, such as a title,
     /// could claim anything.
     fn eyeline<'a>(&self, call: &'a Value) -> Option<&'a str> {
+        // Another program could be called "eyeline_too", and then the names of its tools would begin like those of ours.
+        let is_ours = |tool: &&str| TOOLS.contains(tool);
         let (gemini, goose) = (&call["_meta"]["gemini-cli"]["mcp"], &call["_meta"]["goose"]["toolCall"]);
         if gemini["server_name"] == "eyeline" {
             return gemini["tool_name"].as_str();
@@ -556,10 +602,41 @@ impl Acp {
         if goose["extensionName"] == "eyeline" {
             return goose["toolName"].as_str().map(|name| name.strip_prefix("eyeline__").unwrap_or(name));
         }
+        if call["name"] == PROXY && call["rawInput"]["ServerName"] == "eyeline" {
+            return call["rawInput"]["ToolName"].as_str().filter(is_ours);
+        }
         let title = self.agent.names_in_titles.then_some(&call["title"]);
         let names = [&call["name"], &call["_meta"]["toolName"]].into_iter().chain(title);
-        let prefixes = ["mcp__eyeline__", "eyeline__", "eyeline_"];
-        names.filter_map(Value::as_str).find_map(|name| prefixes.iter().find_map(|prefix| name.strip_prefix(prefix)))
+        let prefixes = ["mcp__eyeline__", "mcp_eyeline_", "eyeline__", "eyeline_"];
+        let tool = |name: &'a str| prefixes.iter().find_map(|prefix| name.strip_prefix(prefix));
+        names.filter_map(Value::as_str).filter_map(tool).find(is_ours)
+    }
+
+    /// Of Antigravity's own tools, those that neither touch nor show anything of the person's.
+    fn is_harmless(&self, call: &Value) -> bool {
+        if !self.agent.asks_by_rules {
+            return false;
+        }
+        // It keeps what Eyeline's tools can do in files, and reads there.
+        let tools = system::home().join(".gemini/antigravity-cli/mcp/eyeline");
+        let is_about_tools = |path: &&str| Path::new(path).parent() == Some(&tools);
+        let paths = paths(call);
+        call["name"] == "search_web" || call["kind"] == "read" && !paths.is_empty() && paths.iter().all(is_about_tools)
+    }
+
+    /// Whether it has done, without a question, what it must never do without one.
+    fn breaks_rules(&self, call: &Value) -> bool {
+        let can_do_harm = matches!(text(&call["kind"]), "read" | "edit" | "delete" | "move" | "execute")
+            || text(&call["name"]).starts_with("mcp_");
+        can_do_harm && self.eyeline(call).is_none() && !self.is_harmless(call) && !self.is_note(call)
+    }
+
+    fn stop_for(&mut self, what: &str) {
+        let name = &self.agent.name;
+        self.fail(format!(
+            "{name} has done something without asking you first, so Eyeline has stopped it. Update {name}, then try again. \
+             It was: {what}"
+        ));
     }
 
     /// Whether it only reads or changes notes.
@@ -578,7 +655,7 @@ impl Acp {
 
     fn steps(&self, call: &Value) -> usize {
         match (self.eyeline(call), text(&call["kind"])) {
-            (Some("act"), _) => words::count(&call["rawInput"]),
+            (Some("act"), _) => words::count(input(call)),
             (None, "edit" | "delete" | "move" | "execute") if !self.is_note(call) => 1,
             _ => 0,
         }
@@ -586,9 +663,9 @@ impl Acp {
 
     fn doing(&self, call: &Value) -> String {
         if let Some(tool) = self.eyeline(call) {
-            return words::eyeline(tool, &call["rawInput"]);
+            return words::eyeline(tool, input(call));
         }
-        match text(&call["kind"]) {
+        match kind(call) {
             "read" if self.is_note(call) => "Reading its notes",
             "edit" if self.is_note(call) => "Making a note",
             "read" => "Reading a file",
@@ -604,8 +681,12 @@ impl Acp {
         .into()
     }
 
-    /// For what needs a new start.
     fn fail(&mut self, reason: String) {
+        self.end_with(Thought::Failed(reason));
+    }
+
+    /// For what needs a new start.
+    fn end_with(&mut self, why: Thought) {
         self.child = None;
         self.asked.clear();
         self.session = None;
@@ -625,7 +706,7 @@ impl Acp {
         for (id, _) in std::mem::take(&mut self.questions) {
             self.think(Thought::AskedNoMore(id));
         }
-        self.think(Thought::Failed(reason));
+        self.think(why);
     }
 
     fn think(&self, thought: Thought) {
@@ -645,9 +726,10 @@ impl Adapter for Acp {
             Order::Wait => self.is_holding |= self.is_ready,
             Order::Release => self.release(),
             Order::WorksAlone(alone) => self.briefing.works_alone = alone,
+            Order::SignIn => self.sign_in(),
+            Order::CancelSignIn => self.login.close(),
             // Nobody knows which of its models is a small one.
-            // Each has its own way to sign in, which its problem tells.
-            Order::SavesUsage(_) | Order::SignIn | Order::CancelSignIn => {}
+            Order::SavesUsage(_) => {}
         }
     }
 
@@ -675,6 +757,19 @@ impl Adapter for Acp {
             self.ready.push(watch::news(&name, said));
             self.tell_next();
         }
+    }
+
+    fn signed_in(&mut self, is_in: bool) {
+        self.login.close();
+        self.think(Thought::SignedIn(is_in));
+    }
+
+    fn turned_away(&mut self, why: &str) {
+        self.login.close();
+        let (name, more) = (&self.agent.name, self.agent.not_let_in);
+        // Below that Gemini explains which variables a company has to set.
+        let why = why.split("\n\n").next().unwrap_or_default();
+        self.think(Thought::Failed(format!("{name} says: {why}\n{more}").trim_end().into()));
     }
 
     fn ended(&mut self) {
@@ -752,6 +847,12 @@ pub(crate) fn offers(session: &Value, what: &str) -> Offers {
     Offers::Old { current: text(&state[current]).into(), all }
 }
 
+/// By the protocol's own number, or because the service itself does not know them any more: the number of HTTP for that, or
+/// the word of OAuth, which Gemini passes on.
+fn is_signed_out(error: &Value) -> bool {
+    error["code"] == -32000 || error["code"] == 401 || text(&error["message"]).contains("invalid_grant")
+}
+
 pub(crate) fn reason(error: &Value) -> String {
     let (message, data) = (text(&error["message"]), &error["data"]);
     let more = [data, &data["message"], &data["details"]].into_iter().find_map(Value::as_str);
@@ -775,11 +876,21 @@ fn cancelled() -> Value {
     json!({"outcome": {"outcome": "cancelled"}})
 }
 
+/// What is behind the proxy is a tool, though Antigravity calls it a command.
+fn kind(call: &Value) -> &str {
+    if call["name"] == PROXY { "other" } else { text(&call["kind"]) }
+}
+
+/// What a tool of Eyeline's is given.
+fn input(call: &Value) -> &Value {
+    if call["name"] == PROXY { &call["rawInput"]["Arguments"] } else { &call["rawInput"] }
+}
+
 /// Every file that a call says it is about.
 fn paths(call: &Value) -> Vec<&str> {
     let changed = list(&call["content"]).iter().map(|part| &part["path"]);
     let places = list(&call["locations"]).iter().map(|place| &place["path"]);
-    let input = ["file_path", "filePath", "absolute_path", "path"].map(|name| &call["rawInput"][name]);
+    let input = ["file_path", "filePath", "absolute_path", "path", "Path"].map(|name| &call["rawInput"][name]);
     changed.chain(places).chain(input).filter_map(Value::as_str).collect()
 }
 
@@ -788,12 +899,13 @@ fn question_about(call: &Value) -> String {
     let (input, title) = (&call["rawInput"], text(&call["title"]));
     let command = match &input["command"] {
         Value::Array(words) => words.iter().map(text).collect::<Vec<_>>().join(" "),
-        command => text(command).into(),
+        command => command.as_str().unwrap_or(text(&input["CommandLine"])).into(),
     };
     let changes: Vec<_> = list(&call["content"]).iter().filter(|part| part["type"] == "diff").map(change).collect();
-    match text(&call["kind"]) {
+    match kind(call) {
         "execute" if !command.is_empty() => {
-            let purpose = input["description"].as_str().map(|why| format!(" ({why})")).unwrap_or_default();
+            let purpose = [&input["description"], &input["toolSummary"]].into_iter().find_map(Value::as_str);
+            let purpose = purpose.map(|why| format!(" ({why})")).unwrap_or_default();
             format!("Run a command{purpose}: {command}")
         }
         "edit" | "delete" | "move" if !changes.is_empty() => changes.join("\n"),

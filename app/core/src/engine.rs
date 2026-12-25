@@ -113,6 +113,19 @@ impl Engine {
         answer.ok()
     }
 
+    /// What can be clicked now in the app in front. It takes a moment. None: that cannot be known, or there is no engine.
+    pub fn in_front(&self) -> Option<Things> {
+        self.things("", Duration::ZERO)
+    }
+
+    /// In the app in front when `of` names none. It is waited for an engine that has just been started, for so long.
+    fn things(&self, of: &str, patience: Duration) -> Option<Things> {
+        // The same size as the picture that the AI gets, so that both speak of the same places.
+        let question = by_hand("GET", &format!("/elements?preset=claude{of}"), None, Duration::from_secs(2));
+        let answer = self.ask(question, waiting(patience), &Line::default())?;
+        serde_json::from_slice(&answer.body).ok().filter(|_| answer.status == 200)
+    }
+
     /// About the orders that it knows. None: it has no answer, or it is too old for the question.
     fn ask_about_orders(&self, path: &str, body: &Value) -> Option<Answer> {
         if lock(&self.is_old).is_some_and(|since| since.elapsed() < OLD_FOR) {
@@ -393,15 +406,10 @@ impl EngineHands {
 
     /// What can be clicked, in the app in front when `of` names none.
     fn list(&self, id: u64, of: String) {
-        // The same size as the picture that the AI gets, so that both speak of the same places.
-        let path = format!("/elements?preset=claude{of}");
-        let question = by_hand("GET", &path, None, Duration::from_secs(2));
         let (engine, patience) = (self.engine.clone(), self.patience);
         let promise = Promise { tell: self.tell.clone(), otherwise: Some(News::Things { id, things: None }) };
         in_background(move || {
-            let answer = engine.ask(question, waiting(patience), &Line::default());
-            let answer = answer.filter(|answer| answer.status == 200);
-            let things: Option<Things> = answer.and_then(|answer| serde_json::from_slice(&answer.body).ok());
+            let things = engine.things(&of, patience);
             promise.keep(News::Things { id, things });
         });
     }

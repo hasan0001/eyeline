@@ -16,6 +16,7 @@ let names = [
     let panel: BarPanel
     let hands: EngineHands
     private let calls = Calls()
+    let looking: Looking
 
     init(choices: Choices, mind id: String) {
         let folder = URL.homeDirectory.appending(path: ".eyeline"), work = folder.appending(path: "bar")
@@ -45,6 +46,8 @@ let names = [
         panel = BarPanel(
             state: conversation.state, actions: conversation,
             hand: HandNews(engine: engine.address, token: token, session: EngineScreen.forgetful))
+        looking = Looking(conversation: conversation, hands: hands, file: folder.appending(path: "eyes.json"))
+        panel.eyes = { [looking] in looking.menu }
         // It can learn whose voice that is while it runs.
         panel.myVoice = {
             guard ears.knowsOwner else { return nil }

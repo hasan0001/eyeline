@@ -118,7 +118,9 @@ fn programs() -> HashMap<u32, Program> {
             let program = Program {
                 above: entry.th32ParentProcessID,
                 is_eyeline: name.starts_with("eyeline"),
-                is_ai: ["claude", "codex", "node"].iter().any(|ai| name.starts_with(ai)),
+                is_ai: ["claude", "codex", "gemini", "agy", "antigravity", "node"]
+                    .iter()
+                    .any(|ai| name.starts_with(ai)),
             };
             all.insert(entry.th32ProcessID, program);
             there = Process32NextW(list.0, &mut entry);

@@ -36,7 +36,7 @@ leaves all windows of this program out of the pictures that the AI gets.
 - **The list** comes from `eyeline-mind list`, asked in the background, and more models from `eyeline-mind models`. Without that
   program there are Claude and ChatGPT.
 - **All but these two** are used through `eyeline-mind run` (`ProgramMind.swift`), which ends when the eye does, also when the eye
-  crashes. Whether the hands of such an AI can wait for the end of a sentence is only known after the first question about it.
+  crashes. It opens the page where one signs in too, for those that have one. Whether the hands of such an AI can wait for the end of a sentence is only known after the first question about it.
   Until then, and whenever the answer is no, it hears a sentence only when that is over.
 - **Opened a second time**, the eye that is open hops and says whether it listens.
 - **What macOS has not allowed** is said in one sentence: the screen at the start, in a card, and clicking when it is needed.
