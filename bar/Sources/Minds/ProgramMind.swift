@@ -9,6 +9,18 @@ import Foundation
     /// The owner's switch "Work without asking".
     public var worksAlone = false { didSet { if worksAlone != oldValue { order(["works_alone": worksAlone]) } } }
 
+    /// The small model does the talk. Only Antigravity's is known.
+    public var savesUsage: Bool {
+        get { saves }
+        set {
+            guard canSaveUsage, newValue != saves else { return }
+            saves = newValue
+            order(["saves_usage": saves])
+        }
+    }
+    private var saves = false
+    public let canSaveUsage: Bool
+
     private let program: URL?
     private let name: String
     private let arguments: [String]
@@ -49,6 +61,7 @@ import Foundation
         program: URL?, provider: String, name: String, model: String, eyeline: URL, folder: URL, memory: Memory = Memory()
     ) {
         (self.program, self.name, self.folder, self.memory) = (program, name, folder, memory)
+        canSaveUsage = provider == "antigravity"
         arguments = ["run", provider] + (model.isEmpty ? [] : [model])
             + ["--eyeline", eyeline.path, "--folder", folder.path, "--memory", memory.folder.path]
     }
@@ -65,11 +78,12 @@ import Foundation
             child = try Child(
                 program, arguments: arguments, environment: ProcessInfo.processInfo.environment, folder: folder,
                 onLine: { [weak self] in self?.hear($0) },
-                onEnd: { [weak self] in self?.end() })
+                endsItself: true, onEnd: { [weak self] in self?.end() })
         } catch {
             return think(.failed("\(name) could not be started. \(error.localizedDescription)"))
         }
         if worksAlone { order(["works_alone": true]) }
+        if canSaveUsage, savesUsage { order(["saves_usage": true]) }
         order("start")
     }
 
@@ -121,7 +135,8 @@ import Foundation
     /// time the answer is no, and from then on it is what it said the last time. Should that have changed, `tell` still keeps
     /// back what it is told until `release`: nothing is ever done before the end of the sentence.
     public func hold() -> Bool {
-        guard isReady, !isAnswering, asked.isEmpty else { return false }
+        // Half a sentence costs as much as a whole one.
+        guard isReady, !isAnswering, asked.isEmpty, !savesUsage else { return false }
         ask(.hold)
         guard canWait else {
             order("release")
@@ -174,6 +189,10 @@ import Foundation
                 one["id"].flatMap { id in one["name"].map { Errand(id: id, name: $0) } }
             }
             think(.background(errands))
+        case "account":
+            let account = more as? [String: Any]
+            let name = account?["name"] as? String
+            think(.account(name.map { Account(name: $0, isSmall: account?["is_small"] as? Bool ?? false) }))
         case "plan":
             let windows = (more as? [[String: Any]] ?? []).compactMap { one -> Window? in
                 guard let hours = one["hours"] as? Int, let used = one["used"] as? Double else { return nil }

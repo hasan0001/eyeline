@@ -12,6 +12,7 @@ mod child;
 mod claude;
 mod codex;
 mod find;
+mod kept;
 mod login;
 mod memory;
 mod models;

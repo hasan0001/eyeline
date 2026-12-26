@@ -300,11 +300,14 @@ fn one_word_signs_in_to_what_is_googles_too() {
     antigravity.order(&Order::SignIn);
     assert_eq!(antigravity.thought(), Thought::SignedIn(true));
     antigravity.order(&Order::Start);
+    assert_eq!(antigravity.thought(), Thought::Account(None), "this one does not say what they pay for");
     assert_eq!(antigravity.thought(), Thought::Ready);
     let theirs = [("", set), ("gemini-4-neon", "Gemini 4 Neon"), ("claude-opus-5-5", "Claude Opus 5.5")];
     assert_eq!(home.models("antigravity"), pairs(&theirs));
     let words = fs::read_to_string(folder.join("words")).unwrap();
-    assert!(words.lines().all(|line| line == "acp "), "{words}");
+    // It is also asked how much of the plan is used, which opens no page either.
+    let known = ["acp ", "acp --agent=eyeline ", "usage --json "];
+    assert!(words.lines().all(|line| known.contains(&line)), "{words}");
 }
 
 /// Since June 2026 Gemini is only for companies.

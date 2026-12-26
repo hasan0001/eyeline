@@ -109,6 +109,13 @@ impl Past {
         }
     }
 
+    /// Nothing came back for what they said last, and it is told again.
+    pub fn unanswered(&mut self) {
+        if self.all.back().is_some_and(|last| last.ai.trim().is_empty()) {
+            self.all.pop_back();
+        }
+    }
+
     /// An answer is over. What was not meant for the AI is no part of the conversation.
     pub fn ended(&mut self) {
         let Some(last) = self.all.back_mut() else { return };

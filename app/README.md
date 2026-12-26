@@ -40,6 +40,14 @@ uses the Antigravity CLI (`agy`), which has Gemini's models and some others. The
   ([2459](https://github.com/google-antigravity/antigravity-cli/issues/2459)). So Eyeline writes a rule
   ([hooks](https://antigravity.google/docs/hooks)) into the folder where it works, `.agents/hooks.json`, by which it has to ask before
   each thing. If it does something without asking all the same, Eyeline ends it and says what it was.
+- It is made for programming, and sent 33,000 tokens with the first message. Eyeline writes it an
+  [agent](https://antigravity.google/docs/custom-agents) of its own, `.agents/agents/eyeline.md`, and then there are 12,600, the
+  instructions of the eye included. If a later version does not know a tool in it, it says nothing at all, and Eyeline starts it once
+  more without that file.
+- It has a small model too, `gemini-helium`, and `agy usage --json` tells how full the plan is. Every model of it thinks little, as
+  with the other AIs, because somebody waits. After 20,000 tokens a new conversation goes on with the words of the old one.
+- It keeps every conversation on the disk, with the pictures of the screen, and has no switch for that. So Eyeline deletes those that
+  it has begun itself, by `agy conversations clean` and with the folder that this leaves behind (`mind/src/kept.rs`).
 
 On its first start the eye asks which one. It shows those that are on the computer first, and for the others where one gets
 them. The AI and its model can be changed at any time in the menu.

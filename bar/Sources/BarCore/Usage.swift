@@ -10,7 +10,9 @@ public enum Saving: String, Sendable, Codable {
     public init(kept: String?) { self = kept.flatMap(Saving.init) ?? .automatic }
 
     /// For the person to read, before they choose it.
-    public static let meaning = "Saving: a small model does it, and uses about ten times less."
+    public static func meaning(for mind: String) -> String {
+        "Saving: a small model does it, and uses about \(mind == "Antigravity" ? "half as much" : "ten times less")."
+    }
 }
 
 /// What the person pays for, as their AI's own program tells it.
@@ -89,6 +91,8 @@ public struct Usage: Codable, Equatable, Sendable {
         accounts![mind] = account
         guard let account, account.isSmall, canSave, saving == .automatic, saidSaves?.contains(account.name) != true else { return nil }
         saidSaves = (saidSaves ?? []) + [account.name]
+        // Google's small plans only have small models.
+        if mind == "Antigravity" { return "\(account.name) is a small plan, so I save usage where I can. You can change that in my menu, under Usage." }
         return "\(account.name) is a small plan, so I use a small model, which makes it last about ten times longer. You can change that in my menu, under Usage."
     }
 

@@ -31,9 +31,12 @@ while :; do sleep 0.1; done
 const PLAYS: &str = r#"
 cd "${0%/*}"
 [ "$1" = debug ] && { [ -e slow ] && sleep 0.3; exec cat list; }
+[ "$1" = conversations ] && { printf '%s\n' "$@" > arguments; exit 0; }
+[ "$1" = usage ] && { [ -e usage ] && exec cat usage; exit 1; }
 echo $$ >> starts
 printf '%s\n' "$@" > arguments
 env > environment
+[ -e old ] && [ "$2" ] && exit 2
 exec 3< recording
 while IFS= read -r step <&3; do
     case $step in

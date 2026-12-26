@@ -1,8 +1,7 @@
 # Eyeline
 
 Your AI can write an email, but it cannot see the window you are stuck in. Eyeline shows it your screen and, if you allow it,
-lets it click and type there. It works with the AI program you already have, such as Claude Code or Codex.
-Google's Antigravity CLI is built in from Google's documentation, but has not been tried with a real account yet.
+lets it click and type there. It works with the AI program you already have: Claude Code, Codex, or Google's Antigravity CLI.
 
 ![Four states of the floating eye: it hears an order, searches the web, answers aloud, and asks before it runs a command](docs/eye.png)
 
@@ -24,8 +23,9 @@ You are giving an AI eyes and, perhaps, hands. So this is what you should know b
 - **What leaves your computer.** The engine sends nothing anywhere. But the AI that you connect gets pictures of your screen and the
   text of your windows, covered ones too, and its maker's servers see them. The eye sends what it hears to the AI you chose, unless
   it can do it alone, with a picture when the screen has changed, the names of the buttons in front, and its notes about you. Your
-  AI app may keep the pictures in its own history. With a model that runs on your computer, all of this stays there. What
-  Antigravity gets, Google also uses to improve its products, and people there may look at it, until you switch that off in
+  AI app may keep the pictures in its own history. For the eye, Claude Code and Codex are told not to, and Eyeline deletes its own talks
+  with Antigravity when they are over. With a model that runs on your computer, all of this stays there. What Antigravity
+  gets, Google also uses to improve its products, and people there may look at it, until you switch that off in
   Antigravity's settings ([its terms](https://antigravity.google/terms)).
 - **The microphone is on** as soon as you have chosen an AI for the eye, and again at every start, also if you had switched it off.
   Click the eye to switch it off. Your voice is turned into text on your computer, but that text can go to the AI, also when somebody
@@ -68,8 +68,8 @@ If you try it on Windows or Linux, I would like to hear how it goes, whatever co
 ### How much of your plan it uses
 
 Whatever needs the AI counts against the plan that you pay for, and a large model can use up a small plan within the hour. So with
-Claude Pro, ChatGPT Plus and everything below, Eyeline takes the small model of your AI by itself, and with a larger plan from 75 %
-of a limit on. In the menu of the eye, under **Usage**, you can change that to **Always save usage** or **Never save usage**, and you
+Claude Pro, ChatGPT Plus and everything below, Eyeline takes the small model of your AI by itself, and with a larger plan, or with
+Google AI Pro, from 75 % of a limit on. In the menu of the eye, under **Usage**, you can change that to **Always save usage** or **Never save usage**, and you
 see there how full your plan is.
 
 This is what a practice day of 80 spoken sentences took, in four practice apps, with 43 orders that a program checks afterwards:
@@ -78,11 +78,13 @@ This is what a practice day of 80 spoken sentences took, in four practice apps, 
 |---|---|---|
 | ChatGPT | 1.4 credits, 41 and 42 of 43 right (GPT-6 Luna) | about 10 credits (GPT-6.1 Terra, worked out from OpenAI's prices) |
 | Claude | 7 cents, 40 to 42 of 43 right (Haiku 5.5) | about a dollar, 43 of 43 right (Sonnet 5.6, one day) |
+| Google | 4 % of the five hours of Google AI Pro, 42 of 43 right (Gemini Helium, one day) | 10 % of them, 43 of 43 right (Gemini 4 Neon, one day) |
 
-So the small one costs 7 to 13 times less, and now and then it misses a step. For ChatGPT Plus,
-[OpenAI says](https://learn.chatgpt.com/docs/pricing) that five hours allow 35 to 285 messages with GPT-6.1 Terra, and 350 to 3,000
-with GPT-6 Luna (as of December 2026). Anthropic gives no such numbers for Claude Pro. Your own day will differ: pictures of the screen
-and long jobs cost the most.
+With ChatGPT and Claude the small one costs 7 to 13 times less, with Google less than half, and now and then it misses a step. For
+ChatGPT Plus, [OpenAI says](https://learn.chatgpt.com/docs/pricing) that five hours allow 35 to 285 messages with GPT-6.1 Terra, and
+350 to 3,000 with GPT-6 Luna (as of December 2026). Anthropic gives no such numbers for Claude Pro. Google's are what its own program
+said before and after both days together, 14 %, divided by [its prices](https://ai.google.dev/gemini-api/docs/pricing). The week of
+Google AI Pro held 41 such days with the large model. Your own day will differ: pictures of the screen and long jobs cost the most.
 
 While it saves, it also does this:
 

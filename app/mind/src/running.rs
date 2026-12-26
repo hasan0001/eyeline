@@ -1,5 +1,5 @@
 use crate::child::Life;
-use parts::{Mind, Order};
+use parts::{Mind, Order, Window};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -20,6 +20,8 @@ pub(crate) enum Event {
     TurnedAway(String),
     /// The list of models that `codex debug models` writes, made ready, if there is one.
     Listed(Option<PathBuf>),
+    /// How full the person's plan is, from a program that is asked for it. None when it did not say.
+    Plan(Option<Vec<Window>>),
     /// Nobody needs the mind any more.
     Over,
 }
@@ -34,6 +36,7 @@ pub(crate) trait Adapter {
     fn signed_in(&mut self, _is_in: bool) {}
     fn turned_away(&mut self, _why: &str) {}
     fn listed(&mut self, _models: Option<PathBuf>) {}
+    fn planned(&mut self, _plan: Option<Vec<Window>>) {}
     /// How long it waits for an answer of the program. When that time comes, `late` is called.
     fn limit(&self) -> Option<Instant> {
         None
@@ -71,6 +74,7 @@ impl Running {
                     Ok(Event::SignedIn(is_in)) => adapter.signed_in(is_in),
                     Ok(Event::TurnedAway(why)) => adapter.turned_away(&why),
                     Ok(Event::Listed(models)) => adapter.listed(models),
+                    Ok(Event::Plan(plan)) => adapter.planned(plan),
                     Ok(Event::Said(..) | Event::Ended(_)) => {}
                     Err(RecvTimeoutError::Timeout) if adapter.limit().is_some_and(|limit| limit <= Instant::now()) => {
                         adapter.late();

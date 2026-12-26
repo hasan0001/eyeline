@@ -738,7 +738,7 @@ checksum = "d817e038c30374a4bcb22f94d0a8a0e216958d4c3dcde369b1439fec4bdda6e6"
 
 [[package]]
 name = "eye"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arboard",
  "cosmic-text",
@@ -764,7 +764,7 @@ dependencies = [
 
 [[package]]
 name = "eye-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "eye-gaze"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "eye-runtime",
  "libc",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "eye-mind"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "libc",
  "parts",
@@ -807,14 +807,14 @@ dependencies = [
 
 [[package]]
 name = "eye-runtime"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ort",
 ]
 
 [[package]]
 name = "eye-sound"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "cpal",
  "eye-core",
@@ -1872,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "parts"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",

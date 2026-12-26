@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The folders in which a program can be, the person's own order first.
+#[derive(Clone)]
 pub(crate) struct Places(Vec<PathBuf>);
 
 /// A program, and what goes before everything else that it is given.

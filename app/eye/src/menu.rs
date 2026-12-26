@@ -136,7 +136,7 @@ pub fn entries(state: &State, choices: &Choices, captions: bool, providers: &[Pr
         does("Work without asking", state.works_alone, Pick::WorksAlone),
     ]);
     if !state.usage.is_empty() {
-        menu.push(usage(state));
+        menu.push(usage(state, choices.provider.as_deref()));
     }
     if state.has_learnt {
         menu.push(does("Forget what you have learnt", false, Pick::Forget));
@@ -187,7 +187,7 @@ pub fn renew_cameras(menu: &mut [Entry], eyes: &Eyes) -> Option<usize> {
 }
 
 /// How much they have used it, how full their plan is, and what makes it less.
-fn usage(state: &State) -> Entry {
+fn usage(state: &State, provider: Option<&str>) -> Entry {
     let mut entries: Vec<_> = state.usage.iter().cloned().map(Entry::Reads).collect();
     if let Some(now) = state.saving {
         let saves = |name: &str, saving| Entry::Does {
@@ -203,7 +203,11 @@ fn usage(state: &State) -> Entry {
             saves("Never save usage", Saving::Never),
             // One sentence, in lines that the menu has room for.
             Entry::Reads("Saving: a small model does it,".into()),
-            Entry::Reads("and uses about ten times less.".into()),
+            Entry::Reads(if provider == Some("antigravity") {
+                "and uses about half as much.".into()
+            } else {
+                "and uses about ten times less.".into()
+            }),
         ]);
     }
     let now = if state.saving.is_some_and(|saving| saving == Saving::Always) { "Saving" } else { "" };
@@ -503,14 +507,17 @@ mod tests {
 
     #[test]
     fn says_how_much_was_used_and_offers_to_save() {
-        let list = |saving| {
+        let list_of = |provider: &str, saving| {
             let usage = vec!["Today: 81 orders".into(), "Claude has not told how full your plan is".into()];
             let state = State { usage, saving, ..State::default() };
-            words(&entries(&state, &chosen("claude"), true, &sample(), &Eyes::default()))
+            words(&entries(&state, &chosen(provider), true, &sample(), &Eyes::default()))
         };
+        let list = |saving| list_of("claude", saving);
         let menu = list(Some(Saving::Never));
         assert!(menu.contains("Usage >") && menu.contains("Today: 81 orders\n"), "{menu}");
         assert!(menu.contains("and uses about ten times less."), "{menu}");
+        let menu = list_of("antigravity", Some(Saving::Never));
+        assert!(menu.contains("and uses about half as much."), "{menu}");
         let names = ["Save usage by itself", "Always save usage", "Never save usage"];
         for (at, saving) in [Saving::Automatic, Saving::Always, Saving::Never].into_iter().enumerate() {
             let menu = list(Some(saving));
@@ -524,7 +531,7 @@ mod tests {
     #[test]
     fn what_saving_means_can_be_read_to_its_end() {
         let state = State { saving: Some(Saving::Automatic), ..State::default() };
-        let Entry::Opens { entries, .. } = usage(&state) else { panic!("it opens a menu") };
+        let Entry::Opens { entries, .. } = usage(&state, None) else { panic!("it opens a menu") };
         let list = List::new(&entries, Taste::default(), 900.0);
         assert!(list.size().0 < MOST, "{}", list.size().0);
     }

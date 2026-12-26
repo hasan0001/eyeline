@@ -64,6 +64,55 @@ import Testing
         try await mind.untilOrders(["works_alone 1", "start", "works_alone 0"])
     }
 
+    @Test func savesUsageWhereASmallModelIsKnown() async throws {
+        let branches = Self.canWait.replacing(
+            #"say '"ready"'"#, with: #"say '{"account":{"name":"Google AI Pro","is_small":false}}' '"ready"' '{"account":null}'"#)
+        let google = try StandIn(branches, provider: "antigravity")
+        #expect(google.mind.canSaveUsage)
+        google.mind.savesUsage = true
+        google.mind.start()
+        try await google.until(.account(nil))
+        #expect(google.thoughts == [.account(Account(name: "Google AI Pro", isSmall: false)), .ready, .account(nil)])
+        google.mind.tell(Message(text: "hello"))
+        try await google.until(.done)
+        #expect(!google.mind.hold(), "half a sentence costs as much as a whole one")
+        google.mind.savesUsage = false
+        try await google.untilOrders(["saves_usage 1", "start", "tell hello", "saves_usage 0"])
+
+        let other = try StandIn(#"'"start"') say '"ready"' ;;"#)
+        #expect(!other.mind.canSaveUsage)
+        other.mind.savesUsage = true
+        other.mind.start()
+        try await other.until(.ready)
+        try await other.untilOrders(["start"])
+    }
+
+    @Test func whereNoSmallModelIsKnownNothingIsSaved() async throws {
+        let other = try StandIn(Self.canWait)
+        other.mind.savesUsage = true
+        other.mind.start()
+        try await other.until(.ready)
+        #expect(!other.mind.savesUsage, "the bar turns sentences away while this is true")
+        other.mind.tell(Message(text: "hello"))
+        try await other.until(.done)
+        _ = other.mind.hold()
+        try await other.pause()
+        other.mind.interrupt()
+        try await other.pause()
+        #expect(other.mind.hold(), "its hands can wait, as before")
+    }
+
+    /// It deletes what Antigravity has kept of the conversation.
+    @Test func hasTimeToTidyUpBeforeItEnds() async throws {
+        let mind = try StandIn(#"'"start"') say '"ready"' ;;"#, atTheEnd: "sleep 0.5; touch tidy")
+        mind.mind.start()
+        try await mind.until(.ready)
+        mind.mind.stop()
+        let tidy = mind.folder.appending(path: "tidy").path
+        for _ in 0..<300 where !FileManager.default.fileExists(atPath: tidy) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(FileManager.default.fileExists(atPath: tidy))
+    }
+
     /// It says that its hands can wait as soon as it has been told something once.
     private static let canWait = #"""
         '"start"') say '"ready"' ;;
@@ -305,7 +354,7 @@ import Testing
     var thoughts: [Thought] = []
     let folder = FileManager.default.temporaryDirectory.appending(path: "mind-\(UUID().uuidString)")
 
-    init(_ branches: String) throws {
+    init(_ branches: String, provider: String = "opencode", atTheEnd: String = "") throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let program = try standIn("eyeline-mind", in: folder, script: """
             cd "${0%/*}"
@@ -318,9 +367,10 @@ import Testing
             \(branches)
             esac
             done
+            \(atTheEnd)
             """)
         mind = ProgramMind(
-            program: program, provider: "opencode", name: "OpenCode", model: "a/one", eyeline: URL(filePath: "/Apps/eyeline"),
+            program: program, provider: provider, name: "OpenCode", model: "a/one", eyeline: URL(filePath: "/Apps/eyeline"),
             folder: folder.appending(path: "work"), memory: Memory(folder: folder.appending(path: "memory")))
         mind.onThought = { [weak self] in self?.thoughts.append($0) }
     }

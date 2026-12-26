@@ -1,29 +1,40 @@
 //! Every other AI program, over the Agent Client Protocol: https://agentclientprotocol.com
 
 use crate::Setup;
-use crate::agents::{self, Agent};
+use crate::accounts;
+use crate::agents::{self, Agent, Talks};
 use crate::briefing::{Briefing, Hands, QUIET};
-use crate::child::Child;
+use crate::child::{Child, Ends, Once};
 use crate::find::{Places, Program};
+use crate::kept::Kept;
 use crate::login::Login;
 use crate::memory::Memory;
+use crate::past::Past;
 use crate::running::{Adapter, Event};
 use crate::system::{self, System};
 use crate::watch::{self, Watches};
 use crate::words::{self, list, shortened, text};
-use parts::{Order, Tell, Thought};
+use parts::{Order, Tell, Thought, Window};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// Some look for updates first, or start a server.
 const START: Duration = Duration::from_secs(60);
 /// After that, one that does not stop is ended.
 const STOP: Duration = Duration::from_secs(10);
+
+/// How much every model of Antigravity thinks. Somebody waits for it, and the large one was no better with more.
+pub(crate) const LITTLE: &str = "low";
+
+/// How often it is asked how much of the plan is used, and how long that may take.
+const LIMITS_HOLD: Duration = Duration::from_secs(180);
+const LIMITS_TAKE: Duration = Duration::from_secs(30);
 
 /// The user speaks while it works. Most programs can take only one message at a time, so what they were doing ends.
 const SPOKE: &str = "(The user says this while you were working, and it has stopped you. Answer it first, then go on with \
@@ -43,10 +54,18 @@ enum Asked {
     Session,
     /// To set the model, or that it asks before it does something. With the words for the person when it refuses.
     Setting(String),
+    /// To let another model talk. When it refuses, the one before goes on.
+    Model,
+    /// A new conversation, for later.
+    Anew,
+    /// To end the one before.
+    Close,
     Prompt,
 }
 
 struct Message {
+    /// What the person has said, and with all that Eyeline adds to it.
+    said: String,
     text: String,
     picture: Option<String>,
 }
@@ -75,6 +94,7 @@ struct Call {
     has_asked: bool,
     /// What the person has read about it.
     doing: String,
+    is_over: bool,
 }
 
 struct Question {
@@ -92,6 +112,7 @@ pub(crate) struct Acp {
     program: Option<Program>,
     briefing: Briefing,
     login: Login,
+    kept: Option<Kept>,
 
     child: Option<Child>,
     asked: HashMap<u64, Asked>,
@@ -104,6 +125,31 @@ pub(crate) struct Acp {
     sees: bool,
     /// What it has to know, until it has heard it.
     instructions: Option<String>,
+    /// It does not know the agent that Eyeline has written for it, so it works as it always does.
+    is_plain: bool,
+    /// What it was told first, until something comes back.
+    first: Vec<Message>,
+
+    past: Past,
+    /// How long the conversation was with its first message, and how long it is now, in tokens.
+    length: Option<(u64, u64)>,
+    /// With what a conversation is opened.
+    opens: Value,
+    /// It was asked for a new one, and what came. The next message goes there.
+    prepares: bool,
+    spare: Option<Value>,
+    /// The conversation is new, and the next message has to tell what was before.
+    is_new: bool,
+
+    /// Who talks: as the person has chosen it, and now.
+    chosen: Talks,
+    talks: Talks,
+    /// The small model does the talk.
+    saves: bool,
+    /// It is being asked how much of the plan is used, and when it was the last time.
+    asks_limits: Option<Once>,
+    limits_at: Option<Instant>,
+    plan: Vec<Window>,
 
     prompt: Option<Prompt>,
     /// Said, and not yet told to it.
@@ -137,6 +183,10 @@ impl Acp {
         let watches = Watches::new(queue.clone(), setup.eyeline.clone(), setup.folder.join("watch"));
         Acp {
             login: Login::new(queue.clone()),
+            kept: program
+                .as_ref()
+                .filter(|_| agent.keeps)
+                .map(|program| Kept::new(&setup.folder, &system::home(), &places, program)),
             queue,
             tell,
             places,
@@ -152,6 +202,20 @@ impl Acp {
             limit: None,
             sees: false,
             instructions: None,
+            is_plain: false,
+            first: Vec::new(),
+            past: Past::default(),
+            length: None,
+            opens: Value::Null,
+            prepares: false,
+            spare: None,
+            is_new: false,
+            chosen: Talks::default(),
+            talks: Talks::default(),
+            saves: false,
+            asks_limits: None,
+            limits_at: None,
+            plan: Vec::new(),
             prompt: None,
             next: Vec::new(),
             watches,
@@ -195,6 +259,9 @@ impl Acp {
         let mut folder = fs::create_dir_all(&self.setup.folder);
         if self.agent.asks_by_rules {
             folder = folder.and_then(|()| agents::write_antigravity_rules(&self.setup.folder));
+            if !self.is_plain {
+                command.arg(agents::ANTIGRAVITY_AS);
+            }
         }
         match folder.and_then(|()| Child::start(command, &self.queue)) {
             Ok(child) => self.child = Some(child),
@@ -217,13 +284,13 @@ impl Acp {
         }
     }
 
-    fn tell(&mut self, message: Message) {
-        let mut text = if self.is_ready { self.briefing.words(&message.text) } else { message.text };
+    fn tell(&mut self, said: String, picture: Option<String>) {
+        let mut text = if self.is_ready { self.briefing.words(&said) } else { said.clone() };
         text += &self.watches.list();
         if self.withdraw(Fate::Replaced) {
             text = format!("{SPOKE}\n\n{text}");
         }
-        self.next.push(Message { text, picture: message.picture });
+        self.next.push(Message { said, text, picture });
         self.tell_next();
     }
 
@@ -232,13 +299,25 @@ impl Acp {
         if !self.is_ready || self.prompt.is_some() || (self.next.is_empty() && self.ready.is_empty()) {
             return;
         }
+        let messages = std::mem::take(&mut self.next);
+        // Whoever is to go on with something still needs what it has seen.
+        if !messages.is_empty() && !messages.iter().any(|message| message.text.starts_with(SPOKE)) {
+            self.change_over();
+        }
         let mut parts: Vec<_> = self.instructions.iter().map(|words| said(words)).collect();
         parts.extend(std::mem::take(&mut self.ready).iter().map(|words| said(words)));
-        for message in std::mem::take(&mut self.next) {
-            if let Some(picture) = message.picture.filter(|_| self.sees) {
+        if !messages.is_empty() && self.is_new {
+            parts.push(said(&self.past.text()));
+        }
+        for message in &messages {
+            self.past.hear(&message.said);
+            if let Some(picture) = message.picture.as_ref().filter(|_| self.sees) {
                 parts.push(json!({"type": "image", "mimeType": "image/jpeg", "data": picture}));
             }
             parts.push(said(&message.text));
+        }
+        if self.instructions.is_some() && self.agent.asks_by_rules && !self.is_plain {
+            self.first = messages;
         }
         self.send_prompt(parts, false);
     }
@@ -259,12 +338,22 @@ impl Acp {
         self.briefing.rests = None;
         self.is_holding = false;
         self.next.clear();
+        self.first.clear();
+        let is_theirs = self.works_for_them();
         self.withdraw(Fate::Stopped);
+        if is_theirs {
+            self.past.cut();
+        }
         self.think(Thought::Done);
     }
 
     /// Nobody wants the answer that it is working on any more. True when that takes it from work for the person.
     fn withdraw(&mut self, fate: Fate) -> bool {
+        if self.works_for_them() && self.waiting.is_empty() && self.questions.is_empty() {
+            let on_its_way: Vec<_> =
+                self.calls.values().filter(|call| !call.is_over).map(|call| call.about.clone()).collect();
+            on_its_way.iter().for_each(|call| self.remember(call));
+        }
         let Some(prompt) = &mut self.prompt else { return false };
         let before = std::mem::replace(&mut prompt.fate, fate);
         let is_note = prompt.is_note;
@@ -285,7 +374,8 @@ impl Acp {
 
     fn hold(&mut self) {
         let is_quiet = self.is_ready && self.prompt.is_none();
-        let can_wait = is_quiet && self.asks_first && !self.acts_unasked;
+        // While it saves, nothing goes out before the sentence is over: half a sentence costs as much as a whole one.
+        let can_wait = is_quiet && self.asks_first && !self.acts_unasked && !self.saves;
         self.is_holding |= can_wait;
         self.think(Thought::Holds(can_wait));
     }
@@ -326,15 +416,42 @@ impl Acp {
         match asked {
             Asked::Initialize => self.open_session(reply),
             Asked::Session => self.set_up(reply),
-            Asked::Setting(_) => self.check_ready(),
+            Asked::Setting(_) | Asked::Model => self.check_ready(),
+            Asked::Anew => {
+                self.begun(reply);
+                (self.prepares, self.spare) = (false, Some(reply.clone()));
+            }
+            Asked::Close => self.tidy(),
+            Asked::Prompt if self.is_mute(reply) => self.start_plain(),
             Asked::Prompt => self.finish(text(&reply["stopReason"]) != "cancelled", None),
         }
+    }
+
+    /// Antigravity answers nothing, and says that all is well, when the agent that Eyeline has written for it has a tool that it does
+    /// not know. Its next version may call one of them something else.
+    fn is_mute(&self, reply: &Value) -> bool {
+        !self.first.is_empty() && self.instructions.is_some() && self.is_wanted() && reply["usage"].is_null()
+    }
+
+    /// Asks it the same again, without that agent.
+    fn start_plain(&mut self) {
+        let mut first = std::mem::take(&mut self.first);
+        for message in &mut first {
+            self.past.cut();
+            message.text.clone_from(&message.said);
+        }
+        (self.child, self.session, self.prompt) = (None, None, None);
+        (self.is_ready, self.is_plain) = (false, true);
+        self.forget_conversation();
+        self.next.splice(0..0, first);
+        self.start();
     }
 
     fn refused(&mut self, asked: Asked, error: &Value) {
         let name = &self.agent.name;
         let why = reason(error);
-        if is_signed_out(error) && !matches!(asked, Asked::Setting(_)) {
+        let is_needed = matches!(asked, Asked::Initialize | Asked::Session | Asked::Prompt);
+        if is_signed_out(error) && is_needed {
             if self.agent.sign_in.is_some() {
                 return self.end_with(Thought::SignedOut);
             }
@@ -344,6 +461,10 @@ impl Acp {
         match asked {
             Asked::Initialize | Asked::Session => self.fail(format!("{name} could not be started. {why}")),
             Asked::Setting(why) => self.fail(why),
+            Asked::Model => self.check_ready(),
+            // Then this one goes on, and after the next answer it is asked again.
+            Asked::Anew => self.prepares = false,
+            Asked::Close => {}
             Asked::Prompt => self.finish(false, Some(format!("{name} says: {why}"))),
         }
     }
@@ -355,11 +476,8 @@ impl Acp {
         }
         let can = &reply["agentCapabilities"];
         self.sees = can["promptCapabilities"]["image"] == true;
-        let mut instructions = self.briefing.start(Hands::One);
-        instructions += &format!("\n\nThe user's home folder is {}.", system::home().display());
-        if !self.sees {
-            instructions += &format!("\n\n{BLIND}");
-        }
+        let instructions = self.briefing.start(Hands::One);
+        let instructions = self.completed(instructions);
         let mut environment = vec![json!({"name": "EYELINE_WAITS", "value": self.watches.folder})];
         if self.sees {
             environment.push(json!({"name": "EYELINE_SEES", "value": "1"}));
@@ -378,14 +496,89 @@ impl Acp {
         if can["sessionCapabilities"]["systemPrompt"].is_object() {
             session["systemPrompt"] = json!({"mode": "append", "content": [said(&instructions)]});
         } else {
-            self.instructions = Some(format!("{instructions}\n\nWhat follows is the user's first message."));
+            self.instructions = Some(as_message(&instructions));
         }
+        self.opens = session.clone();
         self.ask("session/new", session, Asked::Session);
     }
 
-    /// Chooses the model, and that it asks before it does something.
+    fn completed(&self, mut instructions: String) -> String {
+        instructions += &format!("\n\nThe user's home folder is {}.", system::home().display());
+        if !self.sees {
+            instructions += &format!("\n\n{BLIND}");
+        }
+        instructions
+    }
+
+    /// Whether nobody needs any more what was seen in this conversation.
+    fn can_leave(&self) -> bool {
+        self.prompt.is_none()
+            && self.waiting.is_empty()
+            && self.questions.is_empty()
+            && self.ready.is_empty()
+            && self.watches.tasks().next().is_none()
+            && !self.past.is_asking()
+    }
+
+    /// Asks for a new conversation when this one is long: every step reads all of it again. Nobody waits for it.
+    fn prepare(&mut self) {
+        let Some(long) = self.agent.long else { return };
+        let is_long = self.length.is_some_and(|(first, now)| now.saturating_sub(first) >= long);
+        if is_long && !self.prepares && self.spare.is_none() && self.can_leave() {
+            self.prepares = true;
+            self.ask("session/new", self.opens.clone(), Asked::Anew);
+        }
+    }
+
+    /// To the new conversation, if it is ready and this one can end.
+    fn change_over(&mut self) {
+        if !self.can_leave() {
+            return;
+        }
+        let Some(spare) = self.spare.take() else { return };
+        self.ask("session/close", json!({"sessionId": self.session}), Asked::Close);
+        self.choose(&spare);
+        let instructions = self.briefing.start_again(Hands::One);
+        self.instructions = Some(as_message(&self.completed(instructions)));
+        self.forget_conversation();
+    }
+
+    /// The next one knows only the words of it.
+    fn forget_conversation(&mut self) {
+        (self.length, self.prepares, self.spare) = (None, false, None);
+        self.is_new = self.agent.long.is_some() && !self.past.is_empty();
+    }
+
     fn set_up(&mut self, session: &Value) {
+        self.choose(session);
+        if self.agent.small.is_some() {
+            let tier = &session["_meta"]["antigravity"]["tier"];
+            self.think(Thought::Account(accounts::of_google(text(&tier["id"]), text(&tier["name"]))));
+            self.ask_limits();
+        }
+        // What the last time has left.
+        self.tidy();
+        self.check_ready();
+    }
+
+    fn begun(&self, session: &Value) {
+        if let (Some(kept), Some(id)) = (&self.kept, session["sessionId"].as_str()) {
+            kept.begun(id);
+        }
+    }
+
+    /// Deletes the conversations that are over. Nobody waits for it.
+    fn tidy(&self) {
+        let Some(kept) = self.kept.clone() else { return };
+        let next = self.spare.as_ref().and_then(|spare| spare["sessionId"].as_str()).map(String::from);
+        let now: Vec<_> = self.session.iter().cloned().chain(next).collect();
+        thread::spawn(move || kept.tidy(&now));
+    }
+
+    /// Goes to this conversation, and chooses the model, and that it asks before it does something.
+    fn choose(&mut self, session: &Value) {
         self.session = session["sessionId"].as_str().map(Into::into);
+        self.begun(session);
         let name = self.agent.name.clone();
         let model = self.setup.model.clone();
         if !model.is_empty() && self.agent.model_flag.is_none() {
@@ -396,7 +589,54 @@ impl Acp {
             let why = format!("{name} cannot be made to ask before it does something. Update {name}, then try again.");
             self.set(session, "mode", mode, why);
         }
-        self.check_ready();
+        if self.agent.small.is_some() {
+            let now = |what| match offers(session, what) {
+                Offers::Option { current, .. } => current,
+                _ => String::new(),
+            };
+            let current = now("model");
+            // What another model thinks nobody knows yet.
+            let effort = if model.is_empty() || model == current { now("thought_level") } else { String::new() };
+            self.talks = Talks { model: if model.is_empty() { current } else { model }, effort };
+            if self.chosen.model.is_empty() {
+                self.chosen = Talks { model: self.talks.model.clone(), effort: LITTLE.into() };
+            }
+            self.take_model();
+        }
+    }
+
+    /// Lets the small model talk, or the chosen one again. Not in the middle of an answer.
+    fn take_model(&mut self) {
+        let Some(small) = &self.agent.small else { return };
+        let wanted = if self.saves { small.clone() } else { self.chosen.clone() };
+        // It does not say which one it has.
+        if self.session.is_none() || self.prompt.is_some() || self.chosen.model.is_empty() || self.talks == wanted {
+            return;
+        }
+        // Another model thinks as much as it did the last time.
+        let model = (self.talks.model != wanted.model).then_some(("model", &wanted.model));
+        for (what, value) in model.into_iter().chain([("thought_level", &wanted.effort)]) {
+            let set = json!({"sessionId": self.session, "configId": what, "value": value});
+            self.ask("session/set_config_option", set, Asked::Model);
+        }
+        self.talks = wanted;
+    }
+
+    /// Asks its program how much of the plan is used, if that is some time ago.
+    fn ask_limits(&mut self) {
+        let is_old = self.limits_at.is_none_or(|at| at.elapsed() >= LIMITS_HOLD);
+        let (Some(program), true, true) = (&self.program, is_old, self.asks_limits.is_none()) else { return };
+        if self.agent.limits.is_empty() {
+            return;
+        }
+        let mut command = self.places.command(program);
+        command.args(self.agent.limits).current_dir(&self.setup.folder).stdout(Stdio::piped());
+        let (queue, model) = (self.queue.clone(), self.chosen.model.clone());
+        let done = move |said: Option<Vec<u8>>| {
+            let _ = queue.send(Event::Plan(said.and_then(|said| accounts::google_plan(&said, &model))));
+        };
+        self.limits_at = Some(Instant::now());
+        self.asks_limits = Once::start(command, Ends::All, LIMITS_TAKE, done).ok();
     }
 
     /// In the two ways that programs offer it. One that offers neither goes on as it is.
@@ -416,7 +656,7 @@ impl Acp {
 
     fn check_ready(&mut self) {
         // Refused in the meantime, or still something to answer.
-        if self.child.is_none() || !self.asked.is_empty() {
+        if self.is_ready || self.child.is_none() || !self.asked.is_empty() {
             return;
         }
         self.limit = None;
@@ -448,6 +688,11 @@ impl Acp {
         }
     }
 
+    /// What it does now is what they have asked for, and no note.
+    fn works_for_them(&self) -> bool {
+        self.is_wanted() && self.prompt.as_ref().is_some_and(|prompt| !prompt.is_note)
+    }
+
     /// What comes now is for the person.
     fn is_wanted(&self) -> bool {
         self.prompt.as_ref().is_some_and(|prompt| prompt.fate == Fate::Wanted)
@@ -456,23 +701,55 @@ impl Acp {
     fn follow(&mut self, update: &Value) {
         match text(&update["sessionUpdate"]) {
             "agent_message_chunk" => {
-                self.instructions = None;
+                (self.instructions, self.is_new) = (None, false);
                 let Some(words) = update["content"]["text"].as_str().filter(|words| !words.is_empty()) else { return };
                 let message = update["messageId"].as_str().map(str::to_owned);
+                let is_for_them = self.works_for_them();
                 if self.speaking.as_ref().is_some_and(|(last, is_apart)| *is_apart || *last != message) {
                     self.think(Thought::Saying(" ".into()));
+                    if is_for_them {
+                        self.past.say(" ");
+                    }
                 }
                 self.speaking = Some((message, false));
+                if is_for_them {
+                    self.past.say(words);
+                }
                 self.think(Thought::Saying(words.into()));
             }
             "tool_call" | "tool_call_update" => {
-                self.instructions = None;
+                (self.instructions, self.is_new) = (None, false);
                 if let Some((_, is_apart)) = &mut self.speaking {
                     *is_apart = true;
                 }
                 self.follow_call(update);
             }
+            "usage_update" => {
+                if let Some(now) = update["used"].as_u64().filter(|now| *now > 0) {
+                    self.length = Some((self.length.map_or(now, |(first, _)| first), now));
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// For the next conversation: what it has done, and what came of it.
+    fn remember(&mut self, call: &Value) {
+        let input = input(call);
+        match (self.eyeline(call), kind(call)) {
+            (Some(tool), _) => self.past.did(tool, input),
+            (None, "execute") => {
+                let command = ["CommandLine", "command"].into_iter().find_map(|name| input[name].as_str());
+                self.past.did("Bash", &json!({"command": command}));
+            }
+            (None, "edit") => self.past.did("Write", &json!({"file_path": paths(call).first()})),
+            _ => return,
+        }
+        if call["status"] == "failed" {
+            self.past.failed();
+        }
+        for part in list(&call["content"]) {
+            self.past.read(text(&part["content"]["text"]));
         }
     }
 
@@ -483,9 +760,16 @@ impl Acp {
             about: json!({}),
             has_asked: false,
             doing: String::new(),
+            is_over: false,
         });
         for (name, value) in update.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null()) {
             call.about[name] = value.clone();
+        }
+        let is_over = matches!(text(&call.about["status"]), "completed" | "failed");
+        let has_ended = is_over && !std::mem::replace(&mut call.is_over, is_over);
+        if has_ended && self.works_for_them() {
+            let about = self.calls[&id].about.clone();
+            self.remember(&about);
         }
         let call = &self.calls[&id];
         let doing = self.doing(&call.about);
@@ -558,6 +842,8 @@ impl Acp {
     fn finish(&mut self, well: bool, problem: Option<String>) {
         let Some(prompt) = self.prompt.take() else { return };
         self.limit = None;
+        self.take_model();
+        self.ask_limits();
         let steps = self.calls.values().map(|call| self.steps(&call.about)).sum();
         self.briefing.did(steps);
         self.calls.clear();
@@ -574,10 +860,20 @@ impl Acp {
             return self.tell_next();
         }
         if let Some(problem) = problem {
+            if !prompt.is_note {
+                self.past.unanswered();
+            }
             return self.think(Thought::Failed(problem));
         }
-        self.instructions = None;
+        (self.instructions, self.is_new) = (None, false);
+        self.first.clear();
         self.think(Thought::Done);
+        if well {
+            if !prompt.is_note {
+                self.past.ended();
+            }
+            self.prepare();
+        }
         self.briefing.rests = self.briefing.wants_note().then(|| Instant::now() + QUIET);
         self.tell_next();
     }
@@ -617,11 +913,18 @@ impl Acp {
         if !self.agent.asks_by_rules {
             return false;
         }
-        // It keeps what Eyeline's tools can do in files, and reads there.
-        let tools = system::home().join(".gemini/antigravity-cli/mcp/eyeline");
-        let is_about_tools = |path: &&str| Path::new(path).parent() == Some(&tools);
+        // It keeps what Eyeline's tools can do in files, and the pictures that they give it in this conversation, and reads there.
+        let its = system::home().join(".gemini/antigravity-cli");
+        let tools = its.join("mcp/eyeline");
+        let steps = self.session.as_ref().map(|id| its.join("brain").join(id).join(".system_generated/steps"));
+        let is_its = |path: &&str| {
+            let path = Path::new(path);
+            let is_picture = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("media_"));
+            let step = path.parent().and_then(Path::parent);
+            path.parent() == Some(&tools) || is_picture && step.is_some() && step == steps.as_deref()
+        };
         let paths = paths(call);
-        call["name"] == "search_web" || call["kind"] == "read" && !paths.is_empty() && paths.iter().all(is_about_tools)
+        call["name"] == "search_web" || call["kind"] == "read" && !paths.is_empty() && paths.iter().all(is_its)
     }
 
     /// Whether it has done, without a question, what it must never do without one.
@@ -693,6 +996,12 @@ impl Acp {
         self.is_ready = false;
         self.limit = None;
         self.instructions = None;
+        self.first.clear();
+        self.briefing.rests = None;
+        if self.works_for_them() {
+            self.past.unanswered();
+        }
+        self.forget_conversation();
         self.prompt = None;
         self.next.clear();
         self.ready.clear();
@@ -714,11 +1023,20 @@ impl Acp {
     }
 }
 
+impl Drop for Acp {
+    fn drop(&mut self) {
+        self.child = None;
+        if let Some(kept) = &self.kept {
+            kept.tidy(&[]);
+        }
+    }
+}
+
 impl Adapter for Acp {
     fn order(&mut self, order: Order) {
         match order {
             Order::Start => self.start(),
-            Order::Tell { text, picture } => self.tell(Message { text, picture }),
+            Order::Tell { text, picture } => self.tell(text, picture),
             Order::Answer { id, allow } => self.answer(&id, allow),
             Order::Interrupt => self.interrupt(),
             Order::StopTask(id) => drop(self.stop_task(&id)),
@@ -728,8 +1046,11 @@ impl Adapter for Acp {
             Order::WorksAlone(alone) => self.briefing.works_alone = alone,
             Order::SignIn => self.sign_in(),
             Order::CancelSignIn => self.login.close(),
-            // Nobody knows which of its models is a small one.
-            Order::SavesUsage(_) => {}
+            Order::SavesUsage(saves) => {
+                let can = self.agent.small.is_some();
+                (self.saves, self.briefing.saves) = (can && saves, can && saves);
+                self.take_model();
+            }
         }
     }
 
@@ -772,7 +1093,21 @@ impl Adapter for Acp {
         self.think(Thought::Failed(format!("{name} says: {why}\n{more}").trim_end().into()));
     }
 
+    fn planned(&mut self, plan: Option<Vec<Window>>) {
+        self.asks_limits = None;
+        if let Some(plan) = plan.filter(|plan| *plan != self.plan) {
+            self.plan.clone_from(&plan);
+            self.think(Thought::Plan(plan));
+        }
+    }
+
     fn ended(&mut self) {
+        // An older one ends at once when it is started with an agent.
+        let has_said_nothing = self.asked.values().any(|asked| matches!(asked, Asked::Initialize));
+        if self.agent.asks_by_rules && !self.is_plain && has_said_nothing {
+            self.asked.clear();
+            return self.start_plain();
+        }
         let name = &self.agent.name;
         self.fail(format!("{name} has stopped by itself. Try again. If it stops again, start it yourself to see why."));
     }
@@ -857,6 +1192,11 @@ pub(crate) fn reason(error: &Value) -> String {
     let (message, data) = (text(&error["message"]), &error["data"]);
     let more = [data, &data["message"], &data["details"]].into_iter().find_map(Value::as_str);
     more.map_or_else(|| message.into(), |more| format!("{message}: {more}"))
+}
+
+/// For a program that has no other place for them.
+fn as_message(instructions: &str) -> String {
+    format!("{instructions}\n\nWhat follows is the user's first message.")
 }
 
 fn said(words: &str) -> Value {

@@ -272,7 +272,8 @@ impl Room {
 
     /// None where Eyeline knows no small model.
     fn saving(&self) -> Option<Saving> {
-        matches!(self.choices.provider.as_deref(), Some("claude" | "codex")).then_some(self.choices.saving)
+        matches!(self.choices.provider.as_deref(), Some("claude" | "codex" | "antigravity"))
+            .then_some(self.choices.saving)
     }
 
     fn pass(&mut self, news: eye_core::News) {

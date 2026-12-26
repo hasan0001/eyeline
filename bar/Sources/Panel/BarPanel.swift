@@ -310,7 +310,7 @@ import SwiftUI
                 choice.state = state.saving == saving ? .on : .off
                 list.addItem(choice)
             }
-            add(Saving.meaning)
+            add(Saving.meaning(for: state.mind))
         }
         item.submenu = list
         return item

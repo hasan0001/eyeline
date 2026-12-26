@@ -4,6 +4,8 @@ use crate::acp::{self, Offers};
 use crate::agents::{self, Agent};
 use crate::child::Ends;
 use crate::find::Places;
+use crate::kept;
+use crate::system;
 use crate::talk::Talk;
 use crate::words::{list, text};
 use parts::Model;
@@ -73,7 +75,8 @@ pub(crate) fn ask_codex(places: &Places) -> Option<Vec<Model>> {
 }
 
 pub(crate) fn ask_agent(places: &Places, agent: &Agent) -> Option<Vec<Model>> {
-    let mut command = places.command(&places.find(&agent.program)?);
+    let program = places.find(&agent.program)?;
+    let mut command = places.command(&program);
     command.args(&agent.arguments).envs(agent.environment.iter().map(|(name, value)| (name, value)));
     if agent.id == "opencode" {
         command.env("OPENCODE_CONFIG_CONTENT", agents::opencode_settings(&agents::opencode_folder())?);
@@ -92,6 +95,10 @@ pub(crate) fn ask_agent(places: &Places, agent: &Agent) -> Option<Vec<Model>> {
         talk.ask("session/new", json!({"cwd": folder, "mcpServers": []}))?
     }
     .ok()?;
+    if agent.keeps {
+        drop(talk);
+        kept::forget(&system::home(), places, &program, text(&session["sessionId"]));
+    }
     let (Offers::Option { all, .. } | Offers::Old { all, .. }) = acp::offers(&session, "model") else { return None };
     let theirs = all.iter().map(|(id, name)| model(id, name));
     Some(of_agent(agent).into_iter().chain(theirs).collect())

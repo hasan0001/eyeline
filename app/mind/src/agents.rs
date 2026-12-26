@@ -1,6 +1,6 @@
 //! What has to be known about each program that speaks the Agent Client Protocol.
 
-use crate::acp::QUIZ;
+use crate::acp::{LITTLE, QUIZ};
 use crate::find;
 use crate::system::{self, System};
 use serde_json::{Map, Value, json};
@@ -26,6 +26,15 @@ pub(crate) struct Agent {
     pub names_in_titles: bool,
     /// It asks only because a file in its folder tells it to, see `write_antigravity_rules`.
     pub asks_by_rules: bool,
+    /// Does all of it when usage is saved.
+    pub small: Option<Talks>,
+    /// In tokens: when a conversation has grown by this much, a new one takes over that knows only the words of it. None: it goes
+    /// on for as long as the program lets it.
+    pub long: Option<u64>,
+    /// It keeps every conversation on the disk, see `kept`.
+    pub keeps: bool,
+    /// What to ask it to learn how much of the plan is used. That costs nothing.
+    pub limits: &'static [&'static str],
     pub site: String,
     /// What one gets there, when that is not called like the AI.
     pub download: Option<&'static str>,
@@ -35,6 +44,13 @@ pub(crate) struct Agent {
     pub sign_in: Option<&'static str>,
     /// For whoever is not let in on that page.
     pub not_let_in: &'static str,
+}
+
+/// Which model does the talk, and how much it thinks, both as the program calls them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Talks {
+    pub model: String,
+    pub effort: String,
 }
 
 /// Google calls it so for companies as well.
@@ -69,6 +85,11 @@ pub(crate) fn all() -> Vec<Agent> {
             program: "agy".into(),
             asking: Some("default"),
             asks_by_rules: true,
+            small: Some(Talks { model: "gemini-helium".into(), effort: LITTLE.into() }),
+            // To read again what is there costs a twentieth of what is new, so later than with the others, see `past::LONG`.
+            long: Some(20_000),
+            keeps: true,
+            limits: &["usage", "--json"],
             download: Some("Antigravity CLI"),
             sign_in: GOOGLE,
             ..agent("antigravity", "Antigravity", &["acp"], "https://antigravity.google/product/antigravity-cli", "")
@@ -129,6 +150,34 @@ impl Agent {
 /// What there is to do for whoever is not signed in to one that opens its own page.
 pub(crate) const OPENS: &str = "Eyeline opens the page for that.";
 
+/// The name under which Antigravity finds `ANTIGRAVITY_AGENT`.
+pub(crate) const ANTIGRAVITY_AS: &str = "--agent=eyeline";
+
+/// Antigravity as it is needed here: https://antigravity.google/docs/custom-agents. Made for programming, it sends 33000 tokens
+/// with the first message, for its own instructions, skills and tools. With this file there are 6000. A tool that it does not
+/// know makes it answer nothing at all, see `Acp::is_mute`.
+const ANTIGRAVITY_AGENT: &str = "---
+name: eyeline
+description: The voice on the user's computer.
+excludeDefaultComponents: true
+mainAgent: true
+subagent: false
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - run_command
+  - search_web
+  - read_url_content
+---
+You are Eyeline, the voice on the user's computer. The first message says what that means. The user may keep rules in files for \
+other work, such as programming. They are not for you: do not read files that they name, unless the user asks you to.
+
+The picture that a tool gives you comes as a file, and opening it makes the user wait for five seconds. After act, open it only \
+when the words of its answer leave open whether it worked, or when you need to see something for the next step. Else go on, or \
+answer at once.
+";
+
 /// Antigravity has to ask before it does anything. In its mode "default" it says that it does, but it reads and writes files
 /// outside of its folder without a question: https://github.com/google-antigravity/antigravity-cli/issues/2459. A rule in the
 /// folder where it works makes it ask each time: https://antigravity.google/docs/hooks
@@ -137,7 +186,8 @@ pub(crate) const OPENS: &str = "Eyeline opens the page for that.";
 /// be: it runs in the folder of the rules, and in a file no system changes the quotes.
 pub(crate) fn write_antigravity_rules(folder: &Path) -> io::Result<()> {
     let folder = folder.join(".agents");
-    fs::create_dir_all(&folder)?;
+    fs::create_dir_all(folder.join("agents"))?;
+    fs::write(folder.join("agents/eyeline.md"), ANTIGRAVITY_AGENT)?;
     let shows = if cfg!(windows) { "type" } else { "cat" };
     let rule = |tools: &str, file: &str, answer: Value| {
         fs::write(folder.join(file), answer.to_string())?;

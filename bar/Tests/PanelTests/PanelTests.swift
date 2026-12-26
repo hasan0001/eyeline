@@ -168,7 +168,7 @@ let errands = [Errand(id: "kim", name: "Write to Kim"), Errand(id: "k7", name: "
     fixture.state.usage.count(81)
     #expect(try list().items.map(\.title) == ["Today: 81 orders", "In 7 days: 81 orders", "Claude has not told how full your plan is"])
     fixture.state.canSaveUsage = true
-    #expect(try list().items.map(\.title).suffix(5) == ["", "Save usage by itself", "Always save usage", "Never save usage", Saving.meaning])
+    #expect(try list().items.map(\.title).suffix(5) == ["", "Save usage by itself", "Always save usage", "Never save usage", Saving.meaning(for: fixture.state.mind)])
     #expect(try list().item(withTitle: "Save usage by itself")?.state == .on, "nobody has to find it")
     let menu = try list()
     menu.performActionForItem(at: menu.indexOfItem(withTitle: "Always save usage"))

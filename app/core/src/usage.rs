@@ -154,6 +154,12 @@ impl Usage {
         self.said_accounts.extend(is_news.then(|| name.clone()));
         self.save();
         is_news.then(|| {
+            // Google's small plans only have small models.
+            if mind == "Antigravity" {
+                return format!(
+                    "{name} is a small plan, so I save usage where I can. You can change that in my menu, under Usage."
+                );
+            }
             format!(
                 "{name} is a small plan, so I use a small model, which makes it last about ten times longer. You can change that \
                  in my menu, under Usage."
@@ -329,6 +335,14 @@ mod tests {
             )
         );
         assert_eq!(usage.learn_account(Some(plus()), "ChatGPT", automatic), None, "once is enough");
+        // It only has small models, so nothing is said of one.
+        let googles = Account { name: "Google AI Plus".into(), is_small: true };
+        assert_eq!(
+            usage.learn_account(Some(googles), "Antigravity", automatic).as_deref(),
+            Some(
+                "Google AI Plus is a small plan, so I save usage where I can. You can change that in my menu, under Usage."
+            )
+        );
         assert!(usage.saves("ChatGPT", automatic, NOON));
         let max = Account { name: "Claude Max".into(), is_small: false };
         assert_eq!(usage.learn_account(Some(max), "Claude", automatic), None);

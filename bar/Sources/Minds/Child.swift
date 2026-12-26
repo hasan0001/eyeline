@@ -9,11 +9,13 @@ import Foundation
     private let input = Pipe()
     private let writing = DispatchQueue(label: "eyeline.mind.input")
     private var reading: Task<Void, Never>?
+    private let endsItself: Bool
 
     init(
         _ path: URL, arguments: [String], environment: [String: String], folder: URL,
-        onLine: @escaping @MainActor (Data) -> Void, onEnd: @escaping @MainActor () -> Void
+        onLine: @escaping @MainActor (Data) -> Void, endsItself: Bool = false, onEnd: @escaping @MainActor () -> Void
     ) throws {
+        self.endsItself = endsItself
         let output = Pipe()
         program.executableURL = path
         program.arguments = arguments
@@ -28,8 +30,10 @@ import Foundation
 
         guardian.executableURL = URL(filePath: "/bin/sh")
         guardian.arguments = [
-            "-c", "read -r _; kill $0; sleep 5; kill -9 $0", String(program.processIdentifier),
-        ]
+            // With a $1 it ends when its input does, and has something to do before that.
+            "-c", "read -r _; [ $1 ] && for _ in $(seq 40); do kill -0 $0 || exit; sleep 0.1; done; kill $0; sleep 5; kill -9 $0",
+            String(program.processIdentifier),
+        ] + (endsItself ? ["itself"] : [])
         guardian.standardInput = lifeline
         guardian.standardOutput = FileHandle.nullDevice
         guardian.standardError = FileHandle.nullDevice
@@ -61,6 +65,7 @@ import Foundation
     /// Ends the program and everything it started. Nothing more is heard from it.
     func stop() {
         reading?.cancel()
+        if endsItself { writing.async { [handle = input.fileHandleForWriting] in try? handle.close() } }
         try? lifeline.fileHandleForWriting.close()
     }
 
