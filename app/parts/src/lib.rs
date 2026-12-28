@@ -8,8 +8,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod name;
+mod plain;
+pub mod risky;
 
 pub use name::{after_name, calls_by_name};
+pub use plain::{is_of_a_word, plain};
 
 pub type Tell<T> = Arc<dyn Fn(T) + Send + Sync>;
 
@@ -67,7 +70,8 @@ pub enum Thought {
     Ready,
     /// The next piece of its answer, in the middle of a word or not.
     Saying(String),
-    /// What it does now, for the person to read: "Clicking".
+    /// What it does now, in the words in which every AI tells of it: "Clicking". After a line break comes how this AI calls it,
+    /// see `known` and `shown`. "Thinking" with such words is no step: it only says what it is thinking about.
     Doing(String),
     /// It wants to do something that needs the person's yes.
     Asks {
@@ -92,9 +96,26 @@ pub enum Thought {
     Account(Option<Account>),
     /// How full the person's plan is, when their program tells it. Everything that uses the plan counts, not only the eye.
     Plan(Vec<Window>),
+    /// How much of it was Eyeline itself. None where nobody knows it.
+    Share(Option<Share>),
     /// The answer to `Order::Hold`. False when it is busy or cannot wait: then it must not be told anything early.
     Holds(bool),
+    /// Something was done before `Order::Release`, see `Order::Harmless`. What they say now goes on with that.
+    WentOut,
 }
+
+/// Of what `Thought::Doing` says, the words that are the same for every AI.
+pub fn known(doing: &str) -> &str {
+    doing.split_once('\n').map_or(doing, |(known, _)| known)
+}
+
+/// Of what `Thought::Doing` says, the words that the person reads.
+pub fn shown(doing: &str) -> &str {
+    doing.split_once('\n').map_or(doing, |(_, shown)| shown)
+}
+
+/// How every AI says that it is thinking.
+pub const THINKING: &str = "Thinking";
 
 impl Thought {
     /// It belongs to one answer, and says nothing about the AI itself or its other tasks.
@@ -113,7 +134,9 @@ impl Thought {
             | Thought::SignedIn(_)
             | Thought::Account(_)
             | Thought::Plan(_)
-            | Thought::Holds(_) => false,
+            | Thought::Share(_)
+            | Thought::Holds(_)
+            | Thought::WentOut => false,
         }
     }
 }
@@ -159,6 +182,14 @@ pub struct Window {
     pub until: Option<u64>,
 }
 
+/// About how much of one week of the person's plan Eyeline itself has used, in percent, reckoned from its own tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Share {
+    pub today: f64,
+    /// Today and the six days before.
+    pub week: f64,
+}
+
 /// Something that goes on in the background while the AI talks and works on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
@@ -185,6 +216,8 @@ pub enum Order {
     },
     /// Stop what it does now, also what waits for `Release`. Nothing more comes from that answer but `Done`, at once.
     Interrupt,
+    /// They have said stop, and not only gone on with their sentence: nobody wants any more what was ready before that.
+    Forget,
     /// End the task in the background with this id, and let everything else go on.
     StopTask(String),
     /// From now on it may think, look and answer, but its hands wait for `Release`: the person may not have finished.
@@ -192,6 +225,9 @@ pub enum Order {
     /// The person speaks while it works: what its hands want to do next waits for `Release`. It says nothing to this.
     Wait,
     Release,
+    /// They have been silent for a moment, and their words lack nothing. While its hands wait, what does no harm and is easily taken back
+    /// goes out all the same: a page is opened, a link is pressed. False: they speak again. `Hold`, `Wait` and `Release` end it too.
+    Harmless(bool),
     /// The person's own switch "Work without asking".
     WorksAlone(bool),
     /// The small model does the talk, or again the chosen one. It counts from the next sentence on.

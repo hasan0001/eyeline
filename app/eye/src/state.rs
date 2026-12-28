@@ -47,11 +47,15 @@ pub struct State {
     pub reply: String,
     /// What the AI does now, or empty.
     pub doing: String,
+    /// For so many seconds it has been thinking, as soon as that is worth telling. Else 0.
+    pub thinks_for: u64,
     pub question: Option<Question>,
     /// The person's switch "Work without asking": every question of the AI is answered with yes.
     pub works_alone: bool,
     /// How much they have used it, and how full their plan is, in lines.
     pub usage: Vec<String>,
+    /// How full the week is, in few words, or empty.
+    pub week: String,
     /// When the small model does the talk. None when Eyeline knows no small one of this AI.
     pub saving: Option<Saving>,
     /// The person talks to somebody else, and only what is said to its name counts.
@@ -114,6 +118,8 @@ pub enum Act {
     WorksAlone(bool),
     /// When the small model does the talk.
     Save(Saving),
+    /// The menu is open, and since something was last said a week or a day may have ended.
+    Reckon,
     /// From now on listen only to its name, or to everything again.
     Aside(bool),
     /// Follow every voice, or only the one that the ears know.
@@ -232,12 +238,13 @@ impl Status {
             return None;
         }
         let says = |text: &str, stops| Some(Status { text: text.trim_end().to_string(), stops, lists: false });
+        let thinks_for = if state.thinks_for == 0 { String::new() } else { format!(" {} s", state.thinks_for) };
         if !state.doing.is_empty() {
-            return says(&state.doing, true);
+            return says(&(state.doing.clone() + &thinks_for), true);
         }
         match state.mode {
             Mode::Waking => says(&format!("Starting {}", state.mind), false),
-            Mode::Thinking | Mode::Asking => says("Thinking", true),
+            Mode::Thinking | Mode::Asking => says(&format!("Thinking{thinks_for}"), true),
             Mode::Speaking => says("Speaking", true),
             Mode::Muted if is_news => says("Muted", false),
             Mode::Listening if is_news && state.is_in_call => says("In a call: say “Eyeline”", false),
@@ -316,6 +323,9 @@ mod tests {
         assert_eq!(status(false, |s| s.mode = Mode::Waking), says("Starting Claude", false));
         assert_eq!(status(false, |s| (s.mode, s.mind) = (Mode::Waking, "".into())), says("Starting", false));
         assert_eq!(status(false, |s| s.mode = Mode::Thinking), says("Thinking", true));
+        assert_eq!(status(false, |s| (s.mode, s.thinks_for) = (Mode::Thinking, 12)), says("Thinking 12 s", true));
+        let at = |s: &mut State| (s.doing, s.thinks_for) = ("Checking the board".into(), 5);
+        assert_eq!(status(false, at), says("Checking the board 5 s", true));
         assert_eq!(status(false, |s| s.doing = "Opening Notes".into()), says("Opening Notes", true));
         assert_eq!(status(false, |s| s.mode = Mode::Speaking), says("Speaking", true));
         fn task() -> Task {

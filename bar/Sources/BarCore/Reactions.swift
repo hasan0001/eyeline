@@ -30,12 +30,27 @@ import Foundation
         /// The AI has it and goes on with it. What the engine still says comes too late.
         fileprivate var isTheAIs = false
         fileprivate var hint = ""
+        /// Its words as they were heard last, and how many of them were the same the time before. The last ones can still change.
+        fileprivate var heard: [String] = [], steady = 0
+        /// The words behind those that have been dealt with. They show where to go on when the recogniser changes its mind.
+        fileprivate var next: [String] = []
+        /// All words as they were heard when the first thing was done for them.
+        fileprivate var begun: [String] = []
+        /// They are part of another sentence now, or were heard wrong. What was still under way for them is told with the next one.
+        fileprivate var isTakenBack = false
+        /// What the engine was asked about while they spoke.
+        fileprivate var asked: [String] = []
         /// So many orders of the engine have been begun for it.
         fileprivate(set) var orders = 0
+        /// So many things are being done for it, and whether there is one that the AI does not know of, unless it is told of the sentence again.
+        fileprivate var underWay = 0
+        fileprivate(set) var isNews = false
         /// It is certain that the AI has to hear it.
         var isForAI: Bool { rest == .ai || failed }
         /// The AI has to hear it if the engine does not know it either.
         var isAsked: Bool { rest == .needsOrder }
+        /// The bar does all of it itself, as far as anybody knows by now.
+        var isForHands: Bool { rest == .nothing && !failed }
         /// The AI can begin before the sentence is over.
         var goesEarly: Bool { isForAI || (isAsked && takesLong) }
     }
@@ -50,6 +65,8 @@ import Foundation
     }
 
     var onChange: (() -> Void)?
+    /// It begins with one thing on the screen, by itself.
+    var onActs: (() -> Void)?
     /// The person pauses, and now it is certain that the AI has to hear the sentence.
     var onNeedsAI: ((String) -> Void)?
     /// The engine has said whether it knows the words that were left. True: it does, and that is being done now.
@@ -70,6 +87,14 @@ import Foundation
     /// The work under way. Each piece waits for the one before.
     private var work: Task<Void, Never>?
     private var isFinding = false
+    /// So many things that the eye does itself are under way or wait, and since when it does the one that is under way.
+    private var ownSteps = 0
+    private(set) var actsSince: ContinuousClock.Instant? { didSet { if actsSince != nil { onActs?() } } }
+    private weak var actsFor: Sentence?
+    /// It does something on the screen that is not for this sentence.
+    func isAt(besides sentence: Sentence?) -> Bool { actsSince != nil && (sentence == nil || actsFor !== sentence) }
+    /// The step of a learnt order that may wait up to 20 seconds for its button, and the sentence for which it does.
+    private var waits: (step: Task<Void, Never>, sentence: Sentence)?
     /// Another round begins when what waits is not to be done any more.
     private var round = 0
     private var scrolling: Task<Void, Never>?
@@ -89,10 +114,21 @@ import Foundation
     /// A list older than this is read again before a click, and an even older one before anything is made of it.
     private static let fresh = Duration.milliseconds(500), known = Duration.seconds(1)
     private static let actedFor = Duration.seconds(60)
-    private static let shownFor = Duration.seconds(1.2), appearsWithin = Duration.seconds(1.5)
-    /// Nearly always the engine has answered by then. The AI waits no longer than that before it begins.
-    private static let answersWithin = Duration.milliseconds(80)
-    private static let passwordApps = ["com.1password", "com.agilebits", "com.apple.passwords", "com.apple.keychainaccess", "com.bitwarden", "com.lastpass", "com.dashlane"]
+    /// What was done stays to be read for so long. Longer, and it looks as if it was stuck there.
+    private static let shownFor = Duration.milliseconds(400)
+    private static let appearsWithin = Duration.seconds(1.5)
+    /// Nearly always the engine has answered by then, also when it has to look at the screen first. The AI waits no longer than that
+    /// before it begins, since whatever it begins in vain costs something of the plan.
+    private static let answersWithin = Duration.milliseconds(300)
+    /// Besides those that `Habits` knows.
+    private static let passwordApps = ["agilebits", "me.proton.pass"]
+    /// Words that ask for the same: what they name comes up. And "play" and "pause" are one key.
+    private static let same: [Set<String>] = [
+        [
+            "open", "launch", "switch", "go", "start", "show", "bring", "take", "click", "press", "tap", "hit", "select", "choose", "pick", "find", "look",
+            "view", "play", "use", "make", "create", "add",
+        ], ["play", "pause"],
+    ]
 
     init(_ hands: any Hands, habits: Habits = Habits()) { (self.hands, self.habits) = (hands, habits) }
 
@@ -124,9 +160,29 @@ import Foundation
     func hear(_ text: String, _ moment: Moment) {
         // The recogniser sets a comma after the last word, and nobody has said anything.
         let isSame = sentence.moment == .pause && Reflexes.count(text) == Reflexes.count(sentence.text)
-        sentence.text = text
+        take(text, into: sentence)
         sentence.moment = isSame ? max(moment, .pause) : moment
+        leaveWait(for: sentence)
         advance(sentence)
+    }
+
+    /// They say something new while a learnt order waits for its button, and that does not wait with it. The AI hears that it was not done.
+    private func leaveWait(for new: Sentence) {
+        guard new.moment >= .pause, let waits, waits.sentence !== new, Aside.isMeant(new.text) else { return }
+        waits.step.cancel()
+        self.waits = nil
+    }
+
+    private func take(_ text: String, into sentence: Sentence) {
+        // The recogniser cannot decide how to write this one, and that is no other word.
+        let words = Reflexes.count(text).map { $0 == "ok" ? "okay" : $0 }
+        sentence.steady = zip(words, sentence.heard).prefix { $0 == $1 }.count
+        (sentence.text, sentence.heard) = (text, words)
+        // One word more or less before what is left moves it.
+        let next = sentence.next, read = sentence.read
+        guard !next.isEmpty else { return }
+        let places = [0, 1, -1, 2, -2, 3, -3].map { read + $0 }.filter { $0 >= 0 && $0 + next.count <= words.count }
+        if let place = places.first(where: { Array(words[$0..<$0 + next.count]) == next }) { sentence.read = place }
     }
 
     /// The person had not finished this one after all, and what they say now belongs to it.
@@ -142,10 +198,29 @@ import Foundation
         return reading.rest.isOpen || (reading.rest == .nothing && !reading.steps.isEmpty) || !habits.known(text).isEmpty
     }
 
-    /// They have taken this one back. What was done for it already is told to the AI, and what they say now is another sentence.
+    /// They have taken this one back. What was done for it already, or went wrong, is told to the AI, and what they say now is another sentence.
     func takeBack(_ sentence: Sentence) -> Sentence {
-        untold += sentence.done
+        untold += sentence.done + sentence.troubles
+        (sentence.done, sentence.troubles, sentence.isTakenBack) = ([], [], true)
         return Sentence()
+    }
+
+    /// Something went wrong for it. Once they have taken it back, that is told with the next sentence, like what was done.
+    private func regret(_ trouble: String, for sentence: Sentence) {
+        if sentence.isTakenBack { untold.append(trouble) } else { sentence.troubles.append(trouble) }
+    }
+
+    /// The ear hears a sentence once more when it is over, and "open the chats" can turn out to be "close the chats". Then what was done for
+    /// the first is no part of the second, which is this new sentence. Nil: they order the same, whatever it is about.
+    func hearsAnother(_ sentence: Sentence, _ text: String) -> Sentence? {
+        let isOrder = { (word: String) in ["dont", "not", "never"].contains(word) || Aside.isOrder(word) }
+        guard let before = sentence.begun.first(where: isOrder), let now = Reflexes.count(text).first(where: isOrder),
+            // "Opened the message": the name of a thing can be a word like an order.
+            !sentence.begun.contains(now), !Self.same.contains(where: { $0.isSuperset(of: [before, now]) })
+        else { return nil }
+        // What has not begun yet does not begin any more.
+        sentence.failed = true
+        return takeBack(sentence)
     }
 
     /// What comes next is another sentence.
@@ -156,8 +231,9 @@ import Foundation
 
     /// The sentence is over, and this is all of it.
     func finish(_ sentence: Sentence, _ text: String) {
-        sentence.text = text
+        take(text, into: sentence)
         sentence.moment = .over
+        leaveWait(for: sentence)
         advance(sentence)
     }
 
@@ -216,6 +292,7 @@ import Foundation
         habits.correct()
         hands.wrong(all: false)
         round += 1
+        actsSince = nil
         stopScrolling()
         sentence = Sentence()
         doing = ""
@@ -225,6 +302,15 @@ import Foundation
         if case .task = what {} else { isHalted = true }
         hands.halt(what)
     }
+
+    /// The AI gets something else to do, and what it does for the sentence before ends. Not while the eye does something itself: that is
+    /// newer, and it would end too.
+    func breakOff() async {
+        guard ownSteps == 0 else { return }
+        if await !hands.breakOff() { isHalted = true }
+    }
+
+    func theySpeak() { hands.theySpeak() }
 
     /// They have said something new, so the hands may move again. Before anybody gets it.
     func lift() async {
@@ -242,6 +328,8 @@ import Foundation
         if !sentence.done.isEmpty { note += "\n(Already done of this: \(sentence.done.joined(separator: ", ")).)" }
         if !sentence.troubles.isEmpty { note += "\n(\(sentence.troubles.joined(separator: " ")))" }
         if !sentence.hint.isEmpty { note += "\n" + sentence.hint }
+        // How that ends is not in it yet.
+        sentence.isNews = sentence.underWay > 0
         return note
     }
 
@@ -250,22 +338,36 @@ import Foundation
     /// What can be used in the app in front, for an AI that would otherwise have to ask first, which takes it a second or two.
     /// Nothing when the sentence wants nothing done, or when the app is slow to answer.
     func controls(for text: String) async -> String {
-        let eyes = meant(by: text)
+        let name = hands.nameInFront ?? "", isSecret = Self.keepsPasswords(name) || Self.keepsPasswords(hands.front ?? "")
+        let eyes = isSecret ? "" : meant(by: text)
         guard Reflexes.wantsHands(text) else { return eyes }
         readApps()
-        let front = Likeness.plain(hands.nameInFront ?? "")
-        let named = reflexes.appsNamed(in: text).first { Likeness.plain($0) != front && !Habits.isVault($0) }
-        let look = Task { await hands.look() }, lookThere = named.map { app in Task { await hands.look(in: app) } }
+        let named = reflexes.appsNamed(in: text)
+        let look = Task { isSecret ? nil : await hands.look() }
+        let lookThere = Task { () -> Things? in
+            // When they name none, it can be about the one in which the AI has worked last.
+            let all = named.isEmpty ? await lastUsed() : named
+            guard let app = all.first(where: { Likeness.plain($0) != Likeness.plain(name) && !Self.keepsPasswords($0) }), !Task.isCancelled else { return nil }
+            return await hands.look(in: app)
+        }
         let limit = Task {
             try? await Task.sleep(for: Self.controlsTake)
             look.cancel()
-            lookThere?.cancel()
+            lookThere.cancel()
         }
         defer { limit.cancel() }
-        let here = await look.value, there = await lookThere?.value
+        let here = await look.value, there = await lookThere.value
         guard !Task.isCancelled else { return eyes }
-        return eyes + (here.map(Self.inFront) ?? "") + (there.map { Self.elsewhere($0, than: here) } ?? "")
+        return eyes + (isSecret ? Self.leftOut : here.map(Self.inFront) ?? "") + (there.map { Self.elsewhere($0, than: here) } ?? "")
     }
+
+    private func lastUsed() async -> [String] {
+        let done = await hands.handled(within: Self.usedFor) ?? []
+        return done.last { !$0.app.isEmpty }.map { [$0.app] } ?? []
+    }
+
+    /// `app`: its name or its id.
+    private static func keepsPasswords(_ app: String) -> Bool { Habits.isVault(app) || passwordApps.contains(where: app.lowercased().contains) }
 
     /// "What is this?" means what they look at.
     private func meant(by text: String) -> String {
@@ -278,22 +380,29 @@ import Foundation
 
     private static func inFront(_ things: Things) -> String {
         let usable = things.elements.filter { $0.enabled && !($0.label.isEmpty && !$0.focused) }.prefix(mostControls)
+        if keepsPasswords(things.app) { return leftOut }
         guard !usable.isEmpty else { return "" }
         let list = usable.map(line).joined(separator: " | ")
         return "\n(What act can use now in the app in front, app \"\(things.app)\", by the number to give as element: \(list). "
             + "So do not call elements first; name the app too.)"
     }
 
-    /// The one that they name, when it is not in front after all.
+    /// It begins like the list, and so the minds see that the sentence needs no picture either.
+    private static let leftOut = "\n(What act can use now in the app in front is left out: that app keeps passwords.)"
+
+    /// The one that they name or that was used last, when it is not in front after all.
     private static func elsewhere(_ things: Things, than here: Things?) -> String {
         let usable = things.elements.filter { $0.enabled && !$0.label.isEmpty }.prefix(mostElsewhere)
-        guard !usable.isEmpty, things.app != here?.app, !Habits.isVault(things.app) else { return "" }
-        return "\n(And in \(things.app), which is not in front: \(usable.map(line).joined(separator: " | ")))"
+        guard !usable.isEmpty, things.app != here?.app, !keepsPasswords(things.app) else { return "" }
+        // The engine looks for a number in the app in front when no other is named.
+        return "\n(And in \(things.app), which is not in front: \(usable.map(line).joined(separator: " | ")). With these name app \"\(things.app)\".)"
     }
 
     private static func line(_ thing: Thing) -> String { "\(thing.id) \(thing.role) \"\(thing.label.prefix(50))\"" + (thing.focused ? ", focused" : "") }
 
     private static let controlsTake = Duration.milliseconds(450), mostControls = 90, mostElsewhere = 60
+    /// For so long the app in which the AI has worked last can still be meant when another one is in front.
+    private static let usedFor = Duration.seconds(120)
 
     /// The AI does something itself.
     func mindActs(_ what: String) {
@@ -391,12 +500,13 @@ import Foundation
                 sentence.rest = reading.steps.isEmpty ? reading.rest : sentence.refused ? .nothing : .ai
                 break
             }
-            // Whoever speaks is let finish. All that it takes is known by then, so a short pause is enough.
-            guard sentence.moment >= .pause else {
+            // Whoever speaks is let finish, unless they say the next step already. Else all that it takes is known in a short pause.
+            guard sentence.moment >= .pause || hasBegunNext(sentence, after: step.end) else {
                 sentence.rest = .more
                 break
             }
             sentence.read = step.end
+            sentence.next = Array(sentence.heard.dropFirst(step.end).prefix(Self.begun))
             sentence.last = step.reflex.deed
             sentence.rest = .nothing
             run(step.reflex, for: sentence)
@@ -405,7 +515,48 @@ import Foundation
         }
         repeatHabit(sentence)
         takeOrder(sentence)
+        takeClearStep(sentence)
         find(for: sentence)
+    }
+
+    /// So many words of the next step show that the one before it is over.
+    private static let begun = 2
+
+    /// Words that were heard twice, and an order from the first word on. Whoever tells somebody something says such words too.
+    private func isClear(_ sentence: Sentence) -> Bool {
+        sentence.moment == .speaking && sentence === self.sentence && Aside.isMeant(sentence.text)
+    }
+
+    private func hasBegunNext(_ sentence: Sentence, after end: Int) -> Bool {
+        guard isClear(sentence), sentence.steady > end else { return false }
+        return sentence.heard[end..<sentence.steady].drop(while: Reflexes.links.contains).count >= Self.begun
+    }
+
+    /// They say the next step already, and the engine knows how the one before it is done.
+    private func takeClearStep(_ sentence: Sentence) {
+        guard isClear(sentence), !sentence.refused, !sentence.failed, !sentence.isAQuestion, !sentence.isTheAIs, sentence.steady >= sentence.read + 2 + Self.begun else { return }
+        let words = Array(sentence.heard[sentence.read..<sentence.steady])
+        // The engine may still think about a pause of theirs, and that answer must not get lost.
+        guard words != sentence.asked, sentence.question == nil, sentence.answers[words] == nil else { return }
+        sentence.asked = words
+        let text = Reflexes.first(sentence.steady - sentence.read, of: Reflexes.left(sentence.text, after: sentence.read)), mine = round
+        sentence.lookup?.cancel()
+        sentence.lookup = Task {
+            await settled()
+            guard mine == round, !Task.isCancelled, isClear(sentence) else { return }
+            // With what it knows the engine begins a new record, so what was done for the last sentence is learnt before that.
+            if let asked, asked.sentence !== sentence, let reply = asked.reply { answered(reply) }
+            guard let order = await hands.clearStep(of: text), !order.steps.isEmpty, mine == round, !Task.isCancelled, isClear(sentence) else { return }
+            let rest = Reflexes.count(order.rest)
+            guard rest.count < words.count, Array(sentence.heard.dropFirst(sentence.read).prefix(words.count)) == words else { return }
+            recorded = sentence
+            sentence.orders += 1
+            run(Reflex(deed: .steps(order.steps), doing: order.doing, done: order.done), for: sentence)
+            reflexes.things = nil
+            sentence.read += words.count - rest.count
+            (sentence.next, sentence.last) = (Array(rest.prefix(Self.begun)), .steps(order.steps))
+            advance(sentence)
+        }
     }
 
     /// Nobody here knows these words. But perhaps the engine does.
@@ -430,7 +581,7 @@ import Foundation
         sentence.read = Reflexes.count(sentence.text).count - rest.count
         sentence.last = .steps(order.steps)
         // It has said already that it does not know the rest. But that can be something as simple as "scroll down".
-        if !rest.isEmpty { sentence.answers[rest] = (Known(hint: known.hint), true) }
+        if !rest.isEmpty, !order.asksAgain { sentence.answers[rest] = (Known(hint: known.hint), true) }
         advance(sentence)
     }
 
@@ -502,6 +653,8 @@ import Foundation
     /// How it went, and with which step. Nil when somebody has said "stop" before it was done.
     private func carryOut(_ habit: Habits.Habit, _ first: Deed, for sentence: Sentence, _ mine: Int) async -> (Outcome, doing: String)? {
         for (at, step) in habit.steps.enumerated() {
+            guard mine == round else { return nil }
+            doing = Self.words(step).doing
             let deed = at == 0 ? first : await appears(step, in: habit.app)
             guard mine == round else { return nil }
             var outcome: Outcome? = .failed("it is not there")
@@ -514,7 +667,7 @@ import Foundation
             }
         }
         habits.used(habit, by: sentence)
-        return (.done(byMouse: false), "")
+        return (.done(byMouse: false), habit.steps.last.map { Self.words($0).doing } ?? "")
     }
 
     /// A menu takes a moment to open.
@@ -558,9 +711,13 @@ import Foundation
 
     private func run(_ reflex: Reflex, for sentence: Sentence, by habit: Habits.Habit? = nil) {
         stopScrolling()
-        doing = reflex.doing
+        if !reflex.doing.isEmpty { doing = reflex.doing }
+        if sentence.begun.isEmpty { sentence.begun = sentence.heard }
         let before = work, mine = round
-        work = Task {
+        ownSteps += 1
+        (sentence.underWay, sentence.isNews) = (sentence.underWay + 1, true)
+        let step = Task {
+            defer { (ownSteps, sentence.underWay) = (ownSteps - 1, sentence.underWay - 1) }
             await before?.value
             guard mine == round else { return }
             await lift()
@@ -569,26 +726,37 @@ import Foundation
                 if doing == reflex.doing { doing = "" }
                 return
             }
+            actsFor = sentence
+            actsSince = .now
             let went = if let habit { await carryOut(habit, reflex.deed, for: sentence, mine) } else { await carryOut(reflex.deed, mine).map { ($0, reflex.doing) } }
+            actsSince = nil
             guard let (outcome, doing) = went else { return }
+            if sentence === waits?.sentence { waits = nil }
             switch outcome {
+            case .failed where Task.isCancelled:
+                sentence.refused = true
+                regret("“\(doing)” was not done yet when I said something else", for: sentence)
+            // Where nothing was to be done, nothing can have gone wrong.
+            case _ where reflex.done.isEmpty: break
             case .done:
                 acted = .now
-                sentence.done.append(reflex.done)
+                if sentence.isTakenBack { untold.append(reflex.done) } else { sentence.done.append(reflex.done) }
                 if let says = reflex.says { onSay?(says) }
                 if case .scroll(let steps) = reflex.deed { reflexes.lastScroll = steps } else { reflexes.lastScroll = 0 }
                 if reflex.goesOn, mine == round { goOn(reflex.deed) }
             case .refused(let reason):
                 sentence.refused = true
-                sentence.troubles.append("\(doing) was not possible, and I know why: \(reason)")
+                regret("\(doing) was not possible, and I know why: \(reason)", for: sentence)
                 onSay?(reason)
             case .failed(let reason):
                 sentence.failed = true
-                sentence.troubles.append("\(doing) did not work: \(reason)")
+                regret("\(doing) did not work: \(reason)", for: sentence)
                 if case .steps = reflex.deed { beginEarly(sentence) }
             }
-            clear(reflex.doing)
+            clear(doing)
         }
+        work = step
+        if case .steps(let steps) = reflex.deed, steps.contains(where: { $0.contains("\"within\":") }) { waits = (step, sentence) }
     }
 
     /// Nil when somebody has said "stop" before it was done.
@@ -596,13 +764,13 @@ import Foundation
         let front = hands.front
         switch deed {
         case .openApp, .openFolder: return await hands.act(deed, in: nil)
-        case .steps(let steps) where Self.beginsByOpening(steps) || !Self.passwordApps.contains(where: { front?.lowercased().hasPrefix($0) ?? false }):
+        case .steps(let steps) where Self.beginsByOpening(steps) || !Self.keepsPasswords(front ?? ""):
             let outcome = await hands.act(deed, in: front)
             // A "stop" in the middle of them is nothing that went wrong.
             guard mine == round else { return nil }
-            if case .failed = outcome { hands.wrong(all: false) }
+            if case .failed = outcome, !Task.isCancelled { hands.wrong(all: false) }
             return outcome
-        case _ where Self.passwordApps.contains(where: { front?.lowercased().hasPrefix($0) ?? false }):
+        case _ where Self.keepsPasswords(front ?? ""):
             return .failed("the bar leaves password apps alone")
         case .click(let thing) where .now - looked > Self.fresh:
             let now = await hands.look()
@@ -630,7 +798,6 @@ import Foundation
         }
     }
 
-    /// What was done stays to be read for a moment.
     private func clear(_ what: String) {
         Task {
             try? await Task.sleep(for: Self.shownFor)

@@ -85,3 +85,35 @@ import Foundation
         }
     }
 }
+
+/// What a program was told and has not said yet that it has heard. One that hangs says nothing, whatever it is told. The same as
+/// `limits` in `app/mind`.
+@MainActor final class Hearing {
+    /// So long it may take to say so, whatever it is at.
+    var within = Duration.seconds(10)
+    /// And so long until it has started. Some look for updates first, or start a server.
+    static let startsWithin = Duration.seconds(60)
+
+    var onSilence: (() -> Void)?
+    private var open: [String: Task<Void, Never>] = [:]
+
+    func expect(_ name: String, within time: Duration? = nil) {
+        open[name]?.cancel()
+        open[name] = Task { [weak self, time = time ?? within] in
+            // Not the time in which the computer was asleep.
+            try? await Task.sleep(for: time, clock: .suspending)
+            guard !Task.isCancelled, let self else { return }
+            forget()
+            onSilence?()
+        }
+    }
+
+    func heard(_ name: String) { open.removeValue(forKey: name)?.cancel() }
+
+    func expects(_ name: String) -> Bool { open[name] != nil }
+
+    func forget() {
+        open.values.forEach { $0.cancel() }
+        open = [:]
+    }
+}

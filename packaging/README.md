@@ -15,7 +15,7 @@ All of them are made on a Mac, and lie in `dist-app/` afterwards.
 
 The models are not in the repository. `packaging/gather.sh` takes whole folders, and each has to have a `README.md` with its
 makers and its licence. From these and the list of Rust crates it writes `LICENSES.txt`, which is in every package. It refuses a
-`who` that has skipped the first of its two steps.
+`who` that has skipped the first of its two steps, and every file that it does not know (`packaging/only.sh`).
 
 | Folder | What | From |
 |---|---|---|
@@ -35,13 +35,14 @@ that Eyeline cannot listen or follow the eyes yet, and offers Microsoft's page, 
 
 ## Making a release
 
-1. The same version in `Cargo.toml` and `app/Cargo.toml`.
-2. The files, without a certificate and without Microsoft's four files:
+1. The same version in `Cargo.toml` and `app/Cargo.toml`, and both lock files made anew by cargo: the container is built with
+   `--locked`.
+2. The files, without Microsoft's four files and without a certificate, because everybody can read its name in the programs:
 
    ```bash
    EYELINE_WITHOUT_RUNTIME=1 scripts/windows.sh
    scripts/linux.sh
-   scripts/macos-app.sh && scripts/dmg.sh
+   env -u EYELINE_SIGN_IDENTITY scripts/macos-app.sh && env -u EYELINE_SIGN_IDENTITY scripts/dmg.sh
    ```
 3. `gh release create vVERSION --draft`, and `gh release upload` for each file and for `SHA256SUMS`. Several at a time are much
    quicker than one after the other.
@@ -50,7 +51,7 @@ that Eyeline cannot listen or follow the eyes yet, and offers Microsoft's page, 
 
 ## Size
 
-On 2026-12-23, in MB:
+The last build before version 1.1, in MB. Since then a second small model of 11 MB has come into the engine:
 
 | | In the package | On the disk |
 |---|---|---|
@@ -59,11 +60,11 @@ On 2026-12-23, in MB:
 | Whose voice it is | 25 | 27 |
 | Where the eyes are | 2 | 3 |
 | ONNX Runtime | 7 to 13 | 21 to 35 |
-| The three programs | 8 | 17 to 20 |
-| **All of it** | **682** (Windows), **688 to 690** (Linux) | **about 800** |
+| The three programs, with the first small model | 33 (Linux) | 54 (Linux) |
+| **All of it** | **710** (Windows), **715 to 718** (Linux), **663** (Mac) | **about 860** (Linux) |
 
 Nothing is in there twice. Only the ears could make a real difference: with numbers of 4 bits they would have about half the size,
-but nobody has tried how well they then hear. If they were fetched at the first start, the package would have about 100 MB, but
+but nobody has tried how well they then hear. If they were fetched at the first start, the package would have about 130 MB, but
 then they need a place on the web.
 
 ## What a person sees

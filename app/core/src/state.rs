@@ -36,6 +36,8 @@ pub struct BarState {
     pub reply: String,
     /// What the AI does now, or empty.
     pub doing: String,
+    /// For so many seconds it has been thinking about the same, as soon as that is worth telling. Else 0.
+    pub thinks_for: u64,
     pub question: Option<Question>,
     /// The question has only just appeared. A click now was meant for what was there before.
     pub question_is_new: bool,
@@ -43,6 +45,8 @@ pub struct BarState {
     pub works_alone: bool,
     /// How much they have used it, and how full their plan is, in lines.
     pub usage: Vec<String>,
+    /// How full the week is, in few words, or empty.
+    pub week: String,
     /// When the small model does the talk. None when Eyeline knows no small one of this AI.
     pub saving: Option<Saving>,
     /// The ears know the voice of the person.

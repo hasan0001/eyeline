@@ -8,10 +8,11 @@ struct Pace: Equatable {
         pauses = (pauses + [pause]).suffix(30)
     }
 
-    /// As long as nine of ten of their pauses, but never shorter than for anybody, and at most as long again.
-    func patience(_ usual: Double) -> Double {
+    /// As long as nine of ten of their pauses, but never shorter than for anybody, and at most `most` times as long. A single long one
+    /// says nothing, also when it knows only a few.
+    func patience(_ usual: Double, most: Double = 1.7) -> Double {
         guard pauses.count >= 5 else { return usual }
-        let long = pauses.sorted()[pauses.count * 9 / 10] + 0.15
-        return min(max(usual, min(long, usual * 1.7)), 2.8)
+        let long = pauses.sorted()[min(pauses.count * 9 / 10, pauses.count - 2)] + 0.15
+        return min(max(usual, min(long, usual * most)), 2.8)
     }
 }

@@ -1,6 +1,7 @@
 //! How a window looks, in a few thousand small numbers: for each square of a fine grid how much stands out there from what
 //! is around it, such as letters and lines, and how much of it is red. Surfaces do not count. A cell that is chosen, a row
-//! that is marked or a button under the pointer therefore looks the same as before, and another text does not.
+//! that is marked or a button under the pointer therefore looks the same as before, and another text does not. The colour of
+//! the surfaces is kept beside that, for what has lain over the window and left.
 
 use crate::hub::Frame;
 use crate::quiet::{Point, Rect};
@@ -29,6 +30,8 @@ const READABLE: f64 = 0.2;
 const SOME: f64 = 100.0;
 const DIGIT: f64 = 30.0;
 const BLINKS: f64 = 130.0;
+/// A cell that is red as a whole has at least so many squares.
+const FILLED: usize = 8;
 /// Red letters have at least this much, in square points.
 const RED: i32 = 8;
 /// A red surface is this many points thick once the letters on it, which are thinner than the second, are filled up.
@@ -38,8 +41,25 @@ const STROKE: f64 = 4.0;
 const BAR: i32 = 3;
 /// How far away red may move and still be the same, in squares.
 const NEAR: i32 = 2;
+/// Letters stand no further apart than this, across and down, and this many squares next to each other are a word or a line.
+const APART: (i32, i32) = (3, 1);
+const WORD: i32 = 5;
+/// From here on two surfaces have different colours, in the one of red, green and blue that differs most. Closer than the
+/// second they are one surface.
+const OTHER: u8 = 40;
+const ALIKE: u8 = 24;
+/// What lay over a window and left was at least so large, in squares: as wide as a few words and as tall as a line.
+const BOX: (i32, i32) = (12, 3);
+/// So far around it nothing else has changed, in squares. Closer than that its shadow lies, and so far inside it its edge ends.
+const RING: i32 = 2;
+/// A page behind a message is darker by this much.
+const DARKER: u8 = 12;
 /// The corner of a window in which macOS colours the button that closes it as soon as it comes forward, in squares.
 const BUTTONS: (i32, i32) = (11, 5);
+/// So far around a cell the lines of its table can be seen, also if those between two cells are pale, and so far to the sides
+/// and so close above and below its middle the lines of a field run, in squares.
+const CELLS: (i32, i32) = (12, 8);
+const FIELD: (i32, i32) = (3, 3);
 
 /// Which share of the ink has to be another one. A picture of the whole screen is made in another way than that of one
 /// window, so the same letters differ a little. Within one act a page may still move what it shows.
@@ -64,11 +84,62 @@ impl Strict {
 
 /// A block of squares, counted from the corner of the picture.
 pub type Block = (i32, i32);
+/// Some columns and rows of squares.
+pub type Area = (Range<i32>, Range<i32>);
 
 /// The blocks that look different, and whether something else stands there now. Else its letters may only have moved a
 /// little, as the digits of a row do that swell for a moment once it is complete.
 pub type Others = BTreeMap<Block, bool>;
 const ELSE: f64 = 0.5;
+
+/// The squares in which there is more red than before, and how much, in square points.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Red(BTreeMap<(i32, i32), i32>);
+
+impl Red {
+    /// What of it was there in the other look too.
+    pub fn both(&self, other: &Red) -> Red {
+        Red(self.0.iter().filter_map(|(at, one)| Some((*at, *one.min(other.0.get(at)?)))).collect())
+    }
+
+    /// Both of them together.
+    pub fn and(mut self, other: Red) -> Red {
+        for (at, one) in other.0 {
+            let here = self.0.entry(at).or_default();
+            *here = one.max(*here);
+        }
+        self
+    }
+
+    /// Whether enough of it for a letter or a mark is in this part.
+    pub fn is_in(&self, (cols, rows): &Area) -> bool {
+        let inside = self.0.iter().filter(|((col, row), _)| cols.contains(col) && rows.contains(row));
+        inside.map(|(_, one)| one).sum::<i32>() >= RED
+    }
+
+    /// Whether some of it is a word, a text or a frame: wide, not tall if it is small, and without large gaps. A face, a flying
+    /// scrap of paper or the number of new messages is not.
+    pub fn has_words(&self) -> bool {
+        let (mut left, mut sides): (BTreeSet<_>, Vec<Area>) = (self.0.keys().copied().collect(), Vec::new());
+        while let Some(first) = left.pop_first() {
+            let piece = connected(first, &mut left, APART);
+            let (cols, rows) = around(&piece);
+            // Of the frame around a field only the two sides count, because a line that lies may be the wave under a word.
+            let is_side = cols.len() <= 2 && rows.len() >= 3;
+            if is_side && sides.iter().any(|(col, row)| *row == rows && cols.start - col.start >= WORD) {
+                return true;
+            }
+            sides.extend(is_side.then(|| (cols.clone(), rows.clone())));
+            let (wide, tall) = (cols.len() as i32, rows.len() as i32);
+            let filled = piece.iter().map(|(col, _)| col).collect::<BTreeSet<_>>().len() as i32;
+            // A message in several lines may be as tall as it is wide.
+            if wide >= WORD && (wide >= tall * 2 || wide >= WORD * 2) && filled * 5 >= wide * 3 {
+                return true;
+            }
+        }
+        false
+    }
+}
 
 #[derive(Clone)]
 pub struct Scene {
@@ -85,6 +156,10 @@ pub struct Scene {
     /// Red letters and lines, and red surfaces, in square points.
     red: Vec<u8>,
     surface: Vec<u8>,
+    /// The colour of what does not stand out, and whether the line of a table or a frame runs through a square. Both stay as they
+    /// were in the picture, whatever is learned later.
+    ground: Vec<[u8; 3]>,
+    lines: Vec<bool>,
 }
 
 impl Scene {
@@ -111,6 +186,7 @@ impl Scene {
         let across: Vec<usize> = (cols.start..=cols.end).map(|col| first(col, left, scale.0, w)).collect();
         let size = cols.len() * rows.len();
         let [mut inks, mut written, mut reds, mut surfaces] = [(); 4].map(|()| Vec::with_capacity(size));
+        let mut ground = Vec::with_capacity(size);
         for row in rows.clone() {
             let lines = first(row, top, scale.1, h)..first(row + 1, top, scale.1, h);
             let sums = |plane: &[u8]| {
@@ -129,6 +205,21 @@ impl Scene {
             };
             squares(&ink, 1, &mut inks);
             squares(&letters, 1, &mut written);
+            ground.extend(across.windows(2).map(|x| {
+                let of = |is_it: fn(u8) -> bool| {
+                    let mut sums = [0u32; 4];
+                    // Every second pixel each way is enough for a colour.
+                    let all = lines.clone().step_by(2).flat_map(|y| (y * w + x[0]..y * w + x[1]).step_by(2));
+                    for i in all.filter(|i| is_it(ink[*i])) {
+                        (0..3).for_each(|one| sums[one] += u32::from(pixels[i][one]));
+                        sums[3] += 1;
+                    }
+                    sums
+                };
+                let plain = of(|ink| ink == 0);
+                let [r, g, b, all] = if plain[3] > 0 { plain } else { of(|_| true) };
+                [r, g, b].map(|sum| (sum / all.max(1)) as u8)
+            }));
             match &red {
                 Some((letters, large)) => {
                     squares(letters, (SQUARE * SQUARE) as u32, &mut reds);
@@ -137,7 +228,19 @@ impl Scene {
                 None => [&mut reds, &mut surfaces].into_iter().for_each(|all| all.resize(all.len() + cols.len(), 0)),
             }
         }
-        Some(Scene { corner, scale, cols, rows, ink: inks, letters: written, red: reds, surface: surfaces })
+        let lines = inks.iter().zip(&written).map(|(ink, letters)| ink > letters).collect();
+        Some(Scene {
+            corner,
+            scale,
+            cols,
+            rows,
+            ink: inks,
+            letters: written,
+            red: reds,
+            surface: surfaces,
+            ground,
+            lines,
+        })
     }
 
     fn index(&self, col: i32, row: i32) -> Option<usize> {
@@ -159,7 +262,7 @@ impl Scene {
     }
 
     /// The squares that a part of the desktop touches.
-    fn squares(&self, part: &Rect) -> (Range<i32>, Range<i32>) {
+    pub fn squares(&self, part: &Rect) -> Area {
         let of = |from: f64, size: f64, corner: f64, all: &Range<i32>| {
             let first = ((from - corner) / SQUARE).floor() as i32;
             let end = ((from + size - corner) / SQUARE).ceil() as i32;
@@ -208,6 +311,23 @@ impl Scene {
         share >= strict.share() && ink >= DIGIT && !self.is_framed(now, (col, row)) && (ink >= BLINKS || !may_blink())
     }
 
+    /// Whether something else stands in this part now, or nothing any more. The line that blinks in a field is less.
+    pub fn is_exchanged(&self, now: &Scene, part: &Rect) -> bool {
+        let (cols, rows) = now.squares(part);
+        let (share, ink) = self.unlike_in(now, |scene| &scene.letters, cols, rows);
+        share >= Strict::Moving.share() && ink >= BLINKS
+    }
+
+    /// The same of a line in which more may stand than what has gone from it.
+    pub fn is_exchanged_somewhere(&self, now: &Scene, part: &Rect) -> bool {
+        let (cols, rows) = now.squares(part);
+        let is_one = |col: i32| {
+            let (share, ink) = self.unlike_in(now, |scene| &scene.letters, col..col + BLOCK, rows.clone());
+            share >= ELSE && ink >= BLINKS
+        };
+        self.is_exchanged(now, part) || cols.step_by(BLOCK as usize).any(is_one)
+    }
+
     /// Whether only straight lines came or went here, such as the frame that lights up around the next field.
     fn is_framed(&self, now: &Scene, (col, row): (i32, i32)) -> bool {
         let more = |(across, down): (i32, i32)| {
@@ -247,10 +367,140 @@ impl Scene {
     }
 
     /// The blocks that a part of the desktop touches.
-    pub fn blocks(&self, part: &Rect) -> (Range<i32>, Range<i32>) {
-        let (cols, rows) = self.squares(part);
-        let of = |squares: Range<i32>| squares.start.div_euclid(BLOCK)..(squares.end - 1).div_euclid(BLOCK) + 1;
-        (of(cols), of(rows))
+    pub fn blocks(&self, part: &Rect) -> Area {
+        blocks_of(&self.squares(part))
+    }
+
+    /// Whether this place of the desktop lies in this part.
+    pub fn is_in(&self, at: Point, (cols, rows): &Area) -> bool {
+        let (col, row) = self.square(at);
+        cols.contains(&col) && rows.contains(&row)
+    }
+
+    /// Whether no letter stands at this place of the desktop, up to so many squares to its sides.
+    pub fn is_blank(&self, at: Point, aside: i32) -> bool {
+        let near = self.near(at, (aside, 1));
+        near.filter_map(|(col, row)| self.index(col, row)).map(|i| f64::from(self.letters[i])).sum::<f64>() < DIGIT
+    }
+
+    fn near(&self, at: Point, (across, down): (i32, i32)) -> impl Iterator<Item = (i32, i32)> + use<> {
+        let (col, row) = self.square(at);
+        (row - down..=row + down).flat_map(move |row| (col - across..=col + across).map(move |col| (col, row)))
+    }
+
+    fn has_line(&self, (col, row): (i32, i32)) -> bool {
+        self.index(col, row).is_some_and(|i| self.lines[i])
+    }
+
+    /// Whether there are cells or fields around this place of the desktop.
+    pub fn has_cells(&self, at: Point) -> bool {
+        self.near(at, CELLS).any(|at| self.has_line(at))
+    }
+
+    /// Whether a field was at this place that has gone, as one in a message that has closed: a line ran above it and one below.
+    /// Words that run into each other in a small picture look like one line at most. In `part`, where something has left, the
+    /// field may have had a colour of its own instead.
+    pub fn had_field(&self, now: &Scene, at: Point, part: Option<&Area>) -> bool {
+        let (col, row) = now.square(at);
+        let is_line = |scene: &Scene, row| (col - FIELD.0..=col + FIELD.0).all(|col| scene.has_line((col, row)));
+        // Between the edge of what has left and a line of the page a strip lies that looks like a line.
+        let is_inside = |row: i32| part.is_none_or(|(_, rows)| (rows.start + RING..rows.end - RING).contains(&row));
+        let has_gone = |row: i32| part.is_some() || !is_line(now, row);
+        let was_line = |down: i32| is_line(self, row + down) && is_inside(row + down) && has_gone(row + down);
+        let is_framed = (1..=FIELD.1).any(|down| was_line(-down)) && (1..=FIELD.1).any(was_line);
+        let has_own_color = |(cols, rows): &Area| {
+            let all = rows.clone().flat_map(|row| cols.clone().filter_map(move |col| self.index(col, row)));
+            let main = self.main_color(all.collect());
+            // Not only in a square or two, which small letters may fill, and not at the edge.
+            let is_other = |(col, row): (i32, i32)| {
+                let at = self.index(col, row).filter(|_| cols.contains(&col) && rows.contains(&row));
+                at.zip(main).is_some_and(|(at, main)| unlike(self.ground[at], main) >= ALIKE)
+            };
+            now.near(at, (FIELD.0, 1)).all(is_other)
+        };
+        is_framed || part.is_some_and(has_own_color)
+    }
+
+    /// The colour that most of these squares have.
+    fn main_color(&self, mut squares: Vec<usize>) -> Option<[u8; 3]> {
+        let middle = squares.len() / 2;
+        (!squares.is_empty()).then(|| {
+            [0, 1, 2]
+                .map(|one| self.ground[*squares.select_nth_unstable_by_key(middle, |i| self.ground[*i][one]).1][one])
+        })
+    }
+
+    /// Whether much of these blocks is red or pink now and was not, as the ground of an error is.
+    pub fn reddens(&self, now: &Scene, blocks: &Others) -> bool {
+        let of = |start: i32| start * BLOCK..(start + 1) * BLOCK;
+        let pairs = blocks.keys().flat_map(|(col, row)| self.pairs(now, of(*col), of(*row)));
+        let (new, all) = pairs.fold((0, 0), |(new, all), (was, is)| {
+            (new + usize::from(is_reddish(now.ground[is]) && !is_reddish(self.ground[was])), all + 1)
+        });
+        new * 4 >= all
+    }
+
+    fn differs(&self, now: &Scene, at: (i32, i32)) -> Option<u8> {
+        let (was, is) = self.index(at.0, at.1).zip(now.index(at.0, at.1))?;
+        Some(unlike(self.ground[was], now.ground[is]))
+    }
+
+    /// Where something lay over the window that has left since, such as a banner or a hint: a box in one colour, in whose place
+    /// the surfaces around it go on now, while around it nothing has changed. What lies there nobody could see before.
+    /// Something that has come is no such thing, and neither is another page.
+    pub fn uncovered(&self, now: &Scene) -> Vec<Area> {
+        let all = self.rows.clone().flat_map(|row| self.cols.clone().map(move |col| (col, row)));
+        let mut left: BTreeSet<_> = all.filter(|at| self.differs(now, *at).is_some_and(|by| by >= OTHER)).collect();
+        let mut boxes = Vec::new();
+        while let Some(first) = left.pop_first() {
+            let piece = connected(first, &mut left, (1, 1));
+            let (cols, rows) = around(&piece);
+            let is_box = cols.len() as i32 >= BOX.0 && rows.len() as i32 >= BOX.1;
+            if is_box && piece.len() * 4 >= cols.len() * rows.len() * 3 && self.has_lain(now, &piece, (&cols, &rows)) {
+                boxes.push((cols, rows));
+            }
+        }
+        boxes
+    }
+
+    fn has_lain(&self, now: &Scene, piece: &[(i32, i32)], (cols, rows): (&Range<i32>, &Range<i32>)) -> bool {
+        let ground = |scene: &Scene, (col, row): (i32, i32)| scene.index(col, row).map(|at| scene.ground[at]);
+        let is_most = |so: usize, all: usize| so * 5 >= all * 4;
+        // At its edge a square is half of it and half of what lies around.
+        let is_inside = |(col, row): &&(i32, i32)| {
+            (cols.start + 1..cols.end - 1).contains(col) && (rows.start + 1..rows.end - 1).contains(row)
+        };
+        let inside: Vec<_> = piece.iter().filter(is_inside).filter_map(|(col, row)| self.index(*col, *row)).collect();
+        let Some(color) = self.main_color(inside.clone()) else { return false };
+        let same = inside.iter().filter(|i| unlike(self.ground[**i], color) < OTHER).count();
+        // The words on it have gone too. Where a row was only marked, the same ones stand as before.
+        let (share, ink) = self.unlike_in(now, |scene| &scene.letters, cols.clone(), rows.clone());
+        let (left, right, above, below) =
+            (cols.start - RING, cols.end - 1 + RING, rows.start - RING, rows.end - 1 + RING);
+        let ring = cols.clone().flat_map(|col| [(col, above), (col, below)]);
+        let ring: Vec<_> = ring.chain(rows.clone().flat_map(|row| [(left, row), (right, row)])).collect();
+        let seen: Vec<_> = ring.iter().filter_map(|at| self.differs(now, *at)).collect();
+        let calm = seen.iter().filter(|by| **by < OTHER).count();
+        let goes_on = piece.iter().filter(|(col, row)| {
+            let beside = [(left, *row), (right, *row), (*col, above), (*col, below)];
+            let here = ground(now, (*col, *row));
+            beside.iter().any(|at| ground(now, *at).zip(here).is_some_and(|(a, b)| unlike(a, b) < ALIKE))
+        });
+        share >= ELSE
+            && ink >= SOME
+            && is_most(same, inside.len())
+            && seen.len() * 2 >= ring.len()
+            && is_most(calm, seen.len())
+            && is_most(goes_on.count(), piece.len())
+    }
+
+    /// Whether the page has gone dark, as it does behind a message that wants an answer first.
+    pub fn goes_dark(&self, now: &Scene) -> bool {
+        let both = self.pairs(now, now.cols.clone(), now.rows.clone()).map(|(a, b)| (self.ground[a], now.ground[b]));
+        let (dark, all) = both.fold((0, 0), |(dark, all), (was, is)| {
+            (dark + usize::from((0..3).all(|one| was[one].saturating_sub(is[one]) >= DARKER)), all + 1)
+        });
+        dark * 2 >= all
     }
 
     /// The blocks that are another one, if they are so many that something opened, loaded or moved: near `area`, where the
@@ -272,6 +522,33 @@ impl Scene {
         let (all, _, rows) = extent(&words.map(|(block, is_else)| (*block, *is_else)).collect());
         let is_next = matches!(strict, Strict::Same) && (all >= 5 || (all >= 3 && rows >= 2));
         (is_next || is_much(&near)).then_some(near)
+    }
+
+    /// Whether hardly any of these blocks looks different from how the AI knows it. One may: a digit of a sum, say.
+    pub fn is_as_in(&self, seen: &Scene, blocks: &Others) -> bool {
+        let others = seen.others(self, Strict::Same);
+        blocks.keys().filter(|block| others.contains_key(block)).count() <= (blocks.len() / 5).max(1)
+    }
+
+    /// Whether these blocks have changed because something came or went over them, such as a hint, and not because something
+    /// else stands there now. `seen` is how the AI knows them: they looked so before it came, or do so again.
+    pub fn is_covering(&self, seen: &Scene, now: &Scene, blocks: &Others) -> bool {
+        let exchanged = |block: &&Block| self.has_words(**block) && now.has_words(**block);
+        now.is_as_in(seen, blocks)
+            || (self.is_as_in(seen, blocks) && blocks.keys().filter(exchanged).count() * 2 < blocks.len())
+    }
+
+    /// In how many of these blocks words stood that have gone, and in how many some stand for the first time.
+    pub fn words_that_went_and_came(&self, now: &Scene, blocks: &Others) -> (usize, usize) {
+        // The lines of a table stay when what stood in it has gone.
+        let has = |scene: &Scene, (col, row): Block| {
+            let of = |start: i32| start * BLOCK..(start + 1) * BLOCK;
+            let all = of(row).flat_map(|row| of(col).filter_map(move |col| scene.index(col, row)));
+            all.map(|i| scene.letters[i]).filter(|ink| *ink != UNKNOWN).map(f64::from).sum::<f64>() >= SOME / 2.0
+        };
+        let all: Vec<_> = blocks.keys().map(|block| (has(self, *block), has(now, *block))).collect();
+        let count = |is: (bool, bool)| all.iter().filter(|both| **both == is).count();
+        (count((true, false)), count((false, true)))
     }
 
     /// Whether at least a word or a digit stands in this block.
@@ -334,11 +611,21 @@ impl Scene {
         self.ink[a].abs_diff(now.ink[b]) <= 2 && self.red[a].abs_diff(now.red[b]) <= 2
     }
 
+    /// The red letters and lines in this part of which there is more than in this one, but not those in the others.
+    pub fn red_beyond(&self, part: &Rect, was: &Red, others: &[Area]) -> Red {
+        let (cols, rows) = self.squares(part);
+        let is_other =
+            |(col, row): &(i32, i32)| others.iter().any(|(cols, rows)| cols.contains(col) && rows.contains(row));
+        let all = rows.flat_map(|row| cols.clone().map(move |col| (col, row))).filter(|at| !is_other(at));
+        let more = |at: (i32, i32)| self.red_at(at.0, at.1) - was.0.get(&at).copied().unwrap_or(0);
+        Red(all.map(|at| (at, more(at))).filter(|(_, more)| *more > 0).collect())
+    }
+
     /// Whether red letters or lines are in this part now that were nowhere near before, neither here nor in `usual`.
     /// `typed` is where a text has just gone: there every bit more of red counts. A red mark that only went from one place
     /// to another is no new one, and neither are the letters that a red surface turned into, as today in a calendar does
     /// when another day is chosen.
-    pub fn turns_red(&self, now: &Scene, usual: &Scene, part: &Rect, typed: Option<&Rect>) -> bool {
+    pub fn turns_red(&self, now: &Scene, usual: &Scene, part: &Rect, typed: Option<&Rect>) -> Option<Red> {
         let (cols, rows) = now.squares(part);
         let here = typed.map(|part| now.squares(part));
         let is_here = |col, row| here.as_ref().is_some_and(|(cols, rows)| cols.contains(&col) && rows.contains(&row));
@@ -351,12 +638,20 @@ impl Scene {
         let was_surface =
             |col, row| (near_surface(self, col, row) || near_surface(usual, col, row)) && !near_surface(now, col, row);
         let is_button = |col, row| col < now.cols.start + BUTTONS.0 && row < now.rows.start + BUTTONS.1;
-        let (mut more, mut gone, mut new) = (0, 0, BTreeMap::<i32, Vec<(i32, i32)>>::new());
+        let (mut red, mut gone, mut new) = (Red::default(), 0, BTreeMap::<i32, Vec<(i32, i32)>>::new());
+        // The cell of a wrong entry may turn red instead, also in a pale one, and what stands in it does not.
+        let is_reddish = |scene: &Scene, col, row| scene.index(col, row).is_some_and(|i| is_reddish(scene.ground[i]));
+        let (mut cell, mut left_cell) = (Vec::new(), 0);
         for row in rows.clone() {
             for col in cols.clone().filter(|col| is_here(*col, row) || !is_button(*col, row)) {
                 let (was, is) = (self.red_at(col, row), now.red_at(col, row));
+                match (typed.is_some(), is_reddish(self, col, row), is_reddish(now, col, row)) {
+                    (true, false, true) if is_here(col, row) => cell.push((col, row)),
+                    (true, true, false) => left_cell += 1,
+                    _ => {}
+                }
                 if is > was && is_here(col, row) {
-                    more += is - was;
+                    red.0.insert((col, row), is - was);
                 } else if is > 0 && !near(self, col, row) && !near(usual, col, row) && !was_surface(col, row) {
                     new.entry(row).or_default().push((col, is));
                 } else if was > 0 && !is_here(col, row) && !near(now, col, row) {
@@ -370,13 +665,24 @@ impl Scene {
                 |col: &i32| self.has_surface(*col, row) && !near_surface(now, *col, row) && !near(now, *col, row);
             cols.clone().filter(is_gone).count()
         };
-        more += new
-            .iter()
-            .filter(|(row, new)| left(**row) < new.len())
-            .flat_map(|(_, new)| new)
-            .map(|(_, is)| is)
-            .sum::<i32>();
-        more >= RED && gone * 10 < more * 7
+        for (row, new) in new.into_iter().filter(|(row, new)| left(*row) < new.len()) {
+            red.0.extend(new.into_iter().map(|(col, is)| ((col, row), is)));
+        }
+        // Where a chosen cell is red, that only goes on with the choice.
+        let is_cell = cell.len() >= FILLED && left_cell * 10 < cell.len() * 7;
+        if is_cell {
+            cell.into_iter().for_each(|at| *red.0.entry(at).or_default() += RED);
+        }
+        // What was red below something that has left is no news either.
+        if !red.0.is_empty() {
+            let left = self.uncovered(now);
+            let was_there = |(col, row): (i32, i32)| {
+                left.iter().any(|(cols, rows)| cols.contains(&col) && rows.contains(&row)) && !is_here(col, row)
+            };
+            red.0.retain(|at, _| !was_there(*at));
+        }
+        let more: i32 = red.0.values().sum();
+        (more >= RED && (is_cell || gone * 10 < more * 7)).then_some(red)
     }
 
     /// From now on this part is known to look as it does now.
@@ -429,6 +735,43 @@ fn has_piece(others: &Others, least: (usize, usize, usize)) -> bool {
     pieces(&new).iter().map(extent).any(|(all, cols, rows)| all >= least.0 && cols >= least.1 && rows >= least.2)
 }
 
+/// Whether this is as small as a badge, a hint or a short note, and no message.
+pub fn is_small(others: &Others) -> bool {
+    let (all, cols, rows) = extent(others);
+    all <= 24 && cols <= 8 && rows <= 4
+}
+
+/// The blocks that these squares touch.
+fn blocks_of((cols, rows): &Area) -> Area {
+    let of = |squares: &Range<i32>| squares.start.div_euclid(BLOCK)..(squares.end - 1).div_euclid(BLOCK) + 1;
+    (of(cols), of(rows))
+}
+
+/// All blocks of these parts, to be left out.
+pub fn all_blocks(parts: &[Area]) -> Others {
+    let of = |(cols, rows): Area| rows.flat_map(move |row| cols.clone().map(move |col| ((col, row), true)));
+    parts.iter().map(blocks_of).flat_map(of).collect()
+}
+
+/// How far apart two colours are.
+fn unlike(a: [u8; 3], b: [u8; 3]) -> u8 {
+    a.iter().zip(b).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0)
+}
+
+/// From a full red to the pale pink behind a wrong entry.
+fn is_reddish([r, g, b]: [u8; 3]) -> bool {
+    r >= 150 && r.saturating_sub(g.max(b)) >= ALIKE && has_hue([r, g, b])
+}
+
+/// The columns and rows of these squares.
+fn around(squares: &[(i32, i32)]) -> Area {
+    let of = |one: fn(&(i32, i32)) -> i32| {
+        let (low, high) = squares.iter().map(one).fold((i32::MAX, i32::MIN), |(a, b), at| (a.min(at), b.max(at)));
+        low..high + 1
+    };
+    (of(|at| at.0), of(|at| at.1))
+}
+
 /// How many blocks these are, and over how many columns and rows.
 fn extent(others: &Others) -> (usize, usize, usize) {
     let (cols, rows): (BTreeSet<_>, BTreeSet<_>) = others.keys().copied().unzip();
@@ -462,6 +805,17 @@ pub fn pieces(others: &Others) -> Vec<Others> {
         pieces.push(piece);
     }
     pieces
+}
+
+/// `first` and all of what is left that hangs together with it, if so far apart still does.
+fn connected(first: (i32, i32), left: &mut BTreeSet<(i32, i32)>, (across, down): (i32, i32)) -> Vec<(i32, i32)> {
+    let (mut piece, mut next) = (vec![first], 0);
+    while let Some((col, row)) = piece.get(next).copied() {
+        next += 1;
+        let near = (-down..=down).flat_map(|down| (-across..=across).map(move |across| (col + across, row + down)));
+        piece.extend(near.filter(|at| left.remove(at)));
+    }
+    piece
 }
 
 /// How much each pixel stands out from what is around it: the difference to the same picture without whatever is thinner
@@ -514,15 +868,19 @@ fn without_lines(ink: &[u8], w: usize, (across, down): (usize, usize)) -> Vec<u8
     letters
 }
 
+/// From red to pink. Orange is a colour that buttons have.
+fn has_hue(color: [u8; 3]) -> bool {
+    let [r, g, b] = color.map(u16::from);
+    let more = r.saturating_sub(g.min(b));
+    g.saturating_sub(b) * 100 <= more * 17 && b.saturating_sub(g) * 100 <= more * 45
+}
+
 /// One for each red pixel that is part of a letter or a line, and one for each that is part of a surface. Nothing if no
 /// pixel is red.
 fn red_letters(pixels: &[[u8; 4]], w: usize, scale: f64) -> Option<(Vec<u8>, Vec<u8>)> {
     let is_red = |&[r, g, b, _]: &[u8; 4]| {
-        let (r, g, b) = (u16::from(r), u16::from(g), u16::from(b));
-        let more = r.saturating_sub(g.min(b));
-        // From red to pink. Orange is a colour that buttons have, and the pink behind a wrong entry is too pale.
-        let is_hue = g.saturating_sub(b) * 100 <= more * 17 && b.saturating_sub(g) * 100 <= more * 45;
-        u8::from(r >= 110) & u8::from(r.saturating_sub(g.max(b)) >= 60) & u8::from(is_hue)
+        // The pink behind a wrong entry is too pale.
+        u8::from(r >= 110) & u8::from(r.saturating_sub(g.max(b)) >= 60) & u8::from(has_hue([r, g, b]))
     };
     let red: Vec<u8> = pixels.iter().map(is_red).collect();
     if !red.contains(&1) {
@@ -779,13 +1137,13 @@ mod tests {
             page.look()
         };
         let was = page.look();
-        let turns = |now: &Scene| was.turns_red(now, &was, &ALL, None);
+        let turns = |now: &Scene| was.turns_red(now, &was, &ALL, None).is_some();
         let error = with(&|page| {
             page.words((400, 300), 12, 12, 5, red);
         });
         assert!(turns(&error));
         assert!(
-            !error.turns_red(&error, &error, &ALL, None) && !was.turns_red(&error, &error, &ALL, None),
+            error.turns_red(&error, &error, &ALL, None).or(was.turns_red(&error, &error, &ALL, None)).is_none(),
             "it was there before"
         );
         let framed = with(&|page| {
@@ -816,13 +1174,15 @@ mod tests {
                 page.fill(side, red);
             }
         });
-        assert!(!framed.turns_red(&further, &framed, &ALL, None) && was.turns_red(&further, &framed, &ALL, None));
+        assert!(framed.turns_red(&further, &framed, &ALL, None).is_none());
+        assert!(was.turns_red(&further, &framed, &ALL, None).is_some());
         // Where a text has just gone in, every bit more counts, although something red is beside it.
         let part = Rect { x: 440.0, y: 370.0, w: 100.0, h: 40.0 };
         let digit = with(&|page| {
             page.words((400, 300), 12, 12, 5, red).words((470, 314), 2, 10, 2, red);
         });
-        assert!(!error.turns_red(&digit, &error, &ALL, None) && error.turns_red(&digit, &error, &ALL, Some(&part)));
+        assert!(error.turns_red(&digit, &error, &ALL, None).is_none());
+        assert!(error.turns_red(&digit, &error, &ALL, Some(&part)).is_some());
     }
 
     #[test]
@@ -850,7 +1210,7 @@ mod tests {
         error.words((400, 200), 14, 13, 5, red);
         circle(&mut beside, (309, 206));
         beside.words((330, 200), 4, 13, 5, red);
-        let turns = |was: &Page, now: &Page| was.look().turns_red(&now.look(), &was.look(), &ALL, None);
+        let turns = |was: &Page, now: &Page| was.look().turns_red(&now.look(), &was.look(), &ALL, None).is_some();
         assert!(!turns(&chosen, &plain), "another day is chosen");
         assert!(!turns(&plain, &chosen), "today is chosen again");
         assert!(!turns(&chosen, &moved), "today went on in its row");
@@ -866,7 +1226,7 @@ mod tests {
         let turns = |f: &dyn Fn(&mut Page)| {
             let mut page = page.clone();
             f(&mut page);
-            was.turns_red(&page.look(), &was, &ALL, None)
+            was.turns_red(&page.look(), &was, &ALL, None).is_some()
         };
         let letters = |color| {
             turns(&|page| {
@@ -959,6 +1319,129 @@ mod tests {
     }
 
     #[test]
+    fn a_box_that_has_left_is_known_by_what_goes_on_in_its_place() {
+        let page = list(0);
+        let with = |f: &dyn Fn(&mut Page)| {
+            let mut page = page.clone();
+            f(&mut page);
+            page.look()
+        };
+        let plain = page.look();
+        let banner = with(&|page| {
+            page.fill((100, 200, 400, 44), blue()).words((150, 214), 24, 14, 3, WHITE);
+        });
+        let [(cols, rows)] = &banner.uncovered(&plain)[..] else { panic!("{:?}", banner.uncovered(&plain)) };
+        // Counted from the corner of the desktop, on which the window lies at 40, 80.
+        assert!((cols.start - 17).abs() <= 1 && (cols.end - 68).abs() <= 1, "{cols:?}");
+        assert!((rows.start - 35).abs() <= 1 && (rows.end - 41).abs() <= 1, "{rows:?}");
+        let under = (40.0 + 300.0, 80.0 + 222.0);
+        assert!(plain.is_in(under, &(cols.clone(), rows.clone())));
+        // It has come, it is another one, a small one was no box, and another page has none.
+        assert!(plain.uncovered(&banner).is_empty());
+        let another = with(&|page| {
+            page.fill((100, 200, 400, 44), [30, 120, 60]).words((150, 214), 24, 14, 5, WHITE);
+        });
+        assert!(banner.uncovered(&another).is_empty());
+        let button = with(&|page| {
+            page.fill((100, 200, 60, 30), blue());
+        });
+        assert!(button.uncovered(&plain).is_empty());
+        let mut dark = Page::new([40; 3]);
+        dark.words((40, 200), 30, 14, 3, WHITE);
+        assert!(banner.uncovered(&dark.look()).is_empty() && plain.uncovered(&dark.look()).is_empty());
+        assert!(plain.goes_dark(&dark.look()));
+        assert!(!plain.goes_dark(&banner));
+        assert!(!dark.look().goes_dark(&plain));
+    }
+
+    #[test]
+    fn a_row_that_was_marked_has_covered_nothing_and_a_banner_has_no_field_also_in_a_small_picture() {
+        let with = |f: &dyn Fn(&mut Page)| {
+            let mut page = list(0);
+            (0..12).for_each(|line| _ = page.fill((20, 160 + line * 20, 600, 1), [170, 180, 200]));
+            f(&mut page);
+            page
+        };
+        let plain = with(&|_| {});
+        let at = (40.0 + 300.0, 80.0 + 222.0);
+        for scale in [0.55, 0.66, 0.8, 1.0] {
+            let left = |was: &Page| was.sized(scale).uncovered(&plain.sized(scale));
+            let had_field = |was: &Page| {
+                let parts = left(was);
+                let [part] = &parts[..] else { panic!("{scale}: {parts:?}") };
+                was.sized(scale).had_field(&plain.sized(scale), at, Some(part))
+            };
+            // Its words are small and bold, so in a small picture they run into each other.
+            assert!(!had_field(&with(&|page| {
+                page.fill((100, 200, 400, 44), blue()).words((140, 217), 45, 9, 3, WHITE).words(
+                    (141, 217),
+                    45,
+                    9,
+                    3,
+                    WHITE,
+                );
+            })));
+            let message =
+                |page: &mut Page| _ = page.fill((100, 140, 400, 160), blue()).words((120, 160), 24, 14, 3, WHITE);
+            assert!(had_field(&with(&|page| {
+                message(page);
+                page.fill((130, 204, 340, 36), WHITE).fill((131, 205, 338, 34), blue());
+            })));
+            assert!(had_field(&with(&|page| {
+                message(page);
+                page.fill((130, 204, 340, 36), [100, 140, 220]);
+            })));
+        }
+        // The same words, white on blue, and then as on the rest of the page.
+        let mut marked = Page::new(WHITE);
+        let mut left = marked.clone();
+        marked.fill((40, 200, 500, 32), blue()).words((60, 209), 30, 14, 3, WHITE);
+        left.words((60, 209), 30, 14, 3, BLACK);
+        assert!(marked.look().uncovered(&left.look()).is_empty());
+    }
+
+    #[test]
+    fn words_are_wide_and_a_face_a_badge_and_scraps_of_paper_are_not() {
+        let page = Page::new(WHITE);
+        let red = [217, 48, 37];
+        let has_words = |f: &dyn Fn(&mut Page)| {
+            let mut now = page.clone();
+            f(&mut now);
+            let (was, now) = (page.look(), now.look());
+            was.turns_red(&now, &was, &ALL, None).expect("it is red").has_words()
+        };
+        for (letters, tall) in [(6, 12), (12, 14), (30, 14), (6, 30)] {
+            assert!(
+                has_words(&|page| {
+                    page.words((60, 300), letters, tall, 5, red);
+                }),
+                "{letters} letters, {tall} points tall"
+            );
+        }
+        assert!(has_words(&|page| {
+            for side in [(80, 390, 200, 2), (80, 428, 200, 2), (80, 390, 2, 40), (278, 390, 2, 40)] {
+                page.fill(side, red);
+            }
+        }));
+        // A message in four lines, in a frame that is nearly as tall as it is wide.
+        assert!(has_words(&|page| {
+            for side in [(80, 200, 130, 2), (80, 308, 130, 2), (80, 200, 2, 110), (208, 200, 2, 110)] {
+                page.fill(side, red);
+            }
+            (0..4).for_each(|line| _ = page.words((90, 212 + line * 24), 10, 12, 5 + line, red));
+        }));
+        assert!(!has_words(&|page| {
+            page.words((300, 300), 1, 24, 5, red);
+        }));
+        assert!(!has_words(&|page| {
+            page.fill((300, 300, 18, 8), red);
+        }));
+        assert!(!has_words(&|page| {
+            (0..40).for_each(|i| _ = page.fill((60 + i * 197 % 500, 40 + i * 131 % 380, 7, 7), red));
+        }));
+    }
+
+    #[test]
     fn a_picture_that_nobody_can_read_shows_nothing() {
         let frame = |width, height, pixels| {
             let rgba = vec![255; pixels];
@@ -981,7 +1464,11 @@ mod tests {
         let took = began.elapsed() / 50;
         let began = std::time::Instant::now();
         let others: usize = scenes.windows(2).map(|two| two[0].others(&two[1], Strict::Moving).len()).sum();
+        let compared = began.elapsed() / 49;
+        let began = std::time::Instant::now();
+        let left: usize = scenes.windows(2).map(|two| two[0].uncovered(&two[1]).len()).sum();
+        println!("what has left {:?} ({left})", began.elapsed() / 49);
         let bytes = scenes[0].ink.len() + scenes[0].red.len();
-        println!("a look {took:?}, comparing two {:?} ({others}), {} KB", began.elapsed() / 49, bytes / 1024);
+        println!("a look {took:?}, comparing two {compared:?} ({others}), {} KB", bytes / 1024);
     }
 }

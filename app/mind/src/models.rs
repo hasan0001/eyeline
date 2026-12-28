@@ -52,8 +52,11 @@ pub(crate) fn of_codex() -> Vec<Model> {
     ]
 }
 
-/// What the person has set in the program itself.
+/// What the person has set in the program itself, or the quickest one where Eyeline knows it.
 pub(crate) fn of_agent(agent: &Agent) -> Vec<Model> {
+    if agent.small.is_some() {
+        return vec![model("", "Gemini Helium, the quickest")];
+    }
     vec![model("", &format!("What is set in {}", agent.name))]
 }
 
@@ -100,6 +103,7 @@ pub(crate) fn ask_agent(places: &Places, agent: &Agent) -> Option<Vec<Model>> {
         kept::forget(&system::home(), places, &program, text(&session["sessionId"]));
     }
     let (Offers::Option { all, .. } | Offers::Old { all, .. }) = acp::offers(&session, "model") else { return None };
-    let theirs = all.iter().map(|(id, name)| model(id, name));
+    let is_first = |id: &str| agent.small.as_ref().is_some_and(|small| small.model == id);
+    let theirs = all.iter().filter(|(id, _)| !is_first(id)).map(|(id, name)| model(id, name));
     Some(of_agent(agent).into_iter().chain(theirs).collect())
 }

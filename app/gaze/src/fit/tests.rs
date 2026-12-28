@@ -72,8 +72,7 @@ fn it_learns_where_somebody_looks() {
     assert!(fit.error < 0.07, "{}", fit.error);
 }
 
-/// Somebody did that in the first real lesson: the head went to each dot, and later only the eyes moved. It was half of the
-/// screen beside.
+/// Somebody can turn the head to each dot and later move only the eyes. That would be half of the screen beside.
 #[test]
 fn who_turns_the_head_while_learning_can_keep_it_still_later() {
     let miss = usual_miss(|sitter| sitter.turns = 0.9, |sitter| sitter.turns = 0.0);

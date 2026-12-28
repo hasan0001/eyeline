@@ -7,6 +7,8 @@ public struct Memory: Sendable {
     private static let index = "Index.md"
     /// Of the notes that the AI gets whole, of the list, and of the facts, each in bytes.
     private static let most = 4000
+    /// Digits that a telephone, an account or a card may have. A day and an hour have fewer in one piece.
+    private static let long = 7
 
     let folder: URL
     /// When each file was changed, as far as the AI knows.
@@ -31,15 +33,21 @@ public struct Memory: Sendable {
         saveList()
         known = files()
         told = known
-        let names = names(), facts = beginning(of: Self.facts) ?? ""
-        var whole: [String] = [], size = 0
-        for name in names {
+        var whole: [String] = [], left: [String] = [], size = 0
+        for name in names() {
             let text = beginning(of: name) ?? ""
-            size += text.utf8.count
-            if size > Self.most { break }
-            whole.append("<file name=\"\(name)\">\n\(text)\n</file>")
+            // What is private stays here until the AI needs it for something and reads the file.
+            if size <= Self.most, !Self.isPrivate(text) {
+                size += text.utf8.count
+                if size <= Self.most {
+                    whole.append("<file name=\"\(name)\">\n\(text)\n</file>")
+                    continue
+                }
+            }
+            left.append(name)
         }
-        let rest = list(names.dropFirst(whole.count))
+        let facts = (beginning(of: Self.facts) ?? "").components(separatedBy: "\n").filter { !Self.isPrivate($0) }.joined(separator: "\n")
+        let rest = list(left)
         let notes = whole + (rest.isEmpty ? [] : ["Of these you see only a line. Read the file before you begin:", rest])
         let day = Self.day(today)
         return """
@@ -103,6 +111,66 @@ public struct Memory: Sendable {
 
     // MARK: -
 
+    /// Whether a telephone number, an account, a card or a mail address may stand in it, however it is written: with spaces, signs,
+    /// stars or letters of another script around the digits. The same as in `app/mind/src/memory.rs`.
+    static func isPrivate(_ text: String) -> Bool {
+        /// "2026-12-26", whatever stands around it.
+        func isDate(_ word: Substring.UnicodeScalarView) -> Bool {
+            guard let first = word.firstIndex(where: isDigit), let last = word.lastIndex(where: isDigit) else { return false }
+            return word[first...last].split(omittingEmptySubsequences: false) { ["-", ".", "/"].contains($0) }.map(\.count) == [4, 2, 2]
+        }
+        return text[...].unicodeScalars.split(separator: "\n").contains { line in
+            let line = withoutLists(line)
+            var count = 0
+            return line.split(whereSeparator: \.properties.isWhitespace).contains { word in
+                if let at = word.firstIndex(of: "@"), at > word.startIndex, word[at...].contains(".") { return true }
+                if isDate(word) {
+                    count = 0
+                    return false
+                }
+                return word.contains { letter in
+                    if isDigit(letter) { count += 1 } else if letter.properties.isAlphabetic { count = 0 }
+                    return count >= long
+                }
+            }
+        }
+    }
+
+    private static func isDigit(_ letter: Unicode.Scalar) -> Bool {
+        [.decimalNumber, .letterNumber, .otherNumber].contains(letter.properties.generalCategory)
+    }
+
+    /// Where one of these stands in a line, its numbers are taken for one of these, however they are divided.
+    private static let numbersOf: Set = [
+        "phone", "phones", "telephone", "tel", "telefon", "telefono", "tel\u{e9}fono", "mobile", "fax", "whatsapp", "sms", "iban", "bic", "account",
+        "konto", "card", "visa", "mastercard", "amex", "credit", "passport", "bank", "customer", "insurance", "tax", "security", "ssn", "pin", "code",
+        "codes", "password", "passcode", "passwort", "combination",
+    ]
+
+    /// "100, 160, 220" is a row of places on the screen and no number of anybody. With a letter where such a row has its commas, each of
+    /// its numbers stands for itself. None of them lies beyond the largest screens, where the numbers of cards begin, and none begins with
+    /// a zero as a telephone number does.
+    private static func withoutLists(_ line: Substring.UnicodeScalarView) -> Substring.UnicodeScalarView {
+        let letters = Array(line)
+        let isAbroad = zip(letters, letters.dropFirst()).contains { $0 == "+" && isDigit($1) }
+        let words = String(String.UnicodeScalarView(line)).lowercased().unicodeScalars.split { !$0.properties.isAlphabetic }
+        if isAbroad || words.contains(where: { numbersOf.contains(String(String.UnicodeScalarView($0))) }) { return line }
+        func isPlace(_ letters: some Sequence<Unicode.Scalar>, isBackwards: Bool) -> Bool {
+            var digits = Array(
+                letters.lazy.drop { $0.properties.isWhitespace || "()[]".unicodeScalars.contains($0) }.prefix(while: isDigit).prefix(5))
+            if isBackwards { digits.reverse() }
+            return (1...4).contains(digits.count) && digits.allSatisfy(\.isASCII) && (digits.count == 1 || digits[0] != "0")
+                && (digits.count < 4 || digits[0] < "4")
+        }
+        var plain = Substring.UnicodeScalarView()
+        for (at, letter) in letters.enumerated() {
+            let isBetween = ",;\u{d7}".unicodeScalars.contains(letter) && isPlace(letters[..<at].reversed(), isBackwards: true)
+                && isPlace(letters[(at + 1)...], isBackwards: false)
+            plain.append(isBetween ? "x" : letter)
+        }
+        return plain
+    }
+
     private func files() -> [String: Date] {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
         let all = (try? FileManager.default.contentsOfDirectory(
@@ -121,12 +189,12 @@ public struct Memory: Sendable {
     }
 
     /// One line for each file.
-    private func list(_ names: some Collection<String>) -> String {
+    private func list(_ names: [String]) -> String {
         var lines: [String] = [], size = 0
         for name in names {
-            let about = beginning(of: name)?.split(whereSeparator: \.isNewline)
-                .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty && !$0.hasPrefix("#") }
-            let line = "- \(name)" + (about.map { ": \($0.prefix(150))" } ?? "")
+            let about = beginning(of: name)?.components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty && !$0.hasPrefix("#") }
+            let line = "- \(name)" + (about.map { Self.isPrivate($0) ? "" : ": \($0.prefix(150))" } ?? "")
             size += line.utf8.count + 1
             if size > Self.most {
                 lines.append("The list is cut here. There are \(names.count - lines.count) more files in the folder.")

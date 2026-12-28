@@ -4,10 +4,10 @@ import Testing
 
 @MainActor struct AsideTests {
     @Test(arguments: [
-        "Hey Eyeline, I'm talking with my friends. You do your job, don't disturb me.", "Don't listen to what I'm saying right now.",
+        "Hey Eyeline, I'm chatting with a neighbour. Keep doing your work, don't interrupt me.", "Don't listen to what I'm saying right now.",
         "I'm not talking to you.", "Hey island, don't mind what I say now because I'm not talking to you.",
         "Eyeline, I am on a call.", "I'm talking to a friend, keep working.", "Eyeline, don't talk to me.", "Stop listening.",
-        "I'm talking with my friends, you do your job. Don't disturb me and don't let that stop you.", "Ignore me for a minute.", "This is not for you.",
+        "I'm chatting with a neighbour, just do your work. Don't interrupt me, and there is no need to stop for us.", "Ignore me for a minute.", "This is not for you.",
         "Only listen when I say your name.",
     ])
     func turnsAway(_ text: String) { #expect(Aside.begins(text)) }
@@ -38,15 +38,15 @@ import Testing
     }
 
     @Test func knowsWhetherThereIsMoreToDo() {
-        #expect(Aside.hasOrder("Eyeline, start working on the slides, I'm talking to my friends."))
-        #expect(!Aside.hasOrder("Hey Eyeline, I'm talking with my friends. You do your job, don't disturb me."))
+        #expect(Aside.hasOrder("Eyeline, start working on the slides, I'm chatting with a neighbour."))
+        #expect(!Aside.hasOrder("Hey Eyeline, I'm chatting with a neighbour. Keep doing your work, don't interrupt me."))
     }
 
     @Test func worksOnInSilenceUntilItIsCalled() async {
         let bar = await Bar()
         await bar.hear(.said("Make the thumbnails."))
         bar.think(.saying("On it. "), .doing("Clicking"))
-        await bar.hear(.words("Eyeline I'm talking"), .said("Eyeline, I'm talking to my friends, you do your job."))
+        await bar.hear(.words("Eyeline I'm chatting"), .said("Eyeline, I'm chatting with a neighbour, keep doing your work."))
         #expect(bar.state.isAside && bar.mind.interrupts == 0 && bar.mind.told.count == 1, "its work goes on")
         let said = bar.voice.said.count
 
@@ -101,9 +101,9 @@ import Testing
 
     @Test func aResultThatWaitedForTheEndOfTheirSentenceIsNotSpokenEither() async {
         let bar = await Bar()
-        await bar.hear(.words("Eyeline I'm talking"))
+        await bar.hear(.words("Eyeline I'm chatting"))
         bar.think(.saying("The export is ready. "), .done)
-        await bar.hear(.said("Eyeline, I'm talking to my friends, you do your job."))
+        await bar.hear(.said("Eyeline, I'm chatting with a neighbour, keep doing your work."))
         #expect(bar.voice.said.isEmpty)
         await bar.hear(.said("Eyeline?"))
         #expect(bar.voice.said == ["I'm here.", "The export is ready."])
@@ -114,7 +114,7 @@ import Testing
         let bar = await Bar()
         await bar.hear(.said("Make the thumbnails."))
         bar.think(.saying("I am on it. "))
-        await bar.hear(.said("Eyeline, I'm talking to my friends, you do your job."))
+        await bar.hear(.said("Eyeline, I'm chatting with a neighbour, keep doing your work."))
         bar.think(.saying("They are ready. "), .done)
         await bar.hear(.said("Eyeline, I'm back."))
         #expect(bar.voice.said == ["I am on it.", "I'm here.", "They are ready."])

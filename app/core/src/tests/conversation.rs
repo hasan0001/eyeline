@@ -1,5 +1,5 @@
 use super::fakes::*;
-use crate::{Deed, Mode, News, Question, Sight, Thing, Things};
+use crate::{Deed, Handled, Mode, News, Question, Sight, Thing, Things};
 use parts::{Heard, SignIn, Thought};
 
 #[test]
@@ -316,7 +316,9 @@ fn the_ai_hears_what_can_be_used_in_the_app_that_they_name() {
     let expected =
         "name the app too.)\n(And in Slack, which is not in front: 30 field \"Message to Kim\" | 40 row \"Chat 40\" | ";
     assert!(both.contains("app \"Chat\"") && both.contains(expected), "{both}");
-    assert!(both.ends_with("| 98 row \"Chat 98\")") && !both.contains("Old"), "sixty of them: {both}");
+    assert!(!both.contains("Old"), "{both}");
+    let ends = "| 98 row \"Chat 98\". With these name app \"Slack\".)";
+    assert!(both.ends_with(ends), "sixty of them, and the engine takes the numbers only with their app: {both}");
     assert_eq!(asked, ["Slack"]);
 
     assert!(!told(said, Some(slack())).0.contains("And in"), "it is in front");
@@ -335,6 +337,83 @@ fn the_ai_hears_what_can_be_used_in_the_app_that_they_name() {
     ] {
         let asked = told(said, front()).1;
         assert_eq!(asked, app.into_iter().map(text).collect::<Vec<_>>(), "{said}, with Mail in front");
+    }
+}
+
+/// The AI has worked there, and another app is in front now.
+#[test]
+fn the_ai_hears_what_can_be_used_in_the_app_that_it_has_used_last() {
+    let deed = |app: &str| Handled { doing: text("click"), app: text(app), worked: true, ..Handled::default() };
+    let told = |said: &str, used: Vec<Handled>| {
+        let mut bar = Bar::new();
+        bar.set().things = in_front([thing(20, "row", "Invoices")]);
+        bar.set().used = used;
+        let list = |app: &str| Things { app: text(app), elements: vec![thing(7, "link", app)], ..Things::default() };
+        bar.set().elsewhere = ["Globe", "Slack", "Mail", "1Password"].map(list).to_vec();
+        bar.said(said);
+        let told = bar.outside().told[0].0.clone();
+        (told, bar.outside().looked_in.clone(), bar.outside().used_within)
+    };
+    let globe = || vec![deed("Slack"), deed("Globe"), deed("")];
+    let (both, asked, within) = told("Go to the last one.", globe());
+    assert!(both.contains("in front, app \"Chat\"") && both.contains("20 row \"Invoices\""), "{both}");
+    let globes = "\n(And in Globe, which is not in front: 7 link \"Globe\". With these name app \"Globe\".)";
+    assert!(both.ends_with(&format!("name the app too.){globes}")), "{both}");
+    assert_eq!((asked, within), (vec![text("Globe")], Some(ms(120_000))));
+    for (why, said, used, asked) in [
+        ("the one that they name counts", "Go to the last one in Slack.", globe(), Some("Slack")),
+        ("also when it is in front", "Go to the last one in Mail.", globe(), None),
+        ("it is in front", "Go to the last one.", vec![deed("Globe"), deed("Mail")], None),
+        ("passwords", "Go to the last one.", vec![deed("Globe"), deed("1Password")], None),
+        ("it has used none", "Go to the last one.", vec![], None),
+        ("nobody asks for anything to be done", "What time is it?", globe(), None),
+    ] {
+        assert_eq!(told(said, used).1, asked.into_iter().map(text).collect::<Vec<_>>(), "{why}");
+    }
+}
+
+/// All of it takes no longer than the app in front may take.
+#[test]
+fn the_app_that_it_has_used_last_holds_nobody_up() {
+    let mut bar = Bar::new();
+    bar.set().things = in_front([thing(20, "row", "Invoices")]);
+    bar.set().used = vec![Handled { app: text("Slack"), ..Handled::default() }];
+    bar.set().using_takes = ms(300);
+    bar.set().elsewhere =
+        vec![Things { app: text("Slack"), elements: vec![thing(1, "tab", "Kim")], ..Things::default() }];
+    bar.said("Go to the last one.");
+    bar.pass(ms(200));
+    assert!(bar.outside().told.is_empty());
+    bar.set().things_take = ms(300);
+    bar.pass(ms(200));
+    assert_eq!(bar.outside().looked_in, ["Slack"]);
+    bar.pass(ms(50));
+    let told = bar.outside().told[0].0.clone();
+    assert!(told.contains("Invoices") && !told.contains("And in"), "{told}");
+    // An engine that does not answer.
+    bar.think([Thought::Done]);
+    bar.set().using_takes = ms(60_000);
+    bar.set().things_take = ms(0);
+    bar.said("Go to the first one.");
+    bar.pass(ms(450));
+    assert_eq!(bar.outside().told.len(), 2);
+}
+
+/// What stands there are the names of their logins.
+#[test]
+fn the_ai_hears_nothing_of_what_is_in_an_app_for_passwords() {
+    let login = || thing(20, "row", "My bank");
+    for front in ["com.1password.1password", "keepassxc", "com.apple.mail"] {
+        let mut bar = Bar::new();
+        bar.set().front = Some(text(front));
+        // It has only just come to the front in the last one.
+        bar.set().things = Some(Things { app: text("KeePassXC"), elements: vec![login()], ..Things::default() });
+        bar.tell(News::LooksAt((front != "com.apple.mail").then(login)));
+        bar.said("Copy this one.");
+        // The minds know by these words that the sentence needs no picture either.
+        let note = "\n(What act can use now in the app in front is left out: that app keeps passwords.)";
+        assert_eq!(bar.outside().told_texts(), [format!("Copy this one.{note}")], "{front}");
+        assert_eq!(bar.outside().looks, u32::from(front == "com.apple.mail"));
     }
 }
 
@@ -670,6 +749,79 @@ fn what_could_not_be_answered_is_said_again() {
     bar.tell(News::Retry);
     bar.rest();
     assert_eq!((bar.outside().told.len(), bar.outside().starts), (1, 3));
+}
+
+/// "It has stopped by itself. Try again." Whoever says that instead of pressing it means what they had ordered. A new start has never heard
+/// of it, and would get two words without any sense.
+#[test]
+fn whoever_says_try_again_gets_what_had_failed() {
+    for said in [
+        "Try again.",
+        "Can you please try it again?",
+        "Come on.",
+        "Make the list of the invoices!",
+        "Are you still at it?",
+    ] {
+        let mut bar = Bar::new();
+        bar.said("Make a list of the invoices.");
+        bar.think([Thought::Failed(text("It has stopped by itself. Try again."))]);
+        bar.pass(ms(200_000));
+        bar.hear_said(said, said);
+        assert_eq!(bar.talk.state().problem, None);
+        bar.think([Thought::Ready]);
+        bar.rest();
+        assert_eq!(bar.outside().told_texts(), ["Make a list of the invoices."; 2], "{said}");
+    }
+    for said in ["Open the letter.", "What does the red card mean?", "Make the list again, but of the letters."] {
+        let mut bar = Bar::new();
+        bar.said("Make a list of the invoices.");
+        bar.think([Thought::Failed(text("It has stopped by itself. Try again."))]);
+        bar.hear_said(said, said);
+        bar.think([Thought::Ready]);
+        bar.rest();
+        assert_eq!(bar.outside().told_texts().last(), Some(&said));
+    }
+}
+
+/// The page to sign in is open, and they are impatient.
+#[test]
+fn what_waits_for_the_sign_in_is_not_forgotten_for_a_come_on() {
+    let mut bar = Bar::new();
+    bar.said("Make a list of the invoices.");
+    bar.think([Thought::SignedOut]);
+    bar.tell(News::SignIn);
+    bar.hear_said("Come on", "Come on.");
+    assert_eq!((bar.outside().told.len(), bar.outside().starts), (1, 1));
+    bar.think([Thought::SignedIn(true), Thought::Ready]);
+    bar.rest();
+    assert_eq!(bar.outside().told_texts(), ["Make a list of the invoices."; 2]);
+}
+
+/// Its first step would wait for the end of a sentence that is long over, and "Clicking" would stand there until they speak once more.
+#[test]
+fn after_a_failure_no_step_waits_for_the_sentence_that_was_spoken_then() {
+    for is_early in [false, true] {
+        let mut bar = Bar::new();
+        if is_early {
+            // The AI has got it in the pause.
+            bar.set().can_hold = true;
+            bar.pause("Open the letter");
+            assert!(bar.outside().is_holding);
+        } else {
+            bar.said("Look up when the meeting begins.");
+            bar.think([Thought::Doing(text("Reading a web page"))]);
+            bar.pass(ms(5000));
+            bar.words("Open the letter");
+            assert_eq!(bar.outside().hands_wait, [true]);
+        }
+        bar.think([Thought::Failed(text("No connection."))]);
+        bar.said("Open the letter.");
+        bar.think([Thought::Ready, Thought::Doing(text("Clicking"))]);
+        bar.pass(ms(2000));
+        assert_eq!(bar.outside().told_texts().last(), Some(&"Open the letter."));
+        assert_ne!(bar.outside().hands_wait.last(), Some(&true), "{is_early}");
+        assert!(!bar.outside().is_holding, "{is_early}");
+    }
 }
 
 #[test]

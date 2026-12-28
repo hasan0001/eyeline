@@ -43,6 +43,21 @@ pub struct Board {
     /// What stands in these squares, from the first column and row to the last, cannot be seen until then. So it is halfway
     /// between dark letters on white and white ones on blue.
     pub fades: Option<([i32; 4], Instant)>,
+    /// A banner lies over these rows, from the third column on, until it is taken away.
+    pub banner: Option<Range<i32>>,
+    /// So much is done since then: a face and a line about it in the corner, and scraps of paper that fall. All of it goes again
+    /// by itself.
+    pub cheers: Option<Instant>,
+    /// What stands in these squares turns on a dark ground since then, one after the other, because they are complete.
+    pub turns: Option<([i32; 4], Instant)>,
+    /// Something in words, at this place and in this colour.
+    pub note: Option<((i32, i32), [u8; 3])>,
+    /// A frame in this colour lies around the chosen square.
+    pub ring: Option<[u8; 3]>,
+    /// The whole cell of a wrong entry is red, and not what stands in it.
+    pub red_cells: Option<[u8; 3]>,
+    /// Boxes in one colour, or only lines of text in it, over everything else, the last one on top.
+    pub over: Vec<([i32; 4], [u8; 3], bool)>,
     /// Films play here, each from its left top corner to its right bottom one, with another picture at every look.
     pub films: Vec<[i32; 4]>,
     pub frame: usize,
@@ -103,8 +118,34 @@ impl Board {
             let dot = (x / 4 * 7 + y / 4 * 13 + self.frame as i32 * 5) % 11;
             return if dot < 5 { INK } else { [255; 3] };
         }
+        let is_over = |([left, top, right, bottom], _, is_words): &&([i32; 4], [u8; 3], bool)| {
+            (*left..*right).contains(&x) && (*top..*bottom).contains(&y) && (!is_words || is_text(y - top))
+        };
+        if let Some((_, color, _)) = self.over.iter().rev().find(is_over) {
+            return *color;
+        }
         if self.message && (200..440).contains(&x) && (60..300).contains(&y) {
             return if is_text(y - 60) { INK } else { [255; 3] };
+        }
+        if let Some(((left, top), color)) = self.note
+            && (left..left + 110).contains(&x)
+            && (top..top + 10).contains(&y)
+        {
+            return if is_text(y - top) { color } else { [255; 3] };
+        }
+        if let Some(rows) = &self.banner
+            && (120..440).contains(&x)
+            && (rows.start * SQUARE + 4..rows.end * SQUARE - 4).contains(&y)
+        {
+            let line = y - rows.start * SQUARE - 16;
+            return if (150..410).contains(&x) && (0..10).contains(&line) && is_text(line) {
+                [255; 3]
+            } else {
+                [49, 90, 180]
+            };
+        }
+        if let Some(color) = self.cheers.and_then(|since| cheer((x, y), since.elapsed().as_millis() as i32)) {
+            return color;
         }
         let below = (self.chosen.1 + 1) * SQUARE;
         let across = self.chosen.0 * SQUARE;
@@ -131,6 +172,35 @@ impl Board {
         let ink = if marks.is_some() { [255; 3] } else { INK };
         // From three points for each dot to four.
         let (corner, dot) = if swells(square) { ((10, 5), 4) } else { ((12, 8), 3) };
+        let edge = |at: i32| !(3..SQUARE - 2).contains(&(at % SQUARE));
+        if let Some(color) = self.ring.filter(|_| square == self.chosen && (edge(x) || edge(y))) {
+            return color;
+        }
+        // One square after the other shrinks and slants, dark first and pale later, for as long as the longest wave of a real page.
+        if let Some(([left, top, right, bottom], since)) = self.turns
+            && (left..=right).contains(&square.0)
+            && (top..=bottom).contains(&square.1)
+        {
+            let passed = since.elapsed().as_millis() as i32 - ((square.0 - left) + (square.1 - top)) * 100;
+            if (0..700).contains(&passed) {
+                let (across, down) = (x % SQUARE - 20, y % SQUARE - 20);
+                let half = 8 + passed / 60;
+                let (a, b) = (across + down / 4, down - across / 4);
+                let digit = self.holds.get(&square).and_then(|text| text.chars().next());
+                let is_digit = digit.is_some_and(|digit| is_on(digit, (x - across - 5 + down / 4, y - down - 7), 2));
+                return match a.abs() < half && b.abs() < half {
+                    true if is_digit => [255; 3],
+                    true => [120, 145, 205],
+                    false => [255; 3],
+                };
+            }
+        }
+        if let (Some(color), Some(text)) = (self.red_cells, self.holds.get(&square))
+            && self.wrong.contains(text.as_str())
+        {
+            let is_ink = text.chars().any(|digit| is_on(digit, (square.0 * SQUARE + 12, square.1 * SQUARE + 8), 3));
+            return if is_ink { ink } else { color };
+        }
         if let Some(text) = self.holds.get(&square)
             && let Some(digit) = text.chars().next()
             && is_on(digit, (square.0 * SQUARE + corner.0, square.1 * SQUARE + corner.1), dot)
@@ -169,6 +239,46 @@ impl Board {
         crate::encode::resize_rgba(&mut fast_image_resize::Resizer::new(), from, (w, h), &mut pixels).unwrap();
         pixels
     }
+}
+
+/// What a page shows in its corner when half of a board is done, so many milliseconds after that: scraps of paper in many
+/// colours that fly apart and fall for 0.8 s, and for 1.3 s a round face with a red mouth over a line in words.
+fn cheer((x, y): (i32, i32), passed: i32) -> Option<[u8; 3]> {
+    const COLORS: [[u8; 3]; 6] =
+        [[240, 60, 80], [250, 215, 70], [110, 220, 170], [250, 130, 200], [120, 200, 250], [230, 40, 60]];
+    if passed < 800 {
+        let is_on = |i: i32| {
+            let (across, down) = ((i * 37 % 41 - 20) * passed / 200, (i * 53 % 29 - 18) * passed / 260);
+            let at = (415 + across, 80 + down + passed * passed / 9000);
+            (at.0..at.0 + 7).contains(&x) && (at.1..at.1 + 7).contains(&y)
+        };
+        if let Some(i) = (0..40).find(|i| is_on(*i)) {
+            return Some(COLORS[(i % 6) as usize]);
+        }
+    }
+    if !(80..1300).contains(&passed) {
+        return None;
+    }
+    let (across, down) = (x - 415, y - 78);
+    let is_round = |size: i32| across * across + down * down < size * size;
+    // Its mouth opens and closes.
+    if is_round(16) {
+        let is_mouth = across.abs() < 9 && (4..8 + passed / 150 % 4).contains(&down);
+        let is_eye = (across.abs() - 6).abs() < 2 && (-6..-2).contains(&down);
+        return Some(if is_mouth {
+            [205, 30, 50]
+        } else if is_eye {
+            [70, 45, 30]
+        } else {
+            [252, 200, 60]
+        });
+    }
+    ((350..476).contains(&x) && (96..114).contains(&y)).then(|| {
+        let line = y - 100;
+        let digit = DIGITS[(x / 12 % 10) as usize];
+        let is_on = (0..7).contains(&line) && x % 12 < 5 && digit[line as usize] >> (4 - x % 12) & 1 == 1;
+        if is_on { [40, 80, 180] } else { [255; 3] }
+    })
 }
 
 pub struct Desktop {
@@ -211,6 +321,8 @@ pub struct Desktop {
     pub as_administrator: Option<u32>,
     /// How long the apps take to say something about a control.
     pub slow: Duration,
+    /// How often they were asked for that.
+    pub asked: usize,
     pub board: Option<Board>,
     /// How often somebody looked at a part of it.
     pub looks: usize,
@@ -261,6 +373,7 @@ impl Desktop {
             like_windows: false,
             as_administrator: None,
             slow: Duration::ZERO,
+            asked: 0,
             board: None,
             looks: 0,
             held: Vec::new(),

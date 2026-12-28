@@ -3,7 +3,7 @@
 use crate::Setup;
 use crate::find::{Places, Program};
 use crate::running::{Adapter, Event, Running};
-use parts::{Mind, Order, Tell, Thought};
+use parts::{Mind, Order, Share, Tell, Thought};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -36,7 +36,7 @@ cd "${0%/*}"
 echo $$ >> starts
 printf '%s\n' "$@" > arguments
 env > environment
-[ -e old ] && [ "$2" ] && exit 2
+[ -e old ] && [ "$3" ] && exit 2
 exec 3< recording
 while IFS= read -r step <&3; do
     case $step in
@@ -61,6 +61,7 @@ pub(crate) struct Stage {
     mind: Option<Running>,
     sender: Arc<Mutex<Sender<Thought>>>,
     has_no_plan: Arc<AtomicBool>,
+    share: Arc<Mutex<Option<Share>>>,
     thoughts: Receiver<Thought>,
 }
 
@@ -78,6 +79,7 @@ impl Stage {
             mind: None,
             sender: Arc::new(Mutex::new(sender)),
             has_no_plan: Arc::default(),
+            share: Arc::default(),
             thoughts,
         }
     }
@@ -134,11 +136,14 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Ready 
     }
 
     pub fn begin<A: Adapter>(&mut self, adapter: impl FnOnce(Sender<Event>, Tell<Thought>) -> A + Send + 'static) {
-        let (sender, has_no_plan) = (self.sender.clone(), self.has_no_plan.clone());
+        let (sender, has_no_plan, share) = (self.sender.clone(), self.has_no_plan.clone(), self.share.clone());
         let tell: Tell<Thought> = Arc::new(move |thought| {
             // That is no news to most tests.
             if thought == Thought::Account(None) {
                 return has_no_plan.store(true, SeqCst);
+            }
+            if let Thought::Share(new) = thought {
+                return *share.lock().unwrap() = new;
             }
             sender.lock().unwrap().send(thought).unwrap_or_default();
         });
@@ -219,6 +224,28 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Ready 
             || self.heard().into_iter().filter(|line| line["method"] == method).map(|mut line| line["params"].take());
         eventually(&format!("{count} times {method} in {:#?}", self.lines("heard")), || all().count() >= count);
         all().collect()
+    }
+
+    /// What was written down of its answers, once there are as many: requests, new, cached and written, and a word for the rest.
+    pub fn spent(&self, by: &str, count: usize) -> Vec<String> {
+        let file = format!("spent/{by}-{}.jsonl", crate::system::day());
+        eventually(&format!("{count} answers in {:#?}", self.lines(&file)), || self.lines(&file).len() >= count);
+        let said = |line: &String| {
+            let line: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(line["by"], by);
+            let numbers = ["requests", "new", "cached", "written"].map(|name| line[name].to_string());
+            let word = |name: &str| if line[name].as_bool().unwrap() { format!(" {name}") } else { String::new() };
+            let model = line["model"].as_str().unwrap_or("no model");
+            format!("{} {model}{}{}", numbers.join(" "), word("cancelled"), word("note"))
+        };
+        self.lines(&file).iter().map(said).collect()
+    }
+
+    /// How much of the plan was Eyeline, as it has said it last, once that is more than this.
+    pub fn share_above(&self, week: f64) -> Share {
+        let share = || self.share.lock().unwrap().filter(|share| share.week > week);
+        eventually("it says how much it has used", || share().is_some());
+        share().unwrap()
     }
 
     /// It has said that nobody knows what the person pays for.

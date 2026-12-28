@@ -1,9 +1,11 @@
 //! Against a stand-in for `claude` that answers with lines recorded from Claude Code 2.1.332.
 
 use super::*;
+use crate::brake::STOPPED;
 use crate::briefing::{AT_ONCE, NOTE_NOW, as_said, asking};
 use crate::testing::doing;
 use crate::testing::*;
+use crate::words::CONTROLS;
 use parts::Thought::{AskedNoMore, Done};
 
 const START: &str = r#"
@@ -196,6 +198,39 @@ esac
     assert_eq!(answers(&claude), ["a allow"]);
 }
 
+fn act_of(id: &str, step: Value) -> String {
+    json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool",
+        "tool_name": "mcp__eyeline__act", "input": {"actions": [step]}}})
+    .to_string()
+}
+
+/// They are silent, and their words lack nothing. What they may still say cannot make a link wrong that was pressed, but a text.
+#[test]
+fn what_does_no_harm_goes_out_in_the_pause() {
+    let link = |id: &str| act_of(id, json!({"type": "click", "name": "Second garden"}));
+    let typed = act_of("b", json!({"type": "type", "name": "Title", "text": "Roses"}));
+    let mut claude = stage(&format!(
+        "{HELLO}\ncase \"$line\" in *garden*) cat <<END\n{}\n{typed}\n{}\nEND\nesac\n;;",
+        link("a"),
+        link("c")
+    ));
+    claude.start();
+    claude.tell("hello");
+    claude.until(&Done);
+    claude.wait_until_it_holds();
+    claude.tell(&format!("open the second garden{CONTROLS} in the app in front: 7 link \"Second garden\".)"));
+    claude.soon();
+    assert_eq!(answers(&claude), [""; 0]);
+    claude.order(Order::Harmless(true));
+    assert_eq!(claude.until(&Thought::WentOut).last(), Some(&Thought::WentOut));
+    // What comes behind the text waits with it, or the steps would change places.
+    assert_eq!(claude.soon(), []);
+    assert_eq!(answers(&claude), ["a allow"]);
+    claude.order(Order::Release);
+    claude.soon();
+    assert_eq!(answers(&claude), ["a allow", "b allow", "c allow"]);
+}
+
 #[test]
 fn its_hands_wait_while_the_person_speaks_in_the_middle_of_its_work() {
     for goes_on in [true, false] {
@@ -339,7 +374,7 @@ fn nobody_else_can_say_that_it_is_done() {
 
 #[test]
 fn the_words_are_read_as_they_were_given() {
-    let read = |words: &str, done: &str| super::told(&format!("{TOLD}{words}"), done);
+    let read = |words: &str, done: &str| words::told(&format!("{}{words}", words::TOLD), &[done.into()]);
     assert_eq!(
         read(r#""Sent \"Hi\" to Zoë.\n" (nothing)"#, "Sent \"Hi\"  to Zoë."),
         Some("Sent \"Hi\" to Zoë.".into())
@@ -519,7 +554,7 @@ fn what_was_said_meanwhile_is_not_settled() {
     claude.tell("press it");
     claude.until(&doing("Pressing keys"));
     claude.tell("what is new");
-    assert_eq!(claude.until(&Done), [saying("Done."), saying("A letter."), Done]);
+    assert_eq!(claude.until(&Done), [saying("Done."), doing("Thinking"), saying("A letter."), Done]);
 }
 
 #[test]
@@ -846,6 +881,20 @@ END
     assert_eq!(priorities, ["now", "now", "now", "later"]);
 }
 
+/// Whoever was asked something is about to answer, and would have to wait for the note.
+#[test]
+fn no_note_is_asked_for_while_it_waits_for_an_answer() {
+    let four = acts(json!({"actions": vec![json!({"type": "click"}); 4]}));
+    for (last, messages) in [("Shall I try another one?", 1), ("Done.", 2)] {
+        let mut claude = stage(&format!("*'\"type\":\"user\"'*) cat <<'END'\n{four}\n{}\n{END}\nEND\n;;", delta(last)));
+        claude.start();
+        claude.tell("Do the test.");
+        claude.until(&Done);
+        claude.soon();
+        assert_eq!(told(&claude).len(), messages, "{last}");
+    }
+}
+
 #[test]
 fn several_small_orders_are_worth_no_note_while_it_saves() {
     let two = acts(json!({"actions": [{"type": "click"}, {"type": "click"}]}));
@@ -1083,6 +1132,34 @@ fn leaves_nothing_behind() {
     assert_eq!(claude.soon(), []);
 }
 
+/// A click that is over is no longer what it does. Nobody else says that it thinks then.
+#[test]
+fn the_label_of_a_step_goes_when_the_step_is_over() {
+    let other = |line: String| line.replace("toolu_1", "toolu_2");
+    let click = || acts(json!({"actions": [{"type": "click"}]}));
+    let look = uses("mcp__eyeline__look", json!({}), None);
+    let (result, helper) = (answered(&["Done: 1."], false, None), answered(&["Done: 1."], false, Some("toolu_0")));
+    let mut claude = presses(&[
+        &click(),
+        &other(look),
+        &other(result.clone()),
+        // What a helper does is no step of the talk.
+        &helper,
+        &delta("One more."),
+        &result,
+        &click(),
+        &answered(&["Mail is taken."], true, None),
+        &result,
+        &delta("Fine."),
+    ]);
+    let (clicks, looks, thinks) = (doing("Clicking"), doing("Looking at the screen"), doing("Thinking"));
+    assert_eq!(
+        claude.until(&Done),
+        [clicks.clone(), looks, saying("One more."), clicks, thinks, saying("Fine."), Done],
+        "only when all of them are over, once, and not into what it says"
+    );
+}
+
 #[test]
 fn says_what_it_does_in_plain_words() {
     let steps: Vec<_> = ["click", "click", "type", "key"].iter().map(|kind| json!({"type": kind})).collect();
@@ -1099,4 +1176,737 @@ fn says_what_it_does_in_plain_words() {
 
 fn doing_words(tool: &str, input: Value) -> String {
     super::doing(tool, &input)
+}
+
+// What it takes from the plan.
+
+/// What Claude Code 2.1.332 says at the beginning of a request and at its end.
+fn request(new: u64, kept: u64, cached: u64) -> String {
+    let usage = json!({"input_tokens": new, "cache_creation_input_tokens": kept, "cache_read_input_tokens": cached,
+        "output_tokens": 3});
+    let message = json!({"id": "msg_1", "model": "claude-sonnet-5-6", "role": "assistant", "usage": usage});
+    json!({"type": "stream_event", "event": {"type": "message_start", "message": message}, "parent_tool_use_id": null})
+        .to_string()
+}
+
+fn wrote(tokens: u64) -> String {
+    let event =
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": tokens}});
+    json!({"type": "stream_event", "event": event, "parent_tool_use_id": null}).to_string()
+}
+
+#[test]
+fn every_answer_is_counted() {
+    let cut = END.replace("completed", "aborted_streaming");
+    let begins = r#"id=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+echo '{"type":"command_lifecycle","command_uuid":"'$id'","state":"started"}'"#;
+    let ends = r#"echo '{"type":"command_lifecycle","command_uuid":"'$id'","state":"completed"}'"#;
+    let mut claude = stage(&format!(
+        r#"*"Click them all"*) {begins}
+cat <<'END'
+{}
+{}
+{}
+{}
+{}
+{END}
+END
+{ends}
+;;
+*"Nobody said this"*) {begins}
+cat <<'END'
+{}
+{}
+{END}
+END
+{ends}
+;;
+*"Read it"*) {begins}
+echo '{}'; echo '{}' ;;
+*'"interrupt"'*) echo '{cut}'; {ends} ;;"#,
+        request(2, 5182, 9545),
+        acts(json!({"actions": vec![json!({"type": "click"}); 4]})),
+        wrote(80),
+        request(2, 400, 14_727),
+        wrote(8),
+        request(3, 300, 15_100),
+        wrote(5),
+        request(4, 200, 15_400),
+        delta("Once"),
+    ));
+    claude.start();
+    claude.tell("Click them all.");
+    claude.until(&Done);
+    claude.until(&Done);
+    claude.tell("Read it to me.");
+    claude.until(&saying("Once"));
+    claude.order(Order::Interrupt);
+    let all = [
+        "2 5586 24272 88 claude-sonnet-5-6",
+        "1 303 15100 5 claude-sonnet-5-6 note",
+        // How much it had written by then Claude Code does not say.
+        "1 204 15400 null claude-sonnet-5-6 cancelled",
+    ];
+    assert_eq!(claude.spent("claude", 3), all);
+    // Nothing goes on that this could stop.
+    claude.order(Order::Interrupt);
+    claude.soon();
+    assert_eq!(claude.spent("claude", 3), all);
+}
+
+#[test]
+fn a_new_beginning_is_no_answer() {
+    let mut claude = long_talk("");
+    claude.start();
+    for words in ["Open the chat with Kim", "Tell her it starts at ten", "Thank you"] {
+        claude.tell(words);
+        claude.until(&Done);
+    }
+    eventually("it begins anew", || told(&claude).iter().any(|words| words == "/clear"));
+    claude.soon();
+    assert_eq!(claude.spent("claude", 3).len(), 3);
+}
+
+/// Its program ends in the middle of an answer.
+#[test]
+fn what_was_taken_before_it_died_is_counted() {
+    let mut claude = stage(&format!("*hello*) echo '{}'; echo '{}'; exit 1 ;;", request(2, 5182, 9545), wrote(8)));
+    claude.start();
+    claude.tell("hello");
+    eventually("it has ended", || claude.soon().iter().any(|thought| matches!(thought, Thought::Failed(_))));
+    assert_eq!(claude.spent("claude", 1), ["1 5184 9545 8 claude-sonnet-5-6 cancelled"]);
+}
+
+// One order that does not come to an end.
+
+const ASKS: &str = "I have taken 40 steps on this. Shall I go on?";
+
+/// So many steps, each a request to the AI and a click.
+fn steps(count: usize) -> String {
+    let one = [request(2, 900, 20_000), acts(json!({"actions": [{"type": "click"}]})), wrote(60)].join("\n");
+    let step = one + "\n" + &answered(&["Done: 1."], false, None);
+    vec![step; count].join("\n")
+}
+
+/// It answers what stands in quotes with these lines, and says when it begins and ends.
+fn long_order(answers: &[(&str, &str)]) -> Stage {
+    let begins = r#"id=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+echo '{"type":"command_lifecycle","command_uuid":"'$id'","state":"started"}'"#;
+    let ends = r#"echo '{"type":"command_lifecycle","command_uuid":"'$id'","state":"completed"}'"#;
+    let answer = |(words, lines): &(&str, &str)| {
+        let is_over = if lines.contains("\"result\"") { ends } else { "" };
+        format!("*\"{words}\"*) {begins}\ncat <<'END'\n{lines}\nEND\n{is_over}\n;;\n")
+    };
+    let cut = END.replace("completed", "aborted_tools").replace("false", "true");
+    // The next request is under way before anybody can stop it.
+    let late = [request(2, 900, 20_000), delta("too late")].join("\n");
+    let stops = format!("*'\"interrupt\"'*) cat <<'END'\n{late}\n{cut}\nEND\n{ends}\n;;");
+    let mut claude = stage(&(answers.iter().map(answer).collect::<String>() + &stops));
+    claude.start();
+    claude
+}
+
+fn interruptions(claude: &Stage) -> usize {
+    claude.heard().iter().filter(|line| line["request"]["subtype"] == "interrupt").count()
+}
+
+#[test]
+fn an_order_that_does_not_end_is_stopped_and_they_are_asked() {
+    let fine = format!("{}\n{}\n{END}", request(2, 9, 9), delta("Fine."));
+    let long = steps(40);
+    let mut claude = long_order(&[("Yes, go on", &long), ("Read all", &long), ("No, leave it", &fine)]);
+    claude.tell("Read all my mail.");
+    let thoughts = claude.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 2..], [saying(ASKS), Done]);
+    assert_eq!(claude.soon(), [], "nothing more comes of it");
+    assert_eq!(told(&claude), ["Read all my mail."], "nothing is asked of the AI for that, and no note");
+    assert_eq!(interruptions(&claude), 1);
+
+    claude.tell("Yes, go on.");
+    let thoughts = claude.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 2..], [saying(ASKS), Done], "after as many again");
+    claude.tell("No, leave it.");
+    assert_eq!(claude.until(&Done), [saying("Fine."), Done]);
+    let next = [format!("{STOPPED}Yes, go on."), format!("{STOPPED}No, leave it.")];
+    assert_eq!(told(&claude)[1..], next, "in the same conversation");
+    let counted = ["41 36982 820000 2400 claude-sonnet-5-6 cancelled"; 2];
+    assert_eq!(claude.spent("claude", 3)[..2], counted);
+}
+
+/// Another model comes with a new beginning, but that would know nothing of the job.
+#[test]
+fn it_goes_on_where_it_was_stopped_also_when_another_model_shall_talk() {
+    let fine = format!("{}\n{}\n{END}", request(2, 9, 9), delta("Fine."));
+    let mut claude = long_order(&[("Yes, go on", &fine), ("Read all", &steps(40))]);
+    claude.tell("Read all my mail.");
+    claude.until(&saying(ASKS));
+    claude.until(&Done);
+    claude.soon();
+    claude.order(Order::SavesUsage(true));
+    claude.tell("Yes, go on.");
+    claude.until(&saying("Fine."));
+    assert_eq!(told(&claude), ["Read all my mail.".into(), format!("{STOPPED}Yes, go on.")]);
+}
+
+#[test]
+fn whoever_speaks_meanwhile_or_gets_an_answer_is_not_asked() {
+    let end = format!("{}\n{}\n{END}", request(2, 9, 9), delta("That was all."));
+    // It ends by itself with the fortieth.
+    let mut claude = long_order(&[("Read all", &format!("{}\n{end}", steps(39)))]);
+    claude.tell("Read all my mail.");
+    let thoughts = claude.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 2..], [saying("That was all."), Done]);
+
+    let first = format!("{}\n{}", steps(39), delta("Halfway."));
+    let second = format!("{}\n{}\n{end}", END.replace("\"queued_turn_count\":0", "\"queued_turn_count\":1"), steps(39));
+    let mut claude = long_order(&[("Read all", &first), ("How many", &second)]);
+    claude.tell("Read all my mail.");
+    claude.until(&saying("Halfway."));
+    claude.tell("How many are there?");
+    let thoughts = claude.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 2..], [saying("That was all."), Done]);
+    assert_eq!(interruptions(&claude), 0);
+}
+
+/// While they speak its hands wait, and what they say counts more than a question.
+#[test]
+fn whoever_is_speaking_is_not_asked() {
+    let next = [request(2, 9, 9), acts(json!({"actions": [{"type": "key", "key": "a"}]})), act("a")].join("\n");
+    let result = answered(&["Done: 1."], false, None);
+    let mut claude = long_order(&[("Read all", &format!("{}\n{next}", steps(40))), ("allow", &result)]);
+    claude.order(Order::Wait);
+    claude.tell("Read all my mail.");
+    assert!(!claude.until(&doing("Pressing keys")).contains(&saying(ASKS)));
+    assert_eq!((claude.soon(), interruptions(&claude)), (vec![], 0));
+    // It was only a cough.
+    claude.order(Order::Release);
+    assert_eq!(claude.until(&Done), [saying(&ASKS.replace("40", "41")), Done]);
+}
+
+/// Two clicks at once are one step, and the second one still works.
+#[test]
+fn it_is_stopped_only_when_the_whole_step_is_over() {
+    let other = |line: String| line.replace("toolu_1", "toolu_2");
+    let click = || acts(json!({"actions": [{"type": "click"}]}));
+    let result = || answered(&["Done: 1."], false, None);
+    let last = [request(2, 9, 9), click(), other(click()), result(), delta("One more."), other(result())].join("\n");
+    let mut claude = long_order(&[("Read all", &format!("{}\n{last}", steps(39)))]);
+    claude.tell("Read all my mail.");
+    let thoughts = claude.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 4..], [saying("One more."), saying(" "), saying(ASKS), Done]);
+}
+
+/// The order has ended with its fortieth request, and then it is asked for a note.
+#[test]
+fn a_note_is_no_order_that_does_not_end() {
+    let end = |words: &str| format!("{}\n{}\n{END}", request(2, 9, 9), delta(words));
+    let (order, note) = (format!("{}\n{}", steps(39), end("Done.")), format!("{}\n{}", steps(2), end("(nothing)")));
+    let mut claude = long_order(&[("Read all", &order), ("Nobody said this", &note)]);
+    claude.tell("Read all my mail.");
+    claude.until(&Done);
+    assert_eq!(claude.until(&Done).last_chunk(), Some(&[saying("(nothing)"), Done]));
+    assert_eq!((told(&claude).pop().unwrap(), interruptions(&claude)), (NOTE_NOW.into(), 0));
+}
+
+/// The result of something slow comes when it is ready, and the AI goes on long before.
+#[test]
+fn it_is_stopped_although_something_slow_goes_on() {
+    let slow = uses(WATCH, json!({"app": "Studio", "says": "Render complete"}), None).replace("toolu_1", "slow");
+    let mut claude = long_order(&[("Render it", &[request(2, 9, 9), slow, steps(39)].join("\n"))]);
+    claude.tell("Render it, and read all my mail meanwhile.");
+    assert_eq!(claude.until(&Done).last_chunk(), Some(&[saying(ASKS), Done]));
+}
+
+#[test]
+fn a_last_look_after_forty_steps_is_no_reason_to_ask() {
+    let look = uses("mcp__eyeline__look", json!({}), None);
+    let last = [
+        request(2, 9, 9),
+        acts(done(1)),
+        answered(&[WAS_TOLD], false, None),
+        request(2, 9, 9),
+        look,
+        answered(&["Mail."], false, None),
+        request(2, 9, 9),
+        delta("(nothing)"),
+        END.into(),
+    ];
+    let mut claude = long_order(&[("Write to", &format!("{}\n{}", steps(39), last.join("\n")))]);
+    claude.tell("Write to all of them.");
+    let thoughts = claude.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 4..], [saying("Done."), SETTLED, doing("Looking at the screen"), Done]);
+}
+
+/// What goes on in the background.
+fn works(tasks: Value) -> String {
+    json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks}).to_string()
+}
+
+fn a_watch() -> Value {
+    json!({"task_id": "k7", "task_type": "mcp_task", "description": "eyeline/tell_me_when"})
+}
+
+/// It has begun this in the background, and goes on by itself when `first` and then the rest is over. Nobody has said anything then.
+fn goes_on_by_itself(first: Value, rest: &[Value]) -> Stage {
+    // The message is over before that.
+    let mut claude = stage(&format!(
+        r#"*"Render it"*) id=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+echo '{{"type":"command_lifecycle","command_uuid":"'$id'","state":"started"}}'
+cat <<'END'
+{}
+{}
+{END}
+END
+echo '{{"type":"command_lifecycle","command_uuid":"'$id'","state":"completed"}}'
+cat <<'END'
+{}
+{}
+{}
+{END}
+END
+;;"#,
+        request(2, 9, 9),
+        works([&[first], rest].concat().into()),
+        [works(rest.into()), works(json!([]))].join("\n"),
+        steps(45),
+        delta("It is ready."),
+    ));
+    claude.start();
+    claude.tell("Render it.");
+    claude.until(&Done);
+    claude
+}
+
+#[test]
+fn what_was_watched_for_it_is_not_stopped() {
+    let command = json!({"task_id": "b1", "task_type": "local_bash", "description": "Render"});
+    let mut claude = goes_on_by_itself(a_watch(), &[command]);
+    let thoughts = claude.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 2..], [saying("It is ready."), Done]);
+    assert_eq!(interruptions(&claude), 0);
+}
+
+/// A command that it begins again and again would go on for ever.
+#[test]
+fn what_it_has_begun_itself_belongs_to_the_same_order() {
+    for kind in ["local_bash", "local_agent"] {
+        let work = json!({"task_id": "b1", "task_type": kind, "description": "Render"});
+        let mut claude = goes_on_by_itself(work, &[]);
+        assert_eq!(claude.until(&Done).last_chunk(), Some(&[saying(ASKS), Done]));
+        eventually("it is stopped", || interruptions(&claude) == 1);
+    }
+}
+
+/// Something in the background is ready while they think about the question. What it does for that is no answer to it.
+#[test]
+fn it_goes_on_where_it_was_stopped_also_when_something_was_ready_meanwhile() {
+    let click = acts(json!({"actions": vec![json!({"type": "click"}); 4]}));
+    // The conversation has become long with that.
+    let ready =
+        [request(2, 90_000, 20_000), click, answered(&["Done: 4."], false, None), delta("It is saved."), END.into()];
+    let fine = format!("{}\n{}\n{END}", request(2, 9, 9), delta("Fine."));
+    let mut claude = long_order(&[("Yes, go on", &fine), ("Read all", &steps(40)), ("saved", &ready.join("\n"))]);
+    claude.tell("Read all my mail.");
+    claude.until(&saying(ASKS));
+    claude.until(&Done);
+    // Only so that the stand-in says it. Nobody has said that.
+    claude.order(Order::StopTask("saved".into()));
+    claude.until(&saying("It is saved."));
+    claude.until(&Done);
+    claude.soon();
+    // Another model comes with a new beginning, if nothing is open.
+    claude.order(Order::SavesUsage(true));
+    claude.tell("Yes, go on.");
+    claude.until(&saying("Fine."));
+    assert_eq!(told(&claude), ["Read all my mail.".into(), format!("{STOPPED}Yes, go on.")]);
+}
+
+/// Or else the order that was just stopped could go on with that for as long as it likes, while nobody is there.
+#[test]
+fn what_is_ready_does_not_let_a_stopped_order_go_on_without_an_end() {
+    let (begins, ready) = (works(json!([a_watch()])), works(json!([])));
+    let fine = format!("{}\n{}\n{END}", request(2, 9, 9), delta("Fine."));
+    let (order, more) = (format!("{begins}\n{}", steps(40)), format!("{ready}\n{}", steps(45)));
+    let mut claude = long_order(&[("Yes, go on", &fine), ("Render it", &order), ("ready", &more)]);
+    claude.tell("Render it, and read all my mail meanwhile.");
+    claude.until(&saying(ASKS));
+    claude.until(&Done);
+    // Only so that the stand-in says it. Nobody has said that.
+    claude.order(Order::StopTask("ready".into()));
+    claude.until(&saying(ASKS));
+    claude.until(&Done);
+    eventually("it is stopped again", || interruptions(&claude) == 2);
+    claude.tell("Yes, go on.");
+    claude.until(&saying("Fine."));
+    assert!(told(&claude)[1].starts_with(&format!("{STOPPED}Yes, go on.")));
+}
+
+/// Claude Code tells it that while it does what they have ordered.
+#[test]
+fn what_is_ready_while_it_works_belongs_to_their_order() {
+    let order = [works(json!([a_watch()])), steps(20), works(json!([])), steps(20)].join("\n");
+    let mut claude = long_order(&[("Render it", &order)]);
+    claude.tell("Render it, and read all my mail meanwhile.");
+    assert_eq!(claude.until(&Done).last_chunk(), Some(&[saying(ASKS), Done]));
+}
+
+/// The eye does that by itself, and the AI only hears of an interruption. What they say next has nothing to do with the question.
+#[test]
+fn whoever_says_stop_has_answered_the_question() {
+    let fine = format!("{}\n{}\n{END}", request(2, 9, 9), delta("Fine."));
+    let mut claude = long_order(&[("weather", &fine), ("Read all", &steps(40))]);
+    claude.tell("Read all my mail.");
+    claude.until(&saying(ASKS));
+    claude.until(&Done);
+    claude.wait_until_it_holds();
+    claude.order(Order::Interrupt);
+    // The stand-in says that after each interruption.
+    claude.until(&saying("too late"));
+    claude.wait_until_it_holds();
+    claude.order(Order::SavesUsage(true));
+    claude.tell("What is the weather?");
+    claude.until(&saying("Fine."));
+    let told = told(&claude);
+    assert_eq!(told[1], "/clear", "nobody needs any more what was seen, so another model can talk");
+    assert!(told[2].ends_with("What is the weather?") && !told[2].contains(STOPPED.trim_end()), "{told:?}");
+}
+
+/// What the tool has answered comes after that. Older versions do not say which message that belongs to.
+#[test]
+fn whoever_stops_it_in_the_fortieth_step_is_asked_nothing() {
+    let begins = r#"id=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+echo '{"type":"command_lifecycle","command_uuid":"'$id'","state":"started"}'"#;
+    let ends = r#"echo '{"type":"command_lifecycle","command_uuid":"'$id'","state":"cancelled"}'"#;
+    for (begins, ends) in [(begins, ends), ("", "")] {
+        let last = [request(2, 9, 9), acts(json!({"actions": [{"type": "key", "key": "a"}]}))].join("\n");
+        let result = answered(&["Done: 1."], false, None);
+        let cut = END.replace("completed", "aborted_tools").replace("false", "true");
+        let mut claude = stage(&format!(
+            "*'Read all'*) {begins}\ncat <<'END'\n{}\n{last}\nEND\n;;\n\
+             *'\"interrupt\"'*) cat <<'END'\n{result}\n{cut}\nEND\n{ends}\n;;",
+            steps(39)
+        ));
+        claude.start();
+        claude.tell("Read all my mail.");
+        claude.until(&doing("Pressing keys"));
+        claude.order(Order::Interrupt);
+        assert_eq!(claude.until(&Done), [Done]);
+        claude.spent("claude", 1);
+        assert_eq!((claude.soon(), interruptions(&claude)), (vec![], 1));
+    }
+}
+
+/// It was asked for a note, and they have said something before it began with that.
+#[test]
+fn an_order_is_no_note_although_one_was_asked_for_just_before() {
+    let end = |words: &str| format!("{}\n{}\n{END}", request(2, 9, 9), delta(words));
+    let mut claude = long_order(&[
+        ("Read all", &format!("{}\n{}", steps(9), end("Done."))),
+        ("Nobody said this", ""),
+        ("Delete them", &steps(40)),
+    ]);
+    claude.tell("Read all my mail.");
+    claude.until(&Done);
+    eventually("it is asked for a note", || told(&claude).len() == 2);
+    claude.tell("Delete them all.");
+    assert_eq!(claude.until(&Done).last_chunk(), Some(&[saying(ASKS), Done]));
+    assert_eq!(claude.spent("claude", 2)[1], "41 36982 820000 2400 claude-sonnet-5-6 cancelled");
+}
+
+/// They do not say with which message they begin.
+#[test]
+fn a_note_of_an_older_version_is_one_too() {
+    let end = |words: &str| format!("{}\n{}\n{}\n{END}", request(2, 9, 9), delta(words), wrote(5));
+    let mut claude = stage(&format!(
+        "*'Read all'*) cat <<'END'\n{}\n{}\nEND\n;;\n*'Nobody said this'*) cat <<'END'\n{}\nEND\n;;",
+        steps(9),
+        end("Done."),
+        end("(nothing)")
+    ));
+    claude.start();
+    claude.tell("Read all my mail.");
+    let counted = ["10 8129 180009 545 claude-sonnet-5-6", "1 11 9 5 claude-sonnet-5-6 note"];
+    assert_eq!(claude.spent("claude", 2), counted);
+}
+
+/// Each yes to a command is a word of theirs. To whoever wants no questions the eye says it by itself.
+#[test]
+fn whoever_allows_each_step_is_not_asked() {
+    for (alone, end) in [(false, "Done."), (true, ASKS)] {
+        let wish = json!({"type": "control_request", "request_id": "r", "request": {"subtype": "can_use_tool",
+            "tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "toolu_1"}});
+        let step = [request(2, 9, 9), uses("Bash", json!({"command": "ls"}), None), wish.to_string()].join("\n");
+        let result = answered(&["a.txt"], false, None);
+        let mut claude = stage(&format!(
+            "*'Tidy up'*) cat <<'END'\n{step}\nEND\n;;\n*'\"allow\"'*) echo '{result}'; count=$((count+1))\n\
+             if [ $count -lt 41 ]; then cat <<'END'\n{step}\nEND\nelse cat <<'END'\n{}\n{END}\nEND\nfi\n;;",
+            delta("Done.")
+        ));
+        claude.order(Order::WorksAlone(alone));
+        claude.start();
+        claude.tell("Tidy up.");
+        for _ in 0..if alone { 40 } else { 41 } {
+            let thoughts = claude.until(&asks("r", "Run a command: ls"));
+            assert!(!thoughts.contains(&saying(ASKS)));
+            claude.answer("r", true);
+        }
+        let thoughts = claude.until(&Done);
+        assert_eq!(thoughts[thoughts.len() - 2..], [saying(end), Done]);
+    }
+}
+
+fn thinks(words: Option<&str>) -> String {
+    let event = match words {
+        Some(words) => {
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": words}})
+        }
+        None => {
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}})
+        }
+    };
+    json!({"type": "stream_event", "event": event, "parent_tool_use_id": null}).to_string()
+}
+
+/// Half a minute of "Thinking" looks as if it had got stuck.
+#[test]
+fn shows_what_it_is_thinking_about() {
+    let lines = [
+        request(2, 9, 9),
+        thinks(None),
+        thinks(Some("Parsing the puzzle ")),
+        thinks(Some("grid yields a start. Row 2 is next.")),
+        acts(json!({"actions": [{"type": "click"}]})),
+        answered(&["Done: 1."], false, None),
+        request(2, 9, 9),
+        thinks(None),
+        delta("There."),
+    ];
+    let mut claude = presses(&lines.each_ref().map(String::as_str));
+    let said = [
+        doing("Thinking\nWorking it out"),
+        doing("Thinking\nParsing the puzzle grid"),
+        doing("Clicking"),
+        doing("Thinking"),
+        doing("Thinking\nWorking it out"),
+        saying("There."),
+        Done,
+    ];
+    let thoughts = claude.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - said.len()..], said);
+}
+
+/// They speak, and Claude Code breaks off what waited for the end of their sentence.
+#[test]
+fn what_was_broken_off_need_not_be_written_again() {
+    let mut claude = stage(&format!(
+        "*\"fill it in\"*) echo '{}' ;;\n*\"come on\"*) echo '{}' ;;\n",
+        act("a"),
+        r#"{"type":"control_cancel_request","request_id":"a"}"#
+    ));
+    claude.start();
+    claude.order(Order::Wait);
+    claude.tell("fill it in");
+    claude.soon();
+    claude.tell("come on");
+    claude.until(&AskedNoMore("a".into()));
+    let kept: Value = serde_json::from_slice(&fs::read(claude.folder.join("work/rest.json")).unwrap()).unwrap();
+    assert_eq!(kept["args"]["actions"][0]["x"], 554);
+    assert!(told(&claude)[1].starts_with("(Your last act with 1 step has not been done."), "{:?}", told(&claude));
+}
+
+/// The eye lets its hands go on as soon as the new sentence is out. What had waited would go out behind "no, the blue one".
+#[test]
+fn a_new_sentence_keeps_what_has_waited_for_its_end() {
+    let mut claude = stage(&format!(
+        "*\"fill it in\"*) echo '{}' ;;\n*\"the blue one\"*) echo '{}' ;;\n",
+        act("a").replace(r#""x":554,"y":85"#, r#""element":17"#),
+        r#"{"type":"control_cancel_request","request_id":"a"}"#
+    ));
+    claude.start();
+    claude.order(Order::Wait);
+    claude.tell("fill it in\n(What act can use now in the app in front, app \"Chat\", by the number to give as element: 17 button \"Send\".)");
+    claude.soon();
+    claude.tell("no, the blue one");
+    claude.order(Order::Release);
+    claude.until(&AskedNoMore("a".into()));
+    assert!(told(&claude)[1].starts_with("(Your last act with 1 step has not been done."), "{:?}", told(&claude));
+    assert_eq!(answers(&claude), ["a deny"]);
+    let kept: Value = serde_json::from_slice(&fs::read(claude.folder.join("work/rest.json")).unwrap()).unwrap();
+    assert_eq!(kept["args"]["actions"][0]["name"], "Send", "the connector has to know what it presses");
+}
+
+/// Two acts in one answer. Claude Code asks for the second one when the first was refused, and it went out behind "no, the blue one".
+#[test]
+fn the_second_act_of_an_answer_does_not_go_out_behind_a_new_sentence() {
+    let one = |id: &str| acts(json!({"actions": [{"type": "click", "x": 1, "y": 2}]})).replace("toolu_1", id);
+    let asks = |id: &str| act(id).replace(r#""tool_name""#, &format!(r#""tool_use_id":"{id}","tool_name""#));
+    let mut claude = stage(&format!(
+        "*\"press both\"*) printf '%s\\n' '{}' '{}' '{}' ;;\n*\"the blue one\"*) printf '%s\\n' '{}' '{}' '{}' ;;\n",
+        one("a"),
+        one("b"),
+        asks("a"),
+        asks("b"),
+        one("c"),
+        asks("c"),
+    ));
+    claude.start();
+    claude.order(Order::Wait);
+    claude.tell("press both");
+    claude.soon();
+    claude.tell("no, the blue one");
+    claude.order(Order::Release);
+    eventually("only what it wants now is done", || answers(&claude) == ["a deny", "b deny", "c allow"]);
+    let kept: Value = serde_json::from_slice(&fs::read(claude.folder.join("work/rest.json")).unwrap()).unwrap();
+    assert_eq!(kept["args"], json!({}), "nobody knows which of the two is meant");
+}
+
+/// Claude is told that they have heard it, so it says nothing more.
+#[test]
+fn the_words_of_an_act_hold_for_what_was_left_of_it() {
+    let first = acts(json!({"actions": [{"type": "key", "key": "a"}, {"type": "click"}], "done": "Done."}));
+    let stopped = answered(&["STOPPED after step 1 of 2."], false, None);
+    let rest = acts(json!({"rest": true}));
+    let answer = answered(&[WAS_TOLD], false, None);
+    let thoughts = presses(&[&first, &stopped, &rest, &answer]).until(&Done);
+    assert!(thoughts.contains(&SETTLED) && thoughts.contains(&saying("Done.")), "{thoughts:?}");
+    let other = answered(&[&WAS_TOLD.replace("Done.", "Your password is wrong.")], false, None);
+    let thoughts = presses(&[&first, &stopped, &rest, &other]).until(&Done);
+    assert!(!thoughts.contains(&SETTLED), "it never wanted to say that: {thoughts:?}");
+}
+
+/// What it does in another app is no answer to what they have said.
+#[test]
+fn a_helper_does_not_take_away_what_was_broken_off() {
+    let helper = act("b").replace(r#""can_use_tool""#, r#""can_use_tool","agent_id":"kim""#);
+    let mut claude = stage(&format!(
+        "*\"fill it in\"*) echo '{}' ;;\n*\"come on\"*) printf '%s\\n' '{}' '{helper}' ;;\n",
+        act("a"),
+        r#"{"type":"control_cancel_request","request_id":"a"}"#
+    ));
+    claude.start();
+    claude.order(Order::Wait);
+    claude.tell("fill it in");
+    claude.soon();
+    claude.tell("come on");
+    claude.until(&AskedNoMore("a".into()));
+    claude.order(Order::Release);
+    eventually("the helper goes on", || answers(&claude).contains(&"b allow".into()));
+    assert!(claude.folder.join("work/rest.json").exists());
+}
+
+/// It has asked for the rest by itself, before anybody had told it of that. Then it heard with the next order that all of it had not been
+/// done, and might have done it a second time.
+#[test]
+fn what_was_done_from_the_file_is_not_told_as_left() {
+    let mut rest: Value = serde_json::from_str(&act("b")).unwrap();
+    rest["request"]["input"] = json!({"rest": true});
+    let mut claude = stage(&format!(
+        "*\"fill it in\"*) echo '{}' ;;\n*\"come on\"*) printf '%s\\n' '{}' '{rest}' ;;\n",
+        act("a"),
+        r#"{"type":"control_cancel_request","request_id":"a"}"#
+    ));
+    claude.start();
+    claude.order(Order::Wait);
+    claude.tell("fill it in");
+    claude.soon();
+    claude.tell("come on");
+    claude.until(&AskedNoMore("a".into()));
+    claude.order(Order::Release);
+    eventually("it goes out", || answers(&claude).contains(&"b allow".into()));
+    // The connector takes it.
+    fs::remove_file(claude.folder.join("work/rest.json")).unwrap();
+    claude.tell("and close it");
+    eventually("it hears the next one", || told(&claude).len() == 3);
+    assert!(told(&claude)[2].starts_with("and close it"), "{:?}", told(&claude));
+}
+
+/// "How many are left?" in the middle of a long talk, and after the answer "go on". It had begun anew by then, and there nobody had ever
+/// heard of the list that was waiting.
+#[test]
+fn does_not_begin_anew_while_an_act_is_waiting() {
+    let gone = r#"{"type":"control_cancel_request","request_id":"a"}"#;
+    let mut claude = long_talk(&format!("*'Fill it in'*) echo '{}' ;; *'How many'*) echo '{gone}' ;;", act("a")));
+    claude.start();
+    claude.tell("Open the board");
+    claude.until(&Done);
+    claude.order(Order::Wait);
+    claude.tell("Fill it in");
+    claude.until(&Done);
+    claude.tell("How many are left?");
+    claude.until(&Done);
+    claude.soon();
+    claude.order(Order::Release);
+    claude.tell("Okay, go on");
+    claude.until(&Done);
+    let told = told(&claude);
+    assert!(told[2].starts_with("(Your last act with 1 step has not been done."), "{told:?}");
+    assert!(told[3].starts_with("Okay, go on"), "and it is still the one that has heard that: {told:?}");
+}
+
+/// It has stopped by itself, and the next one has never seen what was to be done.
+#[test]
+fn one_that_starts_again_hears_nothing_of_an_act_that_it_does_not_know() {
+    let gone = r#"{"type":"control_cancel_request","request_id":"a"}"#;
+    let mut claude =
+        stage(&format!("*\"fill it in\"*) echo '{}' ;;\n*\"come on\"*) echo '{gone}'; sleep 0.2; exit ;;\n", act("a")));
+    claude.start();
+    claude.order(Order::Wait);
+    claude.tell("fill it in");
+    claude.soon();
+    claude.tell("come on");
+    claude.until(&AskedNoMore("a".into()));
+    eventually("it has ended", || claude.soon().iter().any(|thought| matches!(thought, Thought::Failed(_))));
+    claude.start();
+    claude.tell("open my notes");
+    eventually("it hears that", || told(&claude).len() == 3);
+    assert!(!told(&claude)[2].contains("has not been done"), "{:?}", told(&claude));
+}
+
+/// "Thinking" stood there for ever, and "stop" and "try again" changed nothing.
+#[test]
+fn one_that_hangs_is_ended_and_begins_anew() {
+    for stops in [true, false] {
+        let stage = Stage::new();
+        let program = stage.answers(&START.replace("ACCOUNT", USUAL.account));
+        let (queue, events) = std::sync::mpsc::channel();
+        let (sender, thoughts) = std::sync::mpsc::channel();
+        let tell: Tell<Thought> = std::sync::Arc::new(move |thought| sender.send(thought).unwrap_or_default());
+        let settings = stage.folder.join("settings.json");
+        let mut claude = Claude::new(queue, tell, stage.setup(), Places::all(), Some(program), settings);
+        let opens = |claude: &mut Claude| {
+            assert_eq!(claude.limit(), None);
+            claude.order(Order::Start);
+            assert!(claude.limit().is_some_and(|limit| limit > Instant::now() + HEARS_WITHIN), "to start takes longer");
+            while claude.limit().is_some() {
+                if let Event::Said(life, said) = events.recv_timeout(Duration::from_secs(10)).unwrap()
+                    && life.goes_on()
+                {
+                    claude.hear(said);
+                }
+            }
+        };
+        opens(&mut claude);
+        let tell = || Order::Tell { text: "Open it.".into(), picture: None };
+        claude.order(tell());
+        assert_eq!(claude.limit(), None, "an older one does not say that it has heard something");
+        let hears = |claude: &Claude| {
+            json!({"type": "command_lifecycle", "state": "queued",
+                "command_uuid": format!("e7e11e00-0000-4000-8000-{:012x}", claude.messages)})
+        };
+        claude.hear(hears(&claude));
+        claude.order(tell());
+        assert!(claude.limit().is_some_and(|limit| limit <= Instant::now() + HEARS_WITHIN));
+        claude.hear(hears(&claude));
+        assert_eq!(claude.limit(), None, "it has heard that, and may think for as long as it likes");
+        claude.order(if stops { Order::Interrupt } else { tell() });
+        assert!(claude.limit().is_some_and(|limit| limit <= Instant::now() + HEARS_WITHIN));
+        claude.limits.values_mut().for_each(|until| *until = Instant::now());
+        claude.late();
+        assert!(thoughts.try_iter().any(|thought| thought == failed("Claude Code does not answer. Try again.")));
+        claude.order(Order::Interrupt);
+        claude.order(tell());
+        assert_eq!(claude.limit(), None, "nobody is there who could answer");
+        opens(&mut claude);
+        eventually("a new one has begun", || stage.starts() == 2);
+    }
 }

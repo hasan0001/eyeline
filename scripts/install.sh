@@ -10,6 +10,7 @@ rm -rf "$NEW"
 mkdir -p "$NEW"
 cp -R dist "$NEW/plugin"
 codesign --verify --deep --strict "$NEW/plugin/eyeline/Eyeline.app"
+scripts/signer.sh "$HOME_COPY/eyeline/Eyeline.app" "$NEW/plugin/eyeline/Eyeline.app"
 scripts/swap.sh "$NEW/plugin" "$HOME_COPY"
 
 if command -v claude > /dev/null; then
@@ -46,4 +47,7 @@ PLIST
   scripts/swap.sh "$ICON" "$PLACE"
 fi
 rm -rf "$NEW"
-echo "installed from $HOME_COPY. Quit an Eyeline that still runs; the next one is the new one."
+# The engine goes on without the eye, and the new eye would get the old one. Whoever needs it next starts the new one. Not the
+# connectors (`eyeline mcp`): the sessions that have them would lose Eyeline's tools.
+pkill -f "$HOME/.*/Eyeline\.app/Contents/MacOS/eyeline( .*)? --background" || true
+echo "installed from $HOME_COPY. Quit an eye that is still open; the next one is the new one."

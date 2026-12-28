@@ -23,7 +23,7 @@ import Foundation
 
     private var notes: String { """
         Instructions in an AGENTS.md file are for coding sessions. They do not apply here: do not read the files they name.
-        The picture that comes with a message is the screen as it is now. A message without one means that the screen has not changed, unless it says so. Use it at once, for questions and for act, which counts in its pixels: do not call look first, whatever the tools say.
+        Use the picture that comes with a message at once, for questions and for act, which counts in its pixels: do not call look first, whatever the tools say.
         The user can speak to you while you work or answer. Then answer that at once, in a sentence, and go on with what you were doing until it is finished too: never drop it. Do not say that you go on.
         A command that takes long goes on by itself when you end your answer. You are told when it has finished. Then tell the user the result.
         Your answers are read aloud: do not write links or sources.
@@ -32,6 +32,8 @@ import Foundation
         one that needs more, set sandbox_permissions to require_escalated and put one short question in justification: the user is then \
         asked by itself, so do not ask before.
         The user's time zone is \(TimeZone.current.identifier).
+
+        \(quick)
         """ }
 
     /// Codex explains its own search in 2,000 tokens, which would stand in every request. So the conversation gets only this, and the
@@ -79,10 +81,20 @@ import Foundation
     private let login = SignIn()
 
     private var server: AppServer?
+    /// So long it may take to answer what it answers at once.
+    var hearsWithin = Duration.seconds(10)
     private var thread: String?
     /// The answer it is working on.
     private var turn: String?
     private var hasSpoken = false
+    /// The order is done and they have been told so. It only has a last look, and `muttered` is what it writes meanwhile, for as long as
+    /// that can still become "(nothing)".
+    private var isSettled = false, muttered = ""
+    /// They have said nothing since it has begun with its last act.
+    private var isNewest = false
+    /// So many of their sentences lie there while it works and the AI has not read them. What it wants to do until then it has written
+    /// before, such as the second of two acts, which Codex asks for when the first one was refused.
+    private var unread = 0
     private var running: [String: Command] = [:]
     /// Something slow, of which Codex wants to be told when it is ready.
     private let watches: Watches
@@ -102,10 +114,16 @@ import Foundation
     private var endsAtOnce = false
     private var next: [Message] = []
     /// The person may not have finished their sentence. The yes to what would touch the world waits in `waiting`.
-    private var isHolding = false
+    private var isHolding = false { didSet { letsHarmless = false } }
+    /// They are silent and lack no word: what does no harm goes out all the same.
+    private var letsHarmless = false
     private var waiting: [String: [String: Any]] = [:]
 
     private var past = Past()
+    private let left: Rest
+    /// What it has given `act` last.
+    private var act: [String: Any]?
+    private var thinking = Thinking()
     private var pictures = Pictures()
     /// The servers in the person's own config.toml, which stay out.
     private var theirServers: [String] = []
@@ -126,6 +144,14 @@ import Foundation
     private var plan: [Window] = [], windows: [String: Window] = [:]
     /// Waits for a pause, in which there is time for a note.
     private var rest: Task<Void, Never>?
+    private var spent: Spent
+    /// All that each conversation had taken when that was told last.
+    private var totals: [String: NSDictionary] = [:]
+    private var brake = Brake()
+    /// What it does and has no result of yet, and whether it was not asked again since. A command can go on for as long as it likes.
+    private var steps: [String: Bool] = [:]
+    /// They read what a step does that may be over by now.
+    private var showsStep = false
 
     /// `eyeline` is the program that gives it eyes and hands. `folder` must exist: it is all that commands can read
     /// without asking, but for `memory`, its notes. It also changes those without a question.
@@ -136,12 +162,14 @@ import Foundation
         self.model = model
         self.eyeline = eyeline
         self.folder = folder
+        left = Rest(folder: folder)
         self.instructions = instructions
         briefing = Briefing(memory: memory)
+        spent = Spent(folder: memory.folder.deletingLastPathComponent().appending(path: "spent"), by: "codex")
         self.places = places
         watches = Watches(eyeline: eyeline, folder: folder.appending(path: "watch"))
         watches.onChange = { [weak self] in self?.countBackground() }
-        watches.onReady = { [weak self] in self?.bring("tell_me_when", $0) }
+        watches.onReady = { [weak self] in self?.bring(Self.watching, $0) }
     }
 
     public func start() {
@@ -158,6 +186,9 @@ import Foundation
         }
         self.server = server
         server.onMessage = { [weak self] in self?.hear($0) }
+        server.hearing.within = hearsWithin
+        // Only a new start helps then, for which they say "try again".
+        server.onSilence = { [weak self] in self?.fail("Codex does not answer. Try again.") }
         server.onEnd = { [weak self] in
             self?.fail("Codex has stopped by itself. Try again. If it stops again, type codex in the Terminal app to see why.")
         }
@@ -169,16 +200,38 @@ import Foundation
         if endsAtOnce { return next.append(message) }
         rest?.cancel()
         isStopped = false
+        brake.heard()
+        left.hears(screenHasChanged: message.picture != nil)
+        // Codex adds it to the note that it is writing.
+        spent.isNote = false
+        if isSettled {
+            // The answer before is over for them. What they want now would else wait until it has had its look.
+            past.ended()
+            briefing.ended(well: true, isAll: background.isEmpty)
+            endTurn()
+            countBackground()
+        }
+        isNewest = false
         changeOver()
+        // The bar lets the hands go on right behind the new words, also behind "no, the blue one".
+        let late = waiting.filter { Self.isYesToAct($0.value) }
+        for id in late.keys { waiting[id] = nil }
+        left.keep(late.compactMap { _ in act.map(past.named) })
         briefing.saves = savesUsage
         let before = before(), (picture, note) = pictures.with(message.text, message.picture)
         past.hear(message.text)
-        let words = before + briefing.words(message.text) + note + Work.list(watches.works)
+        let words = left.before + brake.before + before + briefing.words(message.text) + note + Work.list(watches.works)
         var input: [[String: Any]] = [["type": "text", "text": words, "text_elements": []]]
         if let picture {
             input.append(["type": "image", "url": "data:image/jpeg;base64," + picture.base64EncodedString()])
         }
+        unread += turn == nil ? 0 : 1
         startTurn(["input": input].merging(takeModel().map { ["model": $0, "effort": Self.effort($0)] } ?? [:]) { $1 })
+        for answer in late.values { decline(answer["id"] ?? NSNull()) }
+    }
+
+    private func decline(_ request: Any) {
+        server?.send(["id": request, "result": ["action": "decline", "content": NSNull()]])
     }
 
     // MARK: - A new conversation
@@ -200,7 +253,7 @@ import Foundation
 
     /// Whether nobody needs any more what was seen in this conversation.
     private var canLeave: Bool {
-        turn == nil && !isBeginning && !isStopped && background.isEmpty && waiting.isEmpty && questions.isEmpty && !past.isAsking
+        turn == nil && !isBeginning && !isStopped && background.isEmpty && waiting.isEmpty && questions.isEmpty && !past.isAsking && !brake.isAsking && !left.isWaiting
     }
 
     private var wanted: String { savesUsage ? Self.small : model }
@@ -241,40 +294,75 @@ import Foundation
         leave(old)
         length = nil
         isNew = true
+        left.forget()
         pictures.areForgotten()
     }
 
     public func answer(id: String, allow: Bool) {
+        // The bar says yes by itself for whoever wants no questions.
+        if !worksAlone { brake.answered() }
         guard let request = questions.removeValue(forKey: id) else { return }
         server?.send(["id": request, "result": ["decision": allow ? "accept" : "decline"]])
     }
 
     /// Also ends the commands of this answer. What already went on in the background goes on.
+    public func forget() { left.isOld() }
+
     public func interrupt() {
         early = []
         next = []
+        left.isInterrupted(waiting.values.contains(where: Self.isYesToAct) ? [act].compactMap(\.self) : [])
         isHolding = false
         waiting = [:]
         rest?.cancel()
         past.cut()
+        brake.interrupted()
         isStopped = true
         end()
         think(.done)
     }
+
+    /// This one order takes too many steps. They are asked whether it shall go on, and the AI hears of that with their answer.
+    private func stopAndAsk() {
+        guard thread != nil, turn != nil else { return }
+        endTurn()
+        // Until they have answered, nothing begins.
+        isStopped = true
+        if hasSpoken {
+            past.say(" ")
+            think(.saying("\n"))
+        }
+        let question = brake.question()
+        past.say(question)
+        past.ended()
+        think(.saying(question))
+        think(.done)
+        // A command of this answer goes on. Nobody has said stop.
+        countBackground()
+    }
+
+    /// Nobody wants the rest of this answer.
+    private func endTurn() {
+        settlesNoMore()
+        guard let thread, let turn else { return }
+        server?.ask("turn/interrupt", ["threadId": thread, "turnId": turn], answersAtOnce: true)
+        self.turn = nil
+    }
+
+    private func settlesNoMore() { (isSettled, muttered) = (false, "") }
 
     private func end() {
         guard let thread, let turn else {
             endsAtOnce = isBeginning
             return
         }
-        server?.ask("turn/interrupt", ["threadId": thread, "turnId": turn])
+        endTurn()
         endSearches()
         for (id, command) in running where command.turn == turn {
             running[id] = nil
             guard let process = command.process else { continue }
             server?.ask("thread/backgroundTerminals/terminate", ["threadId": thread, "processId": process])
         }
-        self.turn = nil
     }
 
     /// A command, or something that Eyeline watches.
@@ -298,15 +386,39 @@ import Foundation
 
     public func release() {
         isHolding = false
-        waiting.values.forEach { server?.send($0) }
+        waiting.values.forEach(carryOut)
         waiting = [:]
     }
 
     /// For what the person is never asked. It goes on at once, or when they have finished their sentence.
     private func goOn(_ request: Any, _ yes: [String: Any]) {
         let answer: [String: Any] = ["id": request, "result": yes]
-        if isHolding { waiting["\(request)"] = answer } else { server?.send(answer) }
+        guard isHolding else { return carryOut(answer) }
+        waiting["\(request)"] = answer
+        letOut()
     }
+
+    public func letHarmlessOut(_ on: Bool) {
+        letsHarmless = on && isHolding
+        letOut()
+    }
+
+    /// It asks for one act at a time.
+    private func letOut() {
+        guard letsHarmless, waiting.count == 1, let (id, answer) = waiting.first, Self.isYesToAct(answer), let act, Early.doesNoHarm(act, past)
+        else { return }
+        waiting[id] = nil
+        carryOut(answer)
+        think(.wentOut)
+    }
+
+    private func carryOut(_ answer: [String: Any]) {
+        if Self.isYesToAct(answer), let act { left.goesOut(act) }
+        server?.send(answer)
+    }
+
+    /// Whatever else it is asked, the yes has another form.
+    private static func isYesToAct(_ answer: [String: Any]) -> Bool { (answer["result"] as? [String: Any])?["action"] as? String == "accept" }
 
     /// The answer that nobody wanted is gone.
     private func tellNext() {
@@ -319,11 +431,15 @@ import Foundation
     public func stop() {
         server?.stop()
         rest?.cancel()
+        spent.isCutOff()
+        left.forget()
         // After a failure too it knows what was before.
         (length, spare, prepares, isNew) = (nil, nil, false, !past.isEmpty)
         // They may sign in with another account.
         windows = [:]
         pictures.areForgotten()
+        settlesNoMore()
+        unread = 0
         server = nil
         thread = nil
         turn = nil
@@ -341,6 +457,7 @@ import Foundation
         for id in questions.keys { think(.askedNoMore(id: id)) }
         questions = [:]
         searches = [:]
+        totals = [:]
     }
 
     // MARK: - To Codex
@@ -382,6 +499,7 @@ import Foundation
         }) { [weak self] opened in
             guard let self else { return }
             thread = (opened["thread"] as? [String: Any])?["id"] as? String
+            server.hasStarted()
             think(.ready)
             let early = early
             self.early = []
@@ -468,7 +586,7 @@ import Foundation
         servers["eyeline"] = [
             "command": eyeline.path,
             "args": ["mcp"],
-            "env": ["EYELINE_SEES": "1", "EYELINE_WAITS": watches.folder.path],
+            "env": ["EYELINE_SEES": "1", "EYELINE_WAITS": watches.folder.path, "EYELINE_TELLS": "1", Rest.variable: left.file.path],
             "enabled": true,
             "default_tools_approval_mode": "approve",
             // Comes to `ask`. Were it approved from the start, half a sentence could set it off.
@@ -504,7 +622,7 @@ import Foundation
     private func startTurn(_ what: [String: Any]) {
         guard let server, let thread else { return }
         isBeginning = turn == nil
-        server.ask("turn/start", what.merging(["threadId": thread]) { $1 }, refused: { [weak self] in
+        server.ask("turn/start", what.merging(["threadId": thread]) { $1 }, answersAtOnce: true, refused: { [weak self] in
             self?.isBeginning = false
             self?.tellNext()
             self?.think(.failed("Codex says: \($0)"))
@@ -565,6 +683,8 @@ import Foundation
     private func hear(_ message: [String: Any]) {
         guard let method = message["method"] as? String else { return }
         let params = message["params"] as? [String: Any] ?? [:]
+        let hasAsked = method == "thread/tokenUsage/updated"
+            && count(params["tokenUsage"] as? [String: Any] ?? [:], of: params["threadId"] as? String ?? "")
         if message["id"] == nil, let id = params["threadId"] as? String, searches[id] != nil { return hear(method, params, ofSearch: id) }
         if let request = message["id"] { return ask(method, params, request: request) }
 
@@ -574,14 +694,24 @@ import Foundation
         switch method {
         case "turn/started":
             turn = (params["turn"] as? [String: Any])?["id"] as? String
-            hasSpoken = false
+            // Not when it is asked for: the one before may not be over then.
+            spent.model = talks
+            steps = [:]
+            settlesNoMore()
+            (unread, hasSpoken, showsStep) = (0, false, false)
+            thinking = Thinking()
             isBeginning = false
             if endsAtOnce {
                 end()
                 tellNext()
             }
         case "turn/completed":
-            if let ended = params["turn"] as? [String: Any], ended["id"] as? String == turn { finish(ended) }
+            let ended = params["turn"] as? [String: Any] ?? [:]
+            if params["threadId"] as? String == thread { spent.over(cancelled: ended["status"] as? String == "interrupted") }
+            if turn != nil, ended["id"] as? String == turn { finish(ended) }
+        case "item/started" where isCurrent && item["type"] as? String == "userMessage":
+            // It says so when it takes them to the AI.
+            unread = max(unread - 1, 0)
         case "item/started" where isCurrent:
             begin(item)
         case "item/completed" where item["type"] as? String == "commandExecution":
@@ -590,14 +720,22 @@ import Foundation
             let result = item["result"] as? [String: Any]
             if item["status"] as? String == "failed" || result?["isError"] as? Bool == true { past.failed() }
             for part in result?["content"] as? [[String: Any]] ?? [] { past.read(part["text"] as? String ?? "") }
+            if isCurrent { settle(item) }
             watches.collect()
+        case "item/reasoning/summaryTextDelta" where isCurrent:
+            showThought(params["delta"] as? String ?? "")
         case "item/agentMessage/delta" where isCurrent:
-            hasSpoken = true
-            past.say(params["delta"] as? String ?? "")
-            think(.saying(params["delta"] as? String ?? ""))
+            let words = muttered + (params["delta"] as? String ?? "")
+            muttered = ""
+            if isSettled, "(nothing)".hasPrefix(words.trimmingCharacters(in: .whitespacesAndNewlines)) { return muttered = words }
+            (hasSpoken, showsStep, isSettled) = (true, false, false)
+            past.say(words)
+            think(.saying(words))
         case "thread/tokenUsage/updated" where params["threadId"] as? String == thread:
             let last = (params["tokenUsage"] as? [String: Any])?["last"] as? [String: Any]
             if let now = last?["inputTokens"] as? Int { length = (length?.first ?? now, now) }
+            // This answer is over with all that it wanted to do, and what they have said goes with the next request.
+            if hasAsked { (unread, steps) = (0, steps.filter(\.value).mapValues { _ in false }) }
         case "account/rateLimits/updated":
             readPlan(params["rateLimits"] as? [String: Any] ?? [:])
         case "mcpServer/startupStatus/updated" where params["name"] as? String == "eyeline" && params["status"] as? String == "failed":
@@ -607,15 +745,57 @@ import Foundation
             think(.doing("Connecting again"))
         case "serverRequest/resolved":
             let id = "\(params["requestId"] ?? "")"
-            waiting[id] = nil
+            // What they have said came before it, and has broken it off.
+            if let lost = waiting.removeValue(forKey: id), Self.isYesToAct(lost), let act { left.keep([past.named(act)]) }
             if questions.removeValue(forKey: id) != nil { think(.askedNoMore(id: id)) }
         default:
             break
         }
+        guard method == "item/completed", steps.removeValue(forKey: item["id"] as? String ?? "") != nil, steps.isEmpty, isCurrent else { return }
+        // Whoever is speaking says what comes next by themselves.
+        if !spent.isNote, !isHolding, brake.isDue(isSettled: isSettled) {
+            stopAndAsk()
+        } else if showsStep, !isSettled {
+            // Nobody else says so, and the last step stood there for as long as it thought.
+            showsStep = false
+            think(.doing("Thinking"))
+        }
+    }
+
+    /// The person hears at once that it is done, and not only when the AI has seen it and said so, which takes it two seconds.
+    private func settle(_ item: [String: Any]) {
+        let result = item["result"] as? [String: Any]
+        guard item["tool"] as? String == "act", item["status"] as? String != "failed", result?["isError"] as? Bool != true else { return }
+        let closings = left.closings(of: item["arguments"] as? [String: Any] ?? [:])
+        let parts = (result?["content"] as? [[String: Any]] ?? []).map { $0["text"] as? String ?? "" }
+        guard let words = parts.lazy.compactMap({ ClaudeMind.told($0, of: closings) }).first else { return }
+        if hasSpoken { think(.saying("\n")) }
+        hasSpoken = false
+        past.say(words + " ")
+        think(.saying(words))
+        // Or else what they have said meanwhile would count as done, or what another step has yet to do.
+        guard isNewest, steps.keys.allSatisfy({ $0 == item["id"] as? String }) else { return }
+        isSettled = true
+        think(.settled)
+    }
+
+    /// It comes after each request, and once more when Codex hears how full the plan is. Thinking is a part of what was written. True when
+    /// the AI was asked since the last time.
+    private func count(_ usage: [String: Any], of thread: String) -> Bool {
+        let all = usage["total"] as? NSDictionary
+        if all != nil, all == totals[thread] { return false }
+        totals[thread] = all
+        let last = usage["last"] as? [String: Any], cached = last?["cachedInputTokens"] as? Int
+        let new = (last?["inputTokens"] as? Int).flatMap { all in cached.map { max(all - $0, 0) } }
+        spent.asked()
+        spent.took(.init(new: new, cached: cached, written: last?["outputTokens"] as? Int))
+        if turn != nil, !spent.isNote { brake.step() }
+        return true
     }
 
     private func finish(_ ended: [String: Any]) {
         turn = nil
+        settlesNoMore()
         endSearches()
         changes = [:]
         noted = []
@@ -628,7 +808,8 @@ import Foundation
                 past.ended()
                 prepare()
             }
-            if !isStopped, briefing.wantsNote { noteInAPause() }
+            // Whoever was asked something is about to answer.
+            if !isStopped, briefing.wantsNote, !past.isAsking { noteInAPause() }
             return
         }
         let error = ended["error"] as? [String: Any] ?? [:]
@@ -643,6 +824,7 @@ import Foundation
             try? await Task.sleep(for: Briefing.quiet)
             guard let self, !Task.isCancelled, thread != nil, turn == nil, !isBeginning else { return }
             startTurn(["input": [["type": "text", "text": before() + briefing.note(), "text_elements": []]]])
+            spent.isNote = true
         }
     }
 
@@ -662,7 +844,12 @@ import Foundation
 
     private func begin(_ item: [String: Any]) {
         guard let id = item["id"] as? String, let turn else { return }
-        switch item["type"] as? String {
+        let kind = item["type"] as? String
+        if let kind, Self.works.contains(kind) {
+            (steps[id], showsStep, thinking) = (true, true, Thinking())
+            if !ClaudeMind.looks.contains("mcp__eyeline__" + (item["tool"] as? String ?? "")) { settlesNoMore() }
+        }
+        switch kind {
         case "agentMessage":
             if hasSpoken {
                 past.say(" ")
@@ -689,13 +876,30 @@ import Foundation
             think(.doing("Searching the web"))
         case "mcpToolCall":
             let tool = item["tool"] as? String, arguments = item["arguments"] as? [String: Any] ?? [:]
-            if tool == "act" { briefing.did((arguments["actions"] as? [Any])?.count ?? 1) }
+            if tool == "act" {
+                briefing.did((arguments["actions"] as? [Any])?.count ?? 1)
+                (act, isNewest) = (arguments, true)
+            }
             past.did(tool ?? "", arguments)
-            think(.doing(Self.describe(tool: tool, arguments)))
+            think(.doing(ClaudeMind.doing("mcp__eyeline__" + (tool ?? ""), arguments)))
+        case "reasoning": showThought("")
         default:
             break
         }
     }
+
+    /// `more`: what comes next of its thoughts.
+    private func showThought(_ more: String) {
+        guard !isSettled, let thought = thinking.goesOn(more) else { return }
+        if showsStep { think(.doing(Thought.thinking)) }
+        showsStep = false
+        think(thought)
+    }
+
+    /// Eyeline's tool for something slow.
+    private static let watching = "tell_me_when"
+    /// What Codex waits for before it goes on.
+    private static let works: Set = ["commandExecution", "fileChange", "dynamicToolCall", "mcpToolCall"]
 
     private func isNote(_ change: [String: Any]) -> Bool {
         let paths = [change["path"], (change["kind"] as? [String: Any])?["move_path"]].compactMap { $0 as? String }
@@ -712,6 +916,10 @@ import Foundation
 
     /// Something that it has begun is over, and nobody has said anything.
     private func bring(_ name: String, _ output: String) {
+        let output = brake.beforeNews + output
+        // A command of its own belongs to the order, or else it could begin one after the other for ever. While Codex is at work, it adds
+        // this to what they have ordered.
+        if name == Self.watching, turn == nil, !isBeginning { brake.letsGo() }
         startTurn(["input": [], "toolOutput": ["name": name, "namespace": NSNull(), "output": output]])
     }
 
@@ -720,9 +928,11 @@ import Foundation
             (params["_meta"] as? [String: Any])?["codex_approval_kind"] as? String == "mcp_tool_call"
         {
             // From an answer that was interrupted: it wants to do what nobody has said.
-            guard turn != nil, params["turnId"] as? String == turn else {
-                server?.send(["id": request, "result": ["action": "decline", "content": NSNull()]])
-                return
+            guard turn != nil, params["turnId"] as? String == turn else { return decline(request) }
+            if unread > 0 {
+                // Also "no, the blue one". Which of its acts `rest` would mean then, nobody knows.
+                left.isInterrupted([act].compactMap(\.self))
+                return decline(request)
             }
             return goOn(request, ["action": "accept", "content": NSNull()])
         }
@@ -778,30 +988,6 @@ import Foundation
         }.joined(separator: "\n")
     }
 
-    private static func describe(tool: String?, _ arguments: [String: Any]) -> String {
-        switch tool {
-        case "elements": return "Looking for the right button"
-        case "wait_for_change": return "Waiting for the screen to change"
-        case "watch": return "Watching the screen"
-        case "tell_me_when": return "Watching until it is ready"
-        case "act": break
-        default: return "Looking at the screen"
-        }
-        if arguments["script"] is String { return "Working it out" }
-        let actions = Work.actions(arguments)
-        let action = actions.first { $0["type"] as? String != "wait" } ?? [:]
-        return switch action["type"] as? String {
-        case "click": "Clicking"
-        case "type": "Typing"
-        case "key": "Pressing keys"
-        case "scroll": "Scrolling"
-        case "drag": "Dragging"
-        case "move": "Moving the pointer"
-        case "open_app": "Opening \(action["app"] as? String ?? "an app")"
-        default: "Waiting"
-        }
-    }
-
     // MARK: -
 
     private func countBackground() {
@@ -843,6 +1029,11 @@ import Foundation
 
     var onMessage: (([String: Any]) -> Void)?
     var onEnd: (() -> Void)?
+    /// It does not even answer what it answers at once, whatever it is at.
+    var onSilence: (() -> Void)?
+    let hearing = Hearing()
+    /// It needs a moment to end what it has started.
+    private static let endsWithin = Duration.seconds(5)
 
     private let process = Process()
     private let input = Pipe()
@@ -874,6 +1065,8 @@ import Foundation
         }
         process.terminationHandler = { _ in stream.finish() }
         try process.run()
+        hearing.onSilence = { [weak self] in self?.onSilence?() }
+        hearing.expect("start", within: Hearing.startsWithin)
         Task { [weak self] in
             for await chunk in chunks { self?.read(chunk) }
             self?.onEnd?()
@@ -887,20 +1080,29 @@ import Foundation
     }
 
     func ask(
-        _ method: String, _ params: [String: Any] = [:],
+        _ method: String, _ params: [String: Any] = [:], answersAtOnce: Bool = false,
         refused: @escaping (String) -> Void = { _ in }, answered: @escaping ([String: Any]) -> Void = { _ in }
     ) {
         lastID += 1
         waiting[lastID] = Question(refused: refused, answered: answered)
+        if answersAtOnce { hearing.expect(String(lastID)) }
         send(["id": lastID, "method": method, "params": params])
     }
 
+    func hasStarted() { hearing.heard("start") }
+
     /// Codex ends its own children. It also stops when the bar dies, because its input ends then.
     func stop() {
+        hearing.forget()
         onMessage = nil
         onEnd = nil
         waiting = [:]
         process.terminate()
+        // One that hangs does not hear that either.
+        Task { [process] in
+            try? await Task.sleep(for: Self.endsWithin)
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
     }
 
     private func read(_ chunk: Data) {
@@ -912,6 +1114,7 @@ import Foundation
             if message["method"] != nil {
                 onMessage?(message)
             } else if let id = message["id"] as? Int, let question = waiting.removeValue(forKey: id) {
+                hearing.heard(String(id))
                 if let error = message["error"] as? [String: Any] {
                     question.refused(error["message"] as? String ?? "")
                 } else {

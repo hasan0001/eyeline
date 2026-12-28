@@ -3,6 +3,7 @@
 use crate::App;
 use crate::bar;
 use crate::capture;
+use crate::changes::watching::{Wanted, Watching};
 use crate::control;
 use crate::encode::{Encoded, View, fit};
 use crate::governor::{cpu_seconds, rss_mb};
@@ -164,6 +165,11 @@ fn handle(app: &Arc<App>, mut stream: TcpStream, arriving: Place) -> io::Result<
         ("GET", "/hand") => get_hand(app, &stream, &req),
         ("GET", "/done") => get_done(app, &stream, &req),
         ("POST", "/act") => post_act(app, &stream, &req),
+        ("GET", "/changes") => get_changes(app, &stream, &req),
+        ("POST", "/changes/end") => {
+            app.hub.changes.hears_them();
+            json_response(&stream, 200, &json!({"ok": true}))
+        }
         ("POST", "/order" | "/order/learn" | "/order/wrong") => post_order(app, &stream, &req),
         ("GET", "/halt") => get_halt(app, &stream, &req),
         ("GET", "/live") if req.is_websocket() => ws_live(app, stream, req),
@@ -173,7 +179,7 @@ fn handle(app: &Arc<App>, mut stream: TcpStream, arriving: Place) -> io::Result<
         (
             _,
             "/health" | "/stats" | "/presets" | "/frame" | "/elements" | "/wake" | "/hand" | "/done" | "/stream"
-            | "/live" | "/act" | "/halt" | "/order" | "/order/learn" | "/order/wrong",
+            | "/live" | "/act" | "/changes" | "/changes/end" | "/halt" | "/order" | "/order/learn" | "/order/wrong",
         ) => error(&stream, 405, "method not allowed"),
         _ => error(&stream, 404, "not found"),
     }
@@ -259,6 +265,9 @@ fn get_frame(app: &App, stream: &TcpStream, req: &Request) -> io::Result<()> {
 
     let _look = app.control.look(control::client_name(req));
     let demand = app.hub.join(want.fps);
+    if after.is_none() || wait_ms == 0 {
+        app.hub.catch_up();
+    }
     let mut timeout = Duration::from_millis(wait_ms);
     // With capture stopped there is no frame yet: give it time to deliver the first one.
     if app.hub.latest().is_none() && timeout.is_zero() {
@@ -506,7 +515,13 @@ fn post_order(app: &App, stream: &TcpStream, req: &Request) -> io::Result<()> {
     let told = match req.path.as_str() {
         "/order/learn" => serde_json::from_slice(&req.body).map(|carried| app.orders.learn(&carried, record)),
         "/order/wrong" => serde_json::from_slice(&req.body).map(|wrong| app.orders.wrong(&wrong)),
-        _ => serde_json::from_slice(&req.body).map(|asked| app.orders.look_up(&asked, record)),
+        _ => {
+            let look = || {
+                let _look = app.control.look(control::client_name(req));
+                if app.settings.get().paused { None } else { app.input.elements.of(None, false).ok() }
+            };
+            serde_json::from_slice(&req.body).map(|asked| app.orders.look_up(&asked, record, look))
+        }
     };
     match told {
         Ok(told) => json_response(stream, 200, &told),
@@ -514,17 +529,70 @@ fn post_order(app: &App, stream: &TcpStream, req: &Request) -> io::Result<()> {
     }
 }
 
+/// Carry out some steps. With `watch`, so many seconds, the answer comes that long after the last of them and says as well
+/// what has changed on the screen since that one, with places in the picture that `/frame` gives for the same parameters.
 fn post_act(app: &App, stream: &TcpStream, req: &Request) -> io::Result<()> {
     let result = serde_json::from_slice::<Value>(&req.body)
         .map_err(|e| ActError::new(400, format!("bad JSON: {e}")))
         .and_then(|body| {
             let (items, task, care) = with_task(&body)?;
-            carry_out(app, stream, session(req), (task, care), items)
+            let view = Want::from_params(&req.query).map_err(|e| ActError::new(400, e))?.view;
+            let watch = watch_of(&body, view, req.param("app"))?;
+            carry_out(app, stream, session(req), (task, care), items, watch)
         });
     match result {
-        Ok(did) => json_response(stream, 200, &json!({"ok": true, "did": did})),
+        Ok(done) => json_response(stream, 200, &carried(done)),
         Err(e) => act_error(stream, &e),
     }
+}
+
+/// How long to watch after the steps, if they are to be watched.
+fn watch_of(body: &Value, view: View, app: Option<&str>) -> Result<Option<Wanted>, ActError> {
+    let Some(seconds) = body.get("watch").filter(|seconds| !seconds.is_null()) else { return Ok(None) };
+    Wanted::new(seconds.as_f64(), view, app).map(Some).map_err(|e| ActError::new(400, e))
+}
+
+/// What changes on the screen in the next `seconds`, in words and as a list. It costs no picture, and catches what is over
+/// before anybody could look.
+fn get_changes(app: &App, stream: &TcpStream, req: &Request) -> io::Result<()> {
+    let seconds = req.param("seconds").and_then(|seconds| seconds.parse().ok());
+    let wanted = Want::from_params(&req.query).and_then(|want| Wanted::new(seconds, want.view, req.param("app")));
+    let wanted = match wanted {
+        Ok(wanted) => wanted,
+        Err(e) => return error(stream, 400, &e),
+    };
+    if app.settings.get().paused {
+        return error(stream, 423, PAUSED);
+    }
+    if let Some(Err(e)) = req.param("app").map(|name| app.input.elements.in_picture(name)) {
+        return act_error(stream, &e);
+    }
+    let _look = app.control.look(control::client_name(req));
+    let watched = while_it_waits(stream, |waits| {
+        let (task, care) =
+            (Task { id: req.param("task").unwrap_or_default().into(), ..Task::default() }, Care::default());
+        let asker = Asker { session: session(req), task, waits, since: 0, care };
+        let watching = Watching::begin(app, wanted, asker)?;
+        match watching.blind() {
+            Some(why) => Err(ActError::new(503, why)),
+            None => watching.end(),
+        }
+    });
+    match watched {
+        Ok(told) => json_response(stream, 200, &told),
+        Err(e) => act_error(stream, &e),
+    }
+}
+
+/// What the steps came to, and what was seen after them.
+type Carried = (Vec<Outcome>, Option<Value>);
+
+fn carried((did, changes): Carried) -> Value {
+    let mut told = json!({"ok": true, "did": did});
+    if let Some(changes) = changes {
+        told["changes"] = changes;
+    }
+    told
 }
 
 /// One action or a list of them, or `{"actions": [...]}` with the `task` of a client that does several things at once, and
@@ -551,13 +619,33 @@ fn carry_out(
     session: String,
     (task, care): (Task, Care),
     items: Vec<Item>,
-) -> Result<Vec<Outcome>, ActError> {
+    watch: Option<Wanted>,
+) -> Result<Carried, ActError> {
+    while_it_waits(stream, |waits| {
+        let asker = Asker { session, task, waits, since: 0, care };
+        // Whoever may not act is told so, and nobody watches the screen for that.
+        let Some(wanted) = watch.filter(|_| app.input.state() != "disabled" && !app.settings.get().paused) else {
+            return Ok((app.input.act(&app.hub, items, asker)?, None));
+        };
+        let mut watching = Watching::begin(app, wanted, asker.clone())?;
+        let did = watching.along(|| app.input.act(&app.hub, items, asker))?;
+        match watching.end() {
+            Ok(changes) => Ok((did, Some(changes))),
+            Err(e) => Err(ActError { did, ..e }),
+        }
+    })
+}
+
+/// Do something for the client at the other end of `stream`, and tell it whether that one still waits for the answer.
+fn while_it_waits<T>(
+    stream: &TcpStream,
+    work: impl FnOnce(Arc<dyn Fn() -> bool + Send + Sync>) -> Result<T, ActError>,
+) -> Result<T, ActError> {
     let internal = |e: io::Error| ActError::new(500, e.to_string());
     let client = Arc::new(stream.try_clone().map_err(internal)?);
     let watched = Arc::downgrade(&client);
     stream.set_nonblocking(true).map_err(internal)?;
-    let waits = Arc::new(move || watched.upgrade().is_some_and(|client| !hung_up(&client)));
-    let done = app.input.act(&app.hub, items, Asker { session, task, waits, since: 0, care });
+    let done = work(Arc::new(move || watched.upgrade().is_some_and(|client| !hung_up(&client))));
     drop(client);
     stream.set_nonblocking(false).map_err(internal)?;
     done
@@ -773,15 +861,10 @@ fn ws_live(app: &Arc<App>, stream: TcpStream, req: Request) -> io::Result<()> {
     }
 }
 
-fn ack(id: &Value, outcome: Result<Vec<Outcome>, ActError>) -> Value {
-    match outcome {
-        Ok(did) => json!({"type": "ack", "id": id, "ok": true, "did": did}),
-        Err(e) => {
-            let mut told = refused(&e);
-            (told["type"], told["id"]) = ("ack".into(), id.clone());
-            told
-        }
-    }
+fn ack(id: &Value, outcome: Result<Carried, ActError>) -> Value {
+    let mut told = outcome.map_or_else(|e| refused(&e), carried);
+    (told["type"], told["id"]) = ("ack".into(), id.clone());
+    told
 }
 
 impl Client {
@@ -829,7 +912,8 @@ impl Client {
                 Some("config") => self.config(&msg),
                 Some("act") => {
                     let outcome = with_task(&msg).and_then(|(items, task, care)| {
-                        carry_out(app, &ws.get_ref().stream, self.session.clone(), (task, care), items)
+                        let watch = watch_of(&msg, self.want.view, msg["app"].as_str())?;
+                        carry_out(app, &ws.get_ref().stream, self.session.clone(), (task, care), items, watch)
                     });
                     ack(&msg["id"], outcome)
                 }

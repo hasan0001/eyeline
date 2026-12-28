@@ -41,8 +41,7 @@ private func usualMiss(_ learns: (inout Sitter) -> Void, later: (inout Sitter) -
     #expect(fit.error < 0.08, "\(fit.error)")
 }
 
-/// Somebody did that in the first real lesson: the head went to each dot, and later only the eyes moved. It was half of the
-/// screen beside.
+/// Somebody can turn the head to each dot and later move only the eyes. That would be half of the screen beside.
 @Test func whoTurnsTheHeadWhileLearningCanKeepItStillLater() {
     let miss = usualMiss { $0.turns = 0.9 } later: { $0.turns = 0 }
     #expect(miss < 0.13, "\(miss)")

@@ -152,6 +152,7 @@ impl Program {
             (MouseButton::Right, ElementState::Pressed) => self.is_right = by == By::Person && piece == Piece::Orb,
             (MouseButton::Right, ElementState::Released) if std::mem::take(&mut self.is_right) => {
                 panel.open_menu();
+                (self.rest.act)(Act::Reckon);
                 self.wants_keys = Some((Piece::Menu, now));
             }
             _ => {}

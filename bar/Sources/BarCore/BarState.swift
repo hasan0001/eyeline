@@ -35,6 +35,8 @@ import Observation
     public var reply = ""
     /// What the AI does now, or empty.
     public var doing = ""
+    /// For so many seconds it has been thinking, as soon as that is worth telling. Else 0.
+    public var thinksFor = 0
     public var question: Question?
     /// The question has only just appeared. A click now was meant for what was there before.
     public var questionIsNew = false

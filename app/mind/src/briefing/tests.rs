@@ -56,6 +56,35 @@ fn speaks_of_the_computer_that_it_is_on() {
     }
 }
 
+/// The AI reads them with every request, so what is new in there has to take the place of something else.
+#[test]
+fn the_instructions_tell_how_to_spare_a_request_and_have_not_grown() {
+    for (hands, most) in [(Hands::One, 4900), (Hands::Several(3), 5450)] {
+        let words = instructions(System::Mac, hands);
+        for part in
+            ["whole name and within", "end act with watch", "click with area and times", "look at what it gives"]
+        {
+            assert!(words.contains(part), "{part}");
+        }
+        assert!(words.len() <= most, "{} letters", words.len());
+        // The other ears hear only English.
+        assert!(words.contains("Bengali") && !instructions(System::Windows, hands).contains("Bengali"));
+    }
+}
+
+/// These stand in every request of Claude and of ChatGPT too.
+#[test]
+fn claude_and_chatgpt_are_told_how_to_be_quick() {
+    let words = quick(System::Mac);
+    for part in
+        ["with done", "no watch for that", "grid and rows", "area and times", "cmd p", "of what the screen shows"]
+    {
+        assert!(words.contains(part), "{part}");
+    }
+    assert!(words.len() <= 760, "{} letters", words.len());
+    assert!(quick(System::Linux).contains("ctrl p"));
+}
+
 #[test]
 fn no_note_keeps_what_is_still_to_come_waiting() {
     let mut briefing = Briefing::new(Memory::new(env::temp_dir().join(format!("eye-briefing-none-{}", process::id()))));

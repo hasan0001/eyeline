@@ -48,7 +48,7 @@ struct Pill: View {
     private var words: some View {
         Looked { look in
             HStack(spacing: 6) {
-                Text(status.text).font(.system(size: 12.5, weight: .medium)).foregroundStyle(look.ink).lineLimit(1)
+                Text(status.text).font(.system(size: 12.5, weight: .medium).monospacedDigit()).foregroundStyle(look.ink).lineLimit(1)
                     .accessibilityAddTraits(.updatesFrequently)
                 if status.stops { Stop(look: look, action: stop) }
             }

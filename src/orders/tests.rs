@@ -2,7 +2,10 @@
 
 use super::*;
 
+mod early;
 mod everyday;
+mod press;
+mod steps;
 
 fn read(text: &str, is_over: bool, world: &Told) -> Reading {
     super::read(text, is_over, world, &Routines::default())
@@ -96,6 +99,7 @@ fn pages_are_opened_by_the_names_and_addresses_that_people_say() {
     is_page("go to example dot com", "https://example.com");
     is_page("open github dot com slash foo", "https://github.com/foo");
     is_page("visit claude.ai", "https://claude.ai");
+    is_page("Open GitHub on my browser.", "https://github.com/");
     // Behind the name it says where.
     let (done, _) = steps("open YouTube in Safari");
     assert_eq!(done, json!([{"type": "open", "url": "https://www.youtube.com/", "front": true, "app": "Safari"}]));
@@ -342,6 +346,61 @@ fn over_http_the_eye_gets_steps_that_act_takes() {
     for (headers, body, status) in [("", "{\"text\": \"x\"}", 401), (TOKEN, "{}", 400), (TOKEN, "x", 400)] {
         assert!(asked(addr, "POST", "/order", headers, body).starts_with(&format!("HTTP/1.1 {status} ")), "{body}");
     }
+    app.input.end();
+}
+
+#[test]
+fn over_http_a_sentence_presses_what_it_means_on_the_screen() {
+    use crate::hub::lock;
+    use crate::input::driver::{DESKTOP, desktop};
+    use crate::input::tests::{TOKEN, acts, asked, served};
+    use crate::quiet::desk::Part;
+    use crate::quiet::{Facts, Kind, Rect};
+    let _turn = desktop(&[("Finder", 0..2020)]);
+    let part = |role: &str, label: &str, inside, y: f64, h: f64| {
+        let frame = Rect { x: 100.0, y, w: 400.0, h };
+        let facts = Facts { role: role.into(), label: label.into(), enabled: true, frame, ..Facts::default() };
+        Part { pid: 1, inside, facts, kind: Some(Kind::Native), can: &["AXPress"], ..Part::default() }
+    };
+    let window = part("AXWindow", "Downloads", 0, 50.0, 500.0);
+    let buttons = ["Preferences", "Download", "Delete"].into_iter().zip([60.0, 100.0, 140.0]);
+    lock(&DESKTOP).parts = [Part::default(), window]
+        .into_iter()
+        .chain(buttons.map(|(label, y)| part("AXButton", label, 1, y, 30.0)))
+        .collect();
+    let (app, addr) = served("presses");
+    let order = |text: &str, is_over: bool, presses: bool| {
+        let body = json!({"text": text, "front": "Finder", "is_over": is_over, "presses": presses}).to_string();
+        let reply = asked(addr, "POST", "/order", TOKEN, &body);
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+        serde_json::from_str::<Value>(reply.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let text = "Go to the settings.";
+    assert_eq!(order(text, true, false), json!({}), "an older eye gets what it knows");
+    assert_eq!(order(text, false, true), json!({"more": true}));
+    let known = order(text, true, true);
+    assert_eq!((&known["doing"], &known["done"]), (&json!("Clicking Preferences"), &json!("clicked “Preferences”")));
+    assert_eq!(order("Delete it.", true, true), json!({}));
+    let does = |known: &Value| {
+        let done = acts(addr, "X-Eyeline-Session: bar\r\n", &known["steps"]);
+        assert!(done.starts_with("HTTP/1.1 200 "), "{done}");
+    };
+    does(&known);
+    // By its own name it is pressed before they have finished. The eye asks about that name again, since only the end is certain.
+    let known = order("Go to the preferences.", false, true);
+    assert_eq!((&known["done"], &known["rest"]), (&json!("clicked “Preferences”"), &json!("the preferences.")));
+    assert_eq!(known["again"], true);
+    does(&known);
+    assert_eq!(order("the preferences.", false, true), json!({"more": true}));
+    let known = order("the preferences page.", true, true);
+    assert_eq!((&known["done"], &known["rest"]), (&json!("nothing more"), &json!("")));
+    does(&known);
+    assert_eq!(
+        order("the preferences page.", true, true)["done"],
+        "clicked “Preferences”",
+        "that was another sentence"
+    );
+    assert_eq!(order("and tell me what is new", true, true), json!({}));
     app.input.end();
 }
 

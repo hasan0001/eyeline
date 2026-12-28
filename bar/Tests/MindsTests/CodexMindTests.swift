@@ -40,7 +40,9 @@ import Testing
         #expect(servers["figma"] as? [String: Bool] == ["enabled": false])
         #expect(servers["eyeline"]?["command"] as? String == codex.folder.path + "/connector/eyeline")
         #expect(servers["eyeline"]?["args"] as? [String] == ["mcp"])
-        #expect(servers["eyeline"]?["env"] as? [String: String] == ["EYELINE_SEES": "1", "EYELINE_WAITS": codex.folder.path + "/watch"])
+        #expect(servers["eyeline"]?["env"] as? [String: String] == [
+            "EYELINE_SEES": "1", "EYELINE_WAITS": codex.folder.path + "/watch", "EYELINE_TELLS": "1", "EYELINE_REST": codex.folder.path + "/rest.json",
+        ])
         #expect(servers["eyeline"]?["tools"] as? [String: [String: String]] == ["act": ["approval_mode": "prompt"]])
     }
 
@@ -121,6 +123,29 @@ import Testing
         #expect(codex.heard("turn/start").count == 2)
     }
 
+    @Test func whoeverWasAskedSomethingIsNotKeptWaitingByANote() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            > {"method":"turn/started","params":{"threadId":"T","turn":{"id":"A","status":"inProgress"}}}
+            > {"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"c1","tool":"act","arguments":{"actions":[{"type":"click"},{"type":"click"},{"type":"click"},{"type":"click"}]}},"threadId":"T","turnId":"A"}}
+            > {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m","delta":"Shall I empty the bin too?"}}
+            > {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","error":null}}}
+            \(Self.turn("B", says: "Okay.", long: 14000))
+            < Nobody said this
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Tidy up."))
+        _ = await codex.thoughts(until: .done)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(codex.heard("turn/start").count == 1, "they are about to answer")
+        codex.mind.tell(Message(text: "Leave it."))
+        _ = await codex.thoughts(until: .done)
+        for _ in 0..<300 where codex.heard("turn/start").count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(codex.heard("turn/start").count == 3)
+    }
+
     private static func turn(_ id: String, says words: String, long tokens: Int) -> String {
         """
         < turn*start
@@ -198,6 +223,546 @@ import Testing
         #expect(thread["model"] as? String == CodexMind.small)
         #expect((thread["config"] as? [String: Any])?["model_reasoning_effort"] as? String == "high")
         #expect(!codex.mind.hold(), "half a sentence costs as much as a whole one")
+    }
+
+    // MARK: What it takes from the plan
+
+    /// Codex tells after each request what it took, and what the conversation has taken until now.
+    private static func asked(_ number: Int, in turn: String) -> String {
+        let last = #"{"inputTokens":\#(900 + 1000 * number),"cachedInputTokens":\#(1000 * number),"outputTokens":60}"#
+        return #"> {"method":"thread/tokenUsage/updated","params":{"threadId":"T","turnId":"\#(turn)","tokenUsage":{"last":\#(last),"total":{"totalTokens":\#(number)}}}}"#
+    }
+
+    private static func steps(_ numbers: ClosedRange<Int>, in turn: String) -> String {
+        numbers.map { number in
+            let item = #"{"type":"mcpToolCall","id":"c\#(number)","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"key"}]}}"#
+            return """
+                > {"method":"item/started","params":{"item":\(item),"threadId":"T","turnId":"\(turn)"}}
+                \(asked(number, in: turn))
+                > {"method":"item/completed","params":{"item":\(item),"threadId":"T","turnId":"\(turn)"}}
+                """
+        }.joined(separator: "\n")
+    }
+    private static func begins(_ turn: String) -> String {
+        #"> {"method":"turn/started","params":{"threadId":"T","turn":{"id":"\#(turn)","status":"inProgress"}}}"#
+    }
+    private static func ends(_ turn: String, _ status: String = "completed") -> String {
+        #"> {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"\#(turn)","status":"\#(status)","error":null}}}"#
+    }
+    private static let question = Thought.saying("I have taken 40 steps on this. Shall I go on?")
+
+    @Test func asksAfterFortyStepsAndGoesOnInTheSameConversation() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(Self.begins("A"))
+            \(Self.steps(1...40, in: "A"))
+            < turn*interrupt
+            \(Self.ends("A", "interrupted"))
+            < turn*start
+            \(Self.begins("B"))
+            \(Self.steps(41...59, in: "B"))
+            > {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"B","itemId":"m","delta":"All sorted."}}
+            \(Self.asked(60, in: "B"))
+            \(Self.asked(60, in: "B"))
+            \(Self.ends("B"))
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Sort all the pictures."))
+        // While it thinks about a step that is over, the label says so and not what it did.
+        let step = [Thought.doing("Pressing keys"), .doing("Thinking")]
+        #expect(await codex.thoughts(until: .done) == Array(repeating: step, count: 39).joined() + [.doing("Pressing keys"), Self.question, .done])
+        // It is no time for a new conversation either, with the small model.
+        codex.mind.savesUsage = true
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(codex.heard("turn/start").count == 1 && codex.heard("thread/start").count == 1, "the AI is not asked anything for that")
+
+        codex.mind.tell(Message(text: "Yes, go on."))
+        #expect(await codex.thoughts(until: .done) == Array(repeating: step, count: 19).joined() + [.saying("All sorted."), .done])
+        #expect(Self.told(codex)[1] == Brake.stopped + "Yes, go on.")
+        #expect(codex.heard("turn/interrupt").count == 1)
+        let spent = try await codex.spent.until(2, by: "codex")
+        // How full the plan is comes with the same numbers once more, and that was no request.
+        #expect(spent == ["40 36000 820000 2400 \(Choices.codex[0].id) cancelled", "20 18000 1010000 1200 \(CodexMind.small)"])
+    }
+
+    /// Half a minute of "Thinking" looks as if it had got stuck. And what they break off with a word need not be written again.
+    @Test func showsWhatItIsThinkingAboutAndKeepsWhatWasBrokenOff() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(Self.begins("A"))
+            > {"method":"item/started","params":{"item":{"type":"reasoning","id":"r1"},"threadId":"T","turnId":"A"}}
+            > {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"A","itemId":"r1","summaryIndex":0,"delta":"**Checking the "}}
+            > {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"A","itemId":"r1","summaryIndex":0,"delta":"board**"}}
+            > {"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"c1","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"click"},{"type":"type"}]}},"threadId":"T","turnId":"A"}}
+            > \(Self.act(0, in: "A"))
+            < come
+            > {"method":"serverRequest/resolved","params":{"threadId":"T","requestId":0}}
+            \(Self.ends("A"))
+            < turn*start
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.letHandsWait(true)
+        codex.mind.tell(Message(text: "Finish it."))
+        #expect(await codex.thoughts(until: .doing("Clicking, typing")) == [
+            .doing("Thinking\nWorking it out"), .doing("Thinking\nChecking the board"), .doing("Clicking, typing"),
+        ])
+        try await Task.sleep(for: .milliseconds(200))
+        codex.mind.tell(Message(text: "Please come."))
+        _ = await codex.thoughts(until: .done)
+        #expect(Self.told(codex).last?.hasPrefix("(Your last act with 2 steps has not been done.") == true, "\(Self.told(codex))")
+        let file = codex.folder.appending(path: "rest.json").path
+        #expect(FileManager.default.fileExists(atPath: file))
+        codex.mind.stop()
+        #expect(!FileManager.default.fileExists(atPath: file), "what it wanted to type stays nowhere")
+    }
+
+    /// The bar lets its hands go on as soon as the new sentence is out. What had waited went out behind "no, the blue one", and so did the
+    /// second act of the same answer, for which Codex asks when the first one was refused. One that does not say when it takes a message
+    /// to the AI tells at least what the answer before has taken.
+    @Test(arguments: [
+        #"{"method":"item/started","params":{"item":{"type":"userMessage","id":"u2"},"threadId":"T","turnId":"A"}}"#,
+        #"{"method":"thread/tokenUsage/updated","params":{"threadId":"T","turnId":"A","tokenUsage":{"total":{"totalTokens":9},"last":{"inputTokens":9}}}}"#,
+    ]) func aNewSentenceKeepsWhatHasWaitedForItsEnd(readsIt: String) async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(Self.begins("A"))
+            > {"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"c1","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"click","element":17}]}},"threadId":"T","turnId":"A"}}
+            > \(Self.act(0, in: "A"))
+            < blue
+            < decline
+            > \(Self.act(1, in: "A"))
+            < decline
+            > \(readsIt)
+            > \(Self.act(2, in: "A"))
+            < accept
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.letHandsWait(true)
+        codex.mind.tell(Message(text: "Press it."))
+        _ = await codex.thoughts(until: .doing("Clicking"))
+        try await Task.sleep(for: .milliseconds(200))
+        codex.mind.tell(Message(text: "No, the blue one."))
+        codex.mind.letHandsWait(false)
+        for _ in 0..<300 where codex.answers.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(codex.answers == ["0 decline", "1 decline", "2 accept"])
+        #expect(Self.told(codex).last?.hasPrefix("(Your last act with 1 step has not been done.") == true, "\(Self.told(codex))")
+        let kept = try JSONSerialization.jsonObject(with: Data(contentsOf: codex.folder.appending(path: "rest.json"))) as? [String: Any]
+        #expect((kept?["args"] as? [String: Any])?.isEmpty == true, "nobody knows which of the two is meant")
+    }
+
+    /// `says`: what comes back from `act`, which has "Done." for them.
+    private static func pressed(_ says: String, isError: Bool = false) -> String {
+        let act = #""type":"mcpToolCall","id":"c1","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"click"}],"done":"Done."}"#
+        return """
+            \(ready)
+            < turn*start
+            \(begins("A"))
+            > {"method":"item/started","params":{"item":{\(act)},"threadId":"T","turnId":"A"}}
+            > {"method":"item/completed","params":{"item":{\(act),"status":"\(isError ? "failed" : "completed")","result":{"content":[{"type":"text","text":"\(says)"}]}},"threadId":"T","turnId":"A"}}
+            """
+    }
+    private static let isTold = #"They have just been told: \"Done.\" Do not say it again."#
+    private static func delta(_ words: String, _ turn: String = "A") -> String {
+        #"> {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"\#(turn)","itemId":"m1","delta":"\#(words)"}}"#
+    }
+
+    /// Until now they heard it only when ChatGPT had seen the picture and said so, two seconds later.
+    @Test func theyHearThatItIsDoneAsSoonAsItIs() async throws {
+        for (says, isError, words, comes) in [
+            (Self.isTold, false, ["(noth", "ing)"], [Thought.saying("Done."), .settled, .done]),
+            (Self.isTold, false, ["It is", " gone."], [.saying("Done."), .settled, .saying("It is"), .saying(" gone."), .done]),
+            (Self.isTold, true, ["No."], [.doing("Thinking"), .saying("No."), .done]),
+            ("STOPPED after step 1 of 2.", false, ["No."], [.doing("Thinking"), .saying("No."), .done]),
+        ] {
+            let codex = try StandIn(([Self.pressed(says, isError: isError)] + words.map { Self.delta($0) } + [Self.ends("A")]).joined(separator: "\n"))
+            codex.mind.start()
+            _ = await codex.thoughts(until: .ready)
+            codex.mind.tell(Message(text: "Press it."))
+            #expect(await codex.thoughts(until: .done) == [.doing("Clicking")] + comes, "\(says)")
+        }
+    }
+
+    /// The new order would else wait until it has had its last look, and "(nothing)" would become its first words.
+    @Test func whatTheyWantAfterThatDoesNotWaitForItsLastLook() async throws {
+        let codex = try StandIn("""
+            \(Self.pressed(Self.isTold))
+            \(Self.delta("(noth"))
+            < turn*interrupt
+            < turn*start
+            \(Self.delta("ing)"))
+            \(Self.ends("A", "interrupted"))
+            \(Self.begins("B"))
+            \(Self.delta("Opening it.", "B"))
+            \(Self.ends("B"))
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Press it."))
+        _ = await codex.thoughts(until: .settled)
+        try await Task.sleep(for: .milliseconds(100))
+        codex.mind.tell(Message(text: "Now open the next one."))
+        #expect(await codex.thoughts(until: .done) == [.saying("Opening it."), .done])
+    }
+
+    /// "Thinking" stood there for ever, and "stop" and "try again" changed nothing.
+    @Test(arguments: [true, false]) func oneThatHangsIsEndedAndBeginsAnew(stops: Bool) async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            > {"id":ID,"result":{}}
+            \(Self.begins("A"))
+            """)
+        codex.mind.hearsWithin = .milliseconds(300)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Open it."))
+        try await Task.sleep(for: .milliseconds(600))
+        if stops { codex.mind.interrupt() } else { codex.mind.tell(Message(text: "Go on.")) }
+        let failed = Thought.failed("Codex does not answer. Try again.")
+        #expect(await codex.thoughts(until: failed) == (stops ? [.done, failed] : [failed]), "it has heard the first one, and may think for as long as it likes")
+        codex.mind.start()
+        #expect(await codex.thoughts(until: .ready) == [.ready])
+    }
+
+    /// It is asked to end first, and one that hangs does not hear that either.
+    @Test func oneThatHangsLeavesNoProcessBehind() async throws {
+        let codex = try StandIn("deaf\n" + ready)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        let pid = try #require(Int32(String(contentsOf: codex.folder.appending(path: "pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        kill(pid, SIGSTOP)
+        codex.mind.stop()
+        for _ in 0..<100 where kill(pid, 0) == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(kill(pid, 0) != 0)
+    }
+
+    /// Its hands begin before Codex has told what the request took, and a command goes on for long.
+    @Test func aCommandInTheBackgroundDoesNotKeepItFromAsking() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(sleeping)
+            \(Self.steps(1...40, in: "A"))
+            < turn*interrupt
+            \(Self.ends("A", "interrupted"))
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Start it and sort all the pictures."))
+        #expect(await codex.thoughts(until: .done).suffix(2) == [Self.question, .done])
+        let goesOn = Thought.background([Errand(id: "e1", name: "Running sleep 9; echo ready")])
+        #expect(await codex.thoughts(until: goesOn) == [goesOn], "nobody has said stop")
+        #expect(codex.heard("thread/backgroundTerminals/terminate").isEmpty)
+    }
+
+    /// It wants to be told when something is ready.
+    private static let watches = #"> {"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"w1","server":"eyeline","tool":"tell_me_when"},"threadId":"T","turnId":"A"}}"#
+    /// The command of `sleeping` is over.
+    private static let slept = #"> {"method":"item/completed","params":{"item":{"type":"commandExecution","id":"e1","command":"sleep 9","status":"completed","aggregatedOutput":"ready\n","exitCode":0},"threadId":"T","turnId":"A"}}"#
+    /// What it was told of something that is ready.
+    private static func news(_ codex: StandIn) -> [String] {
+        codex.heard("turn/start").compactMap { ($0["toolOutput"] as? [String: Any])?["output"] as? String }
+    }
+    private static func told(_ codex: StandIn) -> [String] {
+        codex.heard("turn/start").compactMap { ($0["input"] as? [[String: Any]])?.first?["text"] as? String }.map(Briefing.asSaid)
+    }
+
+    /// `tell_me_when` is ready, and what comes of it may take long.
+    @Test func whatNobodyHasJustAskedForIsNotStopped() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(Self.begins("A"))
+            \(Self.watches)
+            \(Self.ends("A"))
+            < tell_me_when
+            \(Self.begins("B"))
+            \(Self.steps(1...50, in: "B"))
+            \(Self.ends("B"))
+            """)
+        try codex.wantsToBeTold()
+        codex.mind.start()
+        codex.mind.tell(Message(text: "Put it away when it is ready."))
+        _ = await codex.thoughts(until: .done)
+        try Data().write(to: codex.folder.appending(path: "connector/ready"))
+        let thoughts = await codex.thoughts(until: .done)
+        #expect(thoughts.filter { $0 == .doing("Pressing keys") }.count == 50 && !thoughts.contains(Self.question))
+        #expect(codex.heard("turn/interrupt").isEmpty)
+        #expect(Self.news(codex).first?.hasPrefix("(Eyeline says this") == true, "they were asked nothing by then")
+    }
+
+    /// Or else it could begin one after the other for ever.
+    @Test func whatItHasBegunItselfBelongsToTheSameOrder() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(sleeping)
+            \(Self.steps(1...20, in: "A"))
+            \(Self.ends("A"))
+            \(Self.slept)
+            < finished_command
+            \(Self.begins("B"))
+            \(Self.steps(21...40, in: "B"))
+            < turn*interrupt
+            \(Self.ends("B", "interrupted"))
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Render it and put it away."))
+        _ = await codex.thoughts(until: .done)
+        #expect(await codex.thoughts(until: .done).suffix(2) == [Self.question, .done])
+        #expect(Self.news(codex).first?.hasPrefix("This command has finished") == true, "they were asked nothing by then")
+    }
+
+    /// Or else the order that was just stopped could go on with that for as long as it likes, while nobody is there.
+    @Test(arguments: [true, false]) func whatIsReadyDoesNotLetAStoppedOrderGoOnWithoutAnEnd(isWatched: Bool) async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(isWatched ? Self.begins("A") + "\n" + Self.watches : sleeping)
+            \(Self.steps(1...40, in: "A"))
+            < turn*interrupt
+            \(Self.ends("A", "interrupted"))
+            \(isWatched ? "" : Self.slept)
+            < toolOutput
+            \(Self.begins("B"))
+            \(Self.steps(41...80, in: "B"))
+            < turn*interrupt
+            \(Self.ends("B", "interrupted"))
+            < turn*start
+            """)
+        if isWatched { try codex.wantsToBeTold() }
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Render it, and sort all the pictures."))
+        _ = await codex.thoughts(until: Self.question)
+        _ = await codex.thoughts(until: .done)
+        if isWatched { try Data().write(to: codex.folder.appending(path: "connector/ready")) }
+        #expect(await codex.thoughts(until: .done).suffix(2) == [Self.question, .done])
+        let news = try #require(Self.news(codex).first)
+        #expect(news.hasPrefix(Brake.unanswered + (isWatched ? "(Eyeline says this" : "This command has finished")), "\(news)")
+        codex.mind.tell(Message(text: "Yes."))
+        for _ in 0..<300 where Self.told(codex).count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(Self.told(codex).last == Brake.stopped + "Yes.")
+    }
+
+    /// Codex adds it to what they have ordered.
+    @Test func whatIsReadyWhileItWorksBelongsToTheirOrder() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(Self.begins("A"))
+            \(Self.watches)
+            \(Self.steps(1...20, in: "A"))
+            < tell_me_when
+            \(Self.steps(21...40, in: "A"))
+            < turn*interrupt
+            """)
+        try codex.wantsToBeTold()
+        try Data().write(to: codex.folder.appending(path: "connector/ready"))
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Render it, and sort all the pictures."))
+        #expect(await codex.thoughts(until: .done).suffix(2) == [Self.question, .done])
+    }
+
+    /// A new conversation was asked for before their order, and it is there since. Going there now would lose what their yes is about, also
+    /// when something else was ready meanwhile.
+    @Test func goesOnInTheSameConversationAlsoWhenAnotherOneIsThere() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            \(Self.turn("A", says: "Yes.", long: 14000))
+            \(Self.turn("B", says: "Sent.", long: 41000))
+            < thread*start
+            < turn*start
+            \(Self.begins("C"))
+            \(Self.watches)
+            > {"id":7,"result":{"thread":{"id":"U"}}}
+            \(Self.steps(1...40, in: "C"))
+            < turn*interrupt
+            \(Self.ends("C", "interrupted"))
+            < tell_me_when
+            \(Self.begins("D"))
+            \(Self.steps(41...41, in: "D"))
+            > {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"D","itemId":"m","delta":"It is saved."}}
+            \(Self.ends("D"))
+            < turn*start
+            \(Self.begins("E"))
+            \(Self.asked(42, in: "E"))
+            \(Self.ends("E", "interrupted"))
+            """)
+        try codex.wantsToBeTold()
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        for words in ["Open Kim", "Tell her it starts at ten", "Sort all the pictures"] {
+            codex.mind.tell(Message(text: words))
+            _ = await codex.thoughts(until: .done)
+        }
+        try Data().write(to: codex.folder.appending(path: "connector/ready"))
+        _ = await codex.thoughts(until: .saying("It is saved."))
+        _ = await codex.thoughts(until: .done)
+        codex.mind.tell(Message(text: "Yes"))
+        _ = await codex.thoughts(until: .done)
+        codex.mind.tell(Message(text: "What did I tell her?"))
+        for _ in 0..<300 where codex.heard("turn/start").count < 6 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(codex.heard("turn/start").map { $0["threadId"] as? String } == ["T", "T", "T", "T", "T", "U"])
+        #expect(Self.told(codex)[3] == Brake.stopped + "Yes")
+    }
+
+    /// They have said yes, and what is over then belongs to the answer that begins with that.
+    @Test func whatIsOverAfterTheYesDoesNotTakeItBack() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(sleeping)
+            \(Self.steps(1...40, in: "A"))
+            < turn*interrupt
+            \(Self.ends("A", "interrupted"))
+            < turn*start
+            \(Self.begins("B"))
+            \(Self.slept)
+            < finished_command
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Render it, and sort all the pictures."))
+        _ = await codex.thoughts(until: .done)
+        codex.mind.tell(Message(text: "Yes."))
+        for _ in 0..<300 where Self.news(codex).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(Self.news(codex).first?.hasPrefix("This command has finished") == true)
+    }
+
+    /// The eye stops by itself then, and the AI only hears of an interruption. What they say next has nothing to do with the question.
+    @Test func whoeverSaysStopHasAnsweredTheQuestion() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(Self.begins("A"))
+            \(Self.steps(1...40, in: "A"))
+            < turn*interrupt
+            \(Self.ends("A", "interrupted"))
+            < turn*start
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Sort all the pictures."))
+        _ = await codex.thoughts(until: .done)
+        codex.mind.interrupt()
+        codex.mind.tell(Message(text: "Open the calendar."))
+        for _ in 0..<300 where Self.told(codex).count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(Self.told(codex) == ["Sort all the pictures.", "Open the calendar."])
+    }
+
+    /// Codex takes what they say into the answer that it is working on, and that can be one that was let go.
+    @Test(arguments: [false, true]) func aWordOfTheirsBeginsAnew(wasWatched: Bool) async throws {
+        let turn = wasWatched ? "B" : "A"
+        let says = { (words: String) in
+            #"> {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"\#(turn)","itemId":"m","delta":"\#(words)"}}"#
+        }
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(Self.begins("A"))
+            \(wasWatched ? [Self.watches, Self.ends("A"), "< tell_me_when", Self.begins("B")].joined(separator: "\n") : "")
+            \(Self.steps(1...30, in: turn))
+            \(says("Halfway."))
+            < the blue ones
+            \(Self.steps(31...69, in: turn))
+            \(says("Soon."))
+            \(Self.steps(70...70, in: turn))
+            """)
+        if wasWatched { try codex.wantsToBeTold() }
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Sort all the pictures."))
+        if wasWatched {
+            _ = await codex.thoughts(until: .done)
+            try Data().write(to: codex.folder.appending(path: "connector/ready"))
+        }
+        _ = await codex.thoughts(until: .saying("Halfway."))
+        codex.mind.tell(Message(text: "Also the blue ones."))
+        let step = [Thought.doing("Pressing keys"), .doing("Thinking")]
+        #expect(await codex.thoughts(until: .saying("Soon.")) == Array(repeating: step, count: 39).joined() + [.saying("Soon.")])
+        #expect(await codex.thoughts(until: Self.question).last == Self.question)
+    }
+
+    /// Each yes to a command is a word of theirs. To whoever wants no questions the eye says it by itself.
+    @Test(arguments: [false, true]) func whoeverAllowsEachStepIsNotAsked(worksAlone: Bool) async throws {
+        let steps = (1...41).map { number in
+            let item = #"{"type":"commandExecution","id":"e\#(number)","command":"ls","commandActions":[{"type":"unknown"}]}"#
+            return """
+                > {"method":"item/started","params":{"item":\(item),"threadId":"T","turnId":"A"}}
+                \(Self.asked(number, in: "A"))
+                > {"method":"item/commandExecution/requestApproval","id":\(number),"params":{"kind":"command","threadId":"T","turnId":"A","itemId":"e\(number)","command":"ls"}}
+                > {"method":"item/completed","params":{"item":\(item),"threadId":"T","turnId":"A"}}
+                """
+        }
+        // It need not wait for their yes, which comes at the moment of the question here.
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(Self.begins("A"))
+            \(steps.joined(separator: "\n"))
+            > {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m","delta":"Tidy."}}
+            \(Self.ends("A"))
+            """)
+        codex.mind.worksAlone = worksAlone
+        let think = codex.mind.onThought
+        codex.mind.onThought = { [mind = codex.mind] in
+            think?($0)
+            if case .asks(let id, _) = $0 { mind.answer(id: id, allow: true) }
+        }
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Tidy up."))
+        #expect(await codex.thoughts(until: .done).suffix(2) == [worksAlone ? Self.question : .saying("Tidy."), .done])
+    }
+
+    /// The conversation that looks it up belongs to the answer that wants it. Codex tells the numbers of either again when it hears how
+    /// full the plan is.
+    @Test func whatASearchTakesIsCountedOnce() async throws {
+        let first = Self.asked(1, in: "A"), lookedUp = Self.asked(9, in: "B").replacing(#""threadId":"T""#, with: #""threadId":"S""#)
+        let codex = try StandIn("""
+            \(Self.searches.replacing("< thread*start", with: first + "\n< thread*start"))
+            \(lookedUp)
+            \(first)
+            > {"method":"turn/completed","params":{"threadId":"S","turn":{"id":"B","status":"completed","error":null}}}
+            < contentItems
+            \(lookedUp)
+            \(Self.asked(2, in: "A"))
+            \(Self.asked(2, in: "A"))
+            \(Self.ends("A"))
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Who won?"))
+        let spent = try await codex.spent.until(1, by: "codex")
+        #expect(spent == ["3 2700 12000 180 \(Choices.codex[0].id)"])
+    }
+
+    @Test func aNoteIsWrittenDownAsOne() async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(Self.begins("A"))
+            \(Self.steps(1...4, in: "A"))
+            \(Self.ends("A"))
+            < Nobody said this
+            \(Self.begins("B"))
+            \(Self.asked(5, in: "B"))
+            \(Self.ends("B"))
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Put it away."))
+        let spent = try await codex.spent.until(2, by: "codex"), model = Choices.codex[0].id
+        #expect(spent == ["4 3600 10000 240 \(model)", "1 900 5000 60 \(model) note"])
     }
 
     @Test func tellsHowFullThePlanIs() async throws {
@@ -313,7 +878,11 @@ import Testing
         (#""type":"mcpToolCall","server":"eyeline","tool":"wait_for_change","arguments":{}"#, "Waiting for the screen to change"),
         (#""type":"mcpToolCall","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"click","x":979,"y":674}]}"#, "Clicking"),
         (#""type":"mcpToolCall","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"wait","ms":9},{"type":"type","text":"hi"}]}"#, "Typing"),
-        (#""type":"mcpToolCall","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"open_app","app":"Safari"}]}"#, "Opening Safari"),
+        (#""type":"mcpToolCall","server":"eyeline","tool":"act","arguments":{"app":"Safari","actions":[{"type":"open_app"},{"type":"open","url":"https://a.example"}]}"#, "Opening Safari, opening a page"),
+        (#""type":"mcpToolCall","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"wait","ms":9}]}"#, "Waiting"),
+        (#""type":"mcpToolCall","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"click","area":[0,0,400,300],"times":30}]}"#, "Clicking what comes up"),
+        (#""type":"mcpToolCall","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"click"}],"watch":5}"#, "Clicking, watching the screen"),
+        (#""type":"mcpToolCall","server":"eyeline","tool":"act","arguments":{"actions":[{"type":"wait","ms":9}],"watch":5}"#, "Watching the screen"),
         (#""type":"dynamicToolCall","tool":"search_web","arguments":{"question":"Who won?"}"#, "Searching the web"),
         (#""type":"commandExecution","command":"ls","processId":"7","commandActions":[{"type":"listFiles","command":"ls"}]"#, "Reading files"),
         (#""type":"commandExecution","command":"make","processId":"7","commandActions":[{"type":"unknown","command":"make"}]"#, "Running a command"),
@@ -391,7 +960,7 @@ import Testing
         _ = await codex.thoughts(until: Self.isThere)
         codex.mind.interrupt()
         #expect(await codex.thoughts(until: .done) == [.done])
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<300 where codex.heard("thread/unsubscribe").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(codex.heard("turn/interrupt").map { $0["turnId"] as? String } == ["A", "B"])
         #expect(codex.heard("thread/unsubscribe").map { $0["threadId"] as? String } == ["S"])
         #expect(!codex.results.contains { $0["contentItems"] != nil })
@@ -497,12 +1066,36 @@ import Testing
         codex.mind.tell(Message(text: "Delete it."))
         codex.mind.interrupt()
         #expect(await codex.thoughts(until: .done) == [.done])
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<300 where codex.heard("turn/interrupt").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(codex.heard("turn/interrupt").first?["turnId"] as? String == "A")
     }
 
     private static func act(_ id: Int, in turn: String) -> String {
         #"{"method":"mcpServer/elicitation/request","id":\#(id),"params":{"threadId":"T","turnId":"\#(turn)","serverName":"eyeline","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"act"},"message":"Allow?"}}"#
+    }
+
+    /// They are silent, and their words lack nothing.
+    @Test(arguments: [(#"{"type":"click","name":"Second garden"}"#, true), (#"{"type":"type","name":"Title","text":"Roses"}"#, false)])
+    func whatDoesNoHarmGoesOutInThePause(step: String, goesOut: Bool) async throws {
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            > {"method":"turn/started","params":{"threadId":"T","turn":{"id":"A","status":"inProgress"}}}
+            > {"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"c1","tool":"act","arguments":{"actions":[\(step)]}},"threadId":"T","turnId":"A"}}
+            > \(Self.act(0, in: "A"))
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        #expect(codex.mind.hold())
+        codex.mind.tell(Message(text: "Open the second garden.\(Past.controls) in the app in front: 7 link \"Second garden\".)"))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(codex.answers.isEmpty)
+        codex.mind.letHarmlessOut(true)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(codex.answers == (goesOut ? ["0 accept"] : []))
+        codex.mind.release()
+        for _ in 0..<300 where codex.answers.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(codex.answers == ["0 accept"])
     }
 
     @Test func itsHandsWaitUntilTheSentenceIsOver() async throws {
@@ -590,6 +1183,39 @@ import Testing
         #expect(codex.heard("turn/start").count == 2)
     }
 
+    /// A click that is over is no longer what it does. Nobody else says that it thinks then.
+    @Test func theLabelOfAStepGoesWhenTheStepIsOver() async throws {
+        func tells(_ what: String, _ id: String, _ tool: String) -> String {
+            let item = #"{"type":"mcpToolCall","id":"\#(id)","server":"eyeline","tool":"\#(tool)","arguments":{"actions":[{"type":"click"}]}}"#
+            return #"> {"method":"item/\#(what)","params":{"item":\#(item),"threadId":"T","turnId":"A"}}"#
+        }
+        let says = { (words: String) in
+            #"> {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m","delta":"\#(words)"}}"#
+        }
+        let codex = try StandIn("""
+            \(ready)
+            < turn*start
+            \(Self.begins("A"))
+            \(tells("started", "c1", "act"))
+            \(tells("started", "l1", "look"))
+            \(tells("completed", "l1", "look"))
+            \(says("One more."))
+            \(tells("completed", "c1", "act"))
+            \(tells("started", "c2", "act"))
+            \(tells("completed", "c2", "act"))
+            \(tells("completed", "c2", "act"))
+            \(says("Fine."))
+            \(Self.ends("A"))
+            """)
+        codex.mind.start()
+        _ = await codex.thoughts(until: .ready)
+        codex.mind.tell(Message(text: "Click on both."))
+        // Only when all of them are over, once, and not into what it says.
+        #expect(await codex.thoughts(until: .done) == [
+            .doing("Clicking"), .doing("Looking at the screen"), .saying("One more."), .doing("Clicking"), .doing("Thinking"), .saying("Fine."), .done,
+        ])
+    }
+
     @Test func goesOnInTheSameConversationAfterAUsedUpPlan() async throws {
         let codex = try StandIn("""
             \(ready)
@@ -612,6 +1238,7 @@ import Testing
             \(ready)
             < turn*start
             \(sleeping)
+            wait
             exit
             """)
         codex.mind.start()
@@ -729,8 +1356,10 @@ private let sleeping = """
                     case $line in *${step#< }*) break ;; esac
                 done
                 id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p') ;;
-            "> "*) printf '%s\n' "${step#> }" | sed "s/\"id\":ID/\"id\":$id/" ;;
+            "> "*'"id":ID'*) printf '%s\n' "${step#> }" | sed "s/\"id\":ID/\"id\":$id/" ;;
+            "> "*) printf '%s\n' "${step#> }" ;;
             wait) sleep 0.3 ;;
+            deaf) trap '' TERM ;;
             exit) exit 1 ;;
             esac
         done
@@ -751,7 +1380,7 @@ private let sleeping = """
             memory: Memory(folder: folder.appending(path: "memory")), places: [program])
         // That the plan is not known is no news to most of them.
         mind.onThought = { [sink] in if $0 != .account(nil) { sink.yield($0) } }
-        Briefing.quiet = .milliseconds(50)
+        _ = quiet
     }
 
     isolated deinit {
@@ -787,6 +1416,8 @@ private let sleeping = """
         }
         return thoughts
     }
+
+    var spent: SpentFiles { SpentFiles(folder: folder.appending(path: "spent")) }
 
     /// What it has answered Codex.
     var results: [[String: Any]] {

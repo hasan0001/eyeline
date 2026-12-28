@@ -82,7 +82,7 @@ private func sitter() -> Sitter {
     func look(until page: () -> Bool) { while !page() { look(0.03) } }
 }
 
-/// In the first real lesson the eyes were half shut at the start of each dot for checking, and one was over before they opened.
+/// Eyes can be half shut at the start of a dot for checking, and it must not be over before they open.
 @MainActor @Test func itWaitsUntilTheEyesAreOpenAgain() throws {
     let one = Watched(), lesson = one.lesson
     one.look { lesson.page == .closeEyes }
@@ -130,8 +130,8 @@ private func sitter() -> Sitter {
 
 /// Eyes get narrower by themselves when they look down, and that must count.
 @Test func lookingDownIsNotHalfShut() {
-    // As in the first real lesson.
-    for (open, down) in [(0.092, 0.92), (0.104, 0.71), (0.17, 0.08)] { #expect(GazeFit.isOpen(open, usually: 0.15, down: down)) }
+    // Eyes that look down.
+    for (open, down) in [(0.09, 0.92), (0.10, 0.71), (0.17, 0.08)] { #expect(GazeFit.isOpen(open, usually: 0.15, down: down)) }
     for (half, down) in [(0.09, 0.18), (0.09, 0.4), (0.08, 0.6), (0.07, 0.84)] { #expect(!GazeFit.isOpen(half, usually: 0.15, down: down)) }
 }
 

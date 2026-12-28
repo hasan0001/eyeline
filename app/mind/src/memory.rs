@@ -1,7 +1,7 @@
 //! What Eyeline knows from earlier days: Markdown files in one folder. The AI writes them with its own tools, and the
 //! person can read and change them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -9,6 +9,76 @@ use std::time::SystemTime;
 
 const FACTS: &str = "How you like things.md";
 const INDEX: &str = "Index.md";
+/// Digits that a telephone, an account or a card may have. A day and an hour have fewer in one piece.
+const LONG: usize = 7;
+
+/// Whether a telephone number, an account, a card or a mail address may stand in it, however it is written: with spaces, signs, stars
+/// or letters of another script around the digits.
+pub(crate) fn is_private(text: &str) -> bool {
+    let is_date = |word: &str| {
+        let word = word.trim_matches(|c: char| !c.is_numeric());
+        word.split(['-', '.', '/']).map(|part| part.chars().count()).collect::<Vec<_>>() == [4, 2, 2]
+            && word.chars().next().is_some_and(char::is_numeric)
+    };
+    text.lines().map(without_lists).any(|line| {
+        let mut count = 0;
+        line.split_whitespace().any(|word| {
+            let is_mail = word.split_once('@').is_some_and(|(name, place)| !name.is_empty() && place.contains('.'));
+            if is_date(word) {
+                count = 0;
+                return is_mail;
+            }
+            is_mail
+                || word.chars().any(|c| {
+                    count = if c.is_numeric() {
+                        count + 1
+                    } else if c.is_alphabetic() {
+                        0
+                    } else {
+                        count
+                    };
+                    count >= LONG
+                })
+        })
+    })
+}
+
+/// Where one of these stands in a line, its numbers are taken for one of these, however they are divided.
+#[rustfmt::skip]
+const NUMBERS_OF: &[&str] = &[
+    "phone", "phones", "telephone", "tel", "telefon", "telefono", "tel\u{e9}fono", "mobile", "fax", "whatsapp", "sms", "iban", "bic", "account",
+    "konto", "card", "visa", "mastercard", "amex", "credit", "passport", "bank", "customer", "insurance", "tax", "security", "ssn", "pin", "code",
+    "codes", "password", "passcode", "passwort", "combination",
+];
+
+/// "100, 160, 220" is a row of places on the screen and no number of anybody. With a letter where such a row has its commas, each of its
+/// numbers stands for itself. None of them lies beyond the largest screens, where the numbers of cards begin, and none begins with a zero
+/// as a telephone number does.
+fn without_lists(line: &str) -> String {
+    let letters: Vec<char> = line.chars().collect();
+    let is_abroad = letters.windows(2).any(|two| two[0] == '+' && two[1].is_numeric());
+    let words = line.to_lowercase();
+    if is_abroad || words.split(|c: char| !c.is_alphabetic()).any(|word| NUMBERS_OF.contains(&word)) {
+        return line.into();
+    }
+    let is_place = |digits: &mut dyn Iterator<Item = &char>, is_backwards: bool| {
+        let mut digits: Vec<_> = digits
+            .skip_while(|c| c.is_whitespace() || "()[]".contains(**c))
+            .take_while(|c| c.is_numeric())
+            .take(5)
+            .collect();
+        if is_backwards {
+            digits.reverse();
+        }
+        let is_short = (1..=4).contains(&digits.len()) && digits.iter().all(|c| c.is_ascii_digit());
+        is_short && (digits.len() == 1 || *digits[0] != '0') && (digits.len() < 4 || *digits[0] < '4')
+    };
+    let stands_between =
+        |at: usize| is_place(&mut letters[..at].iter().rev(), true) && is_place(&mut letters[at + 1..].iter(), false);
+    let plain = |(at, c): (usize, &char)| if ",;\u{d7}".contains(*c) && stands_between(at) { 'x' } else { *c };
+    letters.iter().enumerate().map(plain).collect()
+}
+
 /// Of the notes that the AI gets whole, of the list, and of the facts, each in bytes.
 const MOST: usize = 4000;
 
@@ -18,11 +88,13 @@ pub(crate) struct Memory {
     known: BTreeMap<String, SystemTime>,
     /// The same at its start, when it was told what is in them.
     told: BTreeMap<String, SystemTime>,
+    /// Of which it has seen the whole text in this conversation.
+    shown: BTreeSet<String>,
 }
 
 impl Memory {
     pub fn new(folder: PathBuf) -> Memory {
-        Memory { folder, known: BTreeMap::new(), told: BTreeMap::new() }
+        Memory { folder, known: BTreeMap::new(), told: BTreeMap::new(), shown: BTreeSet::new() }
     }
 
     /// What the AI is told about it at its start. It gets the notes that were changed last as they are, because to read
@@ -33,22 +105,32 @@ impl Memory {
         self.known = self.files();
         self.told = self.known.clone();
         let names = self.names();
-        let (mut notes, mut size) = (Vec::new(), 0);
-        for name in &names {
-            let text = self.beginning(name).unwrap_or_default();
+        let (mut notes, mut size, mut rest) = (Vec::new(), 0, Vec::new());
+        self.shown.clear();
+        for name in names {
+            let text = self.beginning(&name).unwrap_or_default();
+            // What is private stays here until the AI needs it for something and reads the file.
+            if size > MOST || is_private(&text) {
+                rest.push(name);
+                continue;
+            }
             size += text.len();
             if size > MOST {
-                break;
+                rest.push(name);
+                continue;
             }
             notes.push(format!("<file name=\"{name}\">\n{text}\n</file>"));
+            self.shown.insert(name);
         }
-        let rest = self.list(&names[notes.len()..]);
+        let rest = self.list(&rest);
         if !rest.is_empty() {
             notes.push("Of these you see only a line. Read the file before you begin:".into());
             notes.push(rest);
         }
         let notes = if notes.is_empty() { "None yet.".into() } else { notes.join("\n") };
-        let facts = self.beginning(FACTS).filter(|facts| !facts.is_empty()).unwrap_or("Nothing yet.".into());
+        let facts = self.beginning(FACTS).unwrap_or_default();
+        let facts: Vec<_> = facts.lines().filter(|line| !is_private(line)).collect();
+        let facts = if facts.is_empty() { "Nothing yet.".into() } else { facts.join("\n") };
         let folder = self.folder.display();
         format!(
             "Memory: your notes are files in {folder}. They say how a thing is done, never that it is to be done now. \
@@ -80,6 +162,39 @@ impl Memory {
              \n\
              This conversation began on {today}."
         )
+    }
+
+    /// A note of which the AI has only seen a line, and that is about what they say: to read the file would take it another step. Each
+    /// one once in a conversation.
+    pub fn fitting(&mut self, words: &str) -> Option<String> {
+        let parts = |text: &str| -> BTreeSet<String> {
+            let words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| word.chars().count() > 4);
+            words.map(str::to_lowercase).collect()
+        };
+        let said = parts(words);
+        let names = self.names();
+        // Its name, and the line that says what it is for.
+        let about = |name: &String| {
+            let text = self.beginning(name).unwrap_or_default();
+            parts(&format!("{name}\n{}", text.lines().take(4).collect::<Vec<_>>().join("\n")))
+        };
+        let all: Vec<_> = names.iter().map(about).collect();
+        // A word that stands in several of them tells nothing.
+        let fits = |about: &BTreeSet<String>| {
+            about
+                .intersection(&said)
+                .filter(|word| all.iter().filter(|other| other.contains(*word)).count() == 1)
+                .count()
+        };
+        let (count, name) =
+            all.iter().zip(&names).map(|(about, name)| (fits(about), name)).max_by_key(|(count, _)| *count)?;
+        // One word in common is chance, unless the note is called so. And numbers go to nobody who has not asked for them.
+        let is_named = || parts(name).iter().any(|word| said.contains(word));
+        let text = self.beginning(name)?;
+        if count == 0 || (count == 1 && !is_named()) || is_private(&text) || !self.shown.insert(name.clone()) {
+            return None;
+        }
+        Some(format!("\n(Your note \"{name}\" may fit this, so here it is, and you need not read the file:\n{text}\n)"))
     }
 
     /// Whether this is one of the notes, which the AI may change without a question. A link that leads elsewhere is not.
@@ -148,6 +263,7 @@ impl Memory {
         for name in names {
             let text = self.beginning(name).unwrap_or_default();
             let about = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with('#'));
+            let about = about.filter(|line| !is_private(line));
             let about = about.map(|line| format!(": {}", line.chars().take(150).collect::<String>()));
             let line = format!("- {name}{}", about.unwrap_or_default());
             size += line.len() + 1;

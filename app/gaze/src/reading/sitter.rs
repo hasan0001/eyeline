@@ -1,5 +1,5 @@
 //! Somebody in front of a webcam, as far as the eyes show where they look. No real person: how strongly each fault shows is
-//! assumed, and the noise of a picture is as in the first lesson that a real one took, on 25 December 2026.
+//! assumed, and the noise of a picture is as with an ordinary webcam.
 
 use super::{Eye, Reading};
 use crate::Place;
@@ -43,7 +43,7 @@ pub(crate) struct Sitter {
     pub blinks: f64,
     /// How far they look beside the place, in heights of the screen: they do not take it seriously, or the camera is poor.
     pub careless: f64,
-    /// 1: as in the real lesson.
+    /// 1: as with an ordinary webcam.
     pub noise: f64,
     /// They hear the sound that lets them open their eyes, 0 to 1.
     pub hears: f64,

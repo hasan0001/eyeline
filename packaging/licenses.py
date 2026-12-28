@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LINE = "\n" + "=" * 100 + "\n"
 RUST = "Rust crates in the programs. Each has its page, its makers and its licence at https://crates.io/crates/NAME\n\n"
+SMALL = ROOT / "src/orders/small"
 MODELS = {"ears": "The ears", "voice": "The voice", "who": "Whose voice it is", "face": "Where the eyes are"}
 
 
@@ -33,9 +34,14 @@ def crates(target, manifests=("Cargo.toml", "app/Cargo.toml")):
     return RUST + "\n".join(sorted(found, key=str.lower)) + "\n"
 
 
+def small():
+    """The tiny model that is in the engine itself."""
+    return f"What finds the button that somebody means\n\n{(SMALL / 'README.md').read_text().strip()}\n\n{(SMALL / 'LICENSE').read_text().strip()}\n"
+
+
 def main():
     if sys.argv[1:] == ["mac"]:
-        return sys.stdout.write(LINE + crates("aarch64-apple-darwin", ("Cargo.toml", "app/Cargo.toml", "voice/Cargo.toml")))
+        return sys.stdout.write(LINE + small() + LINE + crates("aarch64-apple-darwin", ("Cargo.toml", "app/Cargo.toml", "voice/Cargo.toml")))
     sound, target = Path(sys.argv[1]), sys.argv[2]
     texts = ["Eyeline comes with work of others. Thank you to all of them.\n"]
     for folder in sorted(path for path in sound.iterdir() if path.is_dir()):
@@ -46,6 +52,7 @@ def main():
         licence = folder / "LICENSE"
         if licence.is_file():
             texts.append(f"The licence of sound/{folder.name}\n\n{licence.read_text().strip()}\n")
+    texts.append(small())
     texts.append("CC BY 4.0 is at https://creativecommons.org/licenses/by/4.0/legalcode\n")
     runtime = ROOT / "models/runtime"
     texts.append(f"ONNX Runtime 1.32.0, which runs the ears and the eyes, https://github.com/microsoft/onnxruntime\n\n{(runtime / 'LICENSE').read_text().strip()}\n")

@@ -2,7 +2,7 @@
 //! uses it counts there, not only Eyeline. The same as `Usage` in `bar/Sources/BarCore`.
 
 use crate::habits::write;
-use parts::{Account, Saving, Window};
+use parts::{Account, Saving, Share, Window};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,6 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const HALF: f64 = 50.0;
 const FULL: f64 = 75.0;
 const NEARLY_FULL: f64 = 90.0;
+/// More of a week than this Eyeline is not to use in seven days without a word about it.
+const MUCH: f64 = 10.0;
 /// In hours.
 const WEEK: u32 = 168;
 const DAY: i64 = 24 * 60 * 60;
@@ -50,6 +52,12 @@ pub struct Usage {
     said_half: Vec<u64>,
     /// The same, that they are nearly full.
     said: Vec<u64>,
+    /// When it has said last that it has used more than `MUCH`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    said_much: Option<i64>,
+    /// By the name of the AI, with the day of which it is. Its program tells it anew at every start.
+    #[serde(skip)]
+    shares: BTreeMap<String, (i64, Share)>,
     #[serde(skip)]
     file: Option<PathBuf>,
 }
@@ -129,7 +137,8 @@ impl Usage {
         self.save();
         let (until, _, used, hours) = new?;
         let time = if hours == WEEK { "this week".into() } else { format!("these {hours} hours") };
-        let used = format!("Your {mind} plan is {used:.0} percent used for {time}, until {}.", clock.spell(until));
+        let used =
+            format!("Your {mind} plan is {} percent used for {time}, until {}.", whole(used), clock.spell(until));
         Some(match saving {
             _ if self.saves(mind, saving, clock) => format!("{used} I am saving usage already."),
             Some(Saving::Never) => {
@@ -139,9 +148,46 @@ impl Usage {
         })
     }
 
+    /// Gives what is to be said when Eyeline itself has used much, once in seven days.
+    pub fn learn_share(
+        &mut self,
+        share: Option<Share>,
+        mind: &str,
+        saving: Option<Saving>,
+        clock: Clock,
+    ) -> Option<String> {
+        let Some(share) = share else {
+            self.shares.remove(mind);
+            return None;
+        };
+        self.shares.insert(mind.into(), (clock.day(), share));
+        let was_said = self.said_much.is_some_and(|at| clock.now - at < 7 * DAY);
+        if share.week <= MUCH || was_said {
+            return None;
+        }
+        self.said_much = Some(clock.now);
+        self.save();
+        let plan = self.plan_name(mind);
+        let used = format!("In the last 7 days I have used about {} percent of a week of {plan}", whole(share.week));
+        Some(match saving {
+            _ if self.saves(mind, saving, clock) => format!("{used}, and I am saving usage already."),
+            Some(_) => {
+                format!("{used}, so if you want me to use less, choose Always save usage in my menu, under Usage.")
+            }
+            None => format!("{used}."),
+        })
+    }
+
+    fn plan_name(&self, mind: &str) -> String {
+        self.accounts.get(mind).map_or(format!("your {mind} plan"), |account| account.name.clone())
+    }
+
     /// Gives what is to be said, once for each account for which Eyeline saves by itself. None: its program does not know the plan, so
     /// what was known of an older one is over.
     pub fn learn_account(&mut self, account: Option<Account>, mind: &str, saving: Option<Saving>) -> Option<String> {
+        if self.accounts.get(mind) != account.as_ref() {
+            self.shares.remove(mind);
+        }
         let Some(account) = account else {
             self.accounts.remove(mind);
             self.save();
@@ -183,9 +229,41 @@ impl Usage {
         }
     }
 
+    fn current(&self, mind: &str, clock: Clock) -> Vec<&Window> {
+        let is_current = |window: &&Window| window.until.is_none() || goes_on(window.until, clock);
+        let mut plan: Vec<_> = self.plans.get(mind).into_iter().flatten().filter(is_current).collect();
+        // The week first: it is what runs out.
+        plan.sort_by_key(|window| std::cmp::Reverse(window.hours));
+        plan
+    }
+
+    /// How full the week is, for whoever only looks at the menu.
+    pub fn glance(&self, mind: &str, clock: Clock) -> String {
+        let week = self.current(mind, clock).into_iter().find(|window| window.hours == WEEK);
+        week.map_or(String::new(), |week| format!("{} % this week", whole(week.used)))
+    }
+
     /// For the person to read.
     pub fn lines(&self, mind: &str, clock: Clock) -> Vec<String> {
         let today = clock.day();
+        let plan = self.current(mind, clock);
+        let mut lines = if plan.is_empty() {
+            vec![format!("{mind} has not told how full your plan is")]
+        } else {
+            vec![capital(&format!("{}, with everything that uses it:", self.plan_name(mind)))]
+        };
+        lines.extend(plan.into_iter().map(|window| {
+            let time = if window.hours == WEEK { "This week".into() } else { format!("These {} hours", window.hours) };
+            let until = window.until.map_or(String::new(), |until| format!(", until {}", clock.spell(until)));
+            format!("{time}: {} % used{until}", whole(window.used))
+        }));
+        if let Some((_, share)) = self.shares.get(mind).filter(|(day, _)| *day == today) {
+            let text = |when: &str, percent: f64| {
+                let about = if percent < 1.0 { "less than 1".into() } else { format!("about {}", whole(percent)) };
+                format!("Only Eyeline, {when}: {about} % of a week")
+            };
+            lines.extend([text("today", share.today), text("in 7 days", share.week)]);
+        }
         let sum = |from: i64| {
             let days = self.days.range(from..=today).map(|(_, day)| day);
             days.fold((0, 0), |(all, alone), day| (all + day.all, alone + day.alone))
@@ -195,22 +273,19 @@ impl Usage {
             let alone = if alone > 0 { format!(", {alone} of them without {mind}") } else { String::new() };
             format!("{when}: {all} {orders}{alone}")
         };
-        let mut lines = vec![text("Today", sum(today)), text("In 7 days", sum(today - 6))];
-        let is_current = |window: &&Window| window.until.is_none() || goes_on(window.until, clock);
-        let mut plan = self.plans.get(mind).into_iter().flatten().filter(is_current).peekable();
-        if plan.peek().is_none() {
-            lines.push(format!("{mind} has not told how full your plan is"));
-            return lines;
-        }
-        let plan_name = self.accounts.get(mind).map_or(format!("Your {mind} plan"), |account| account.name.clone());
-        lines.push(format!("{plan_name}, with everything that uses it:"));
-        lines.extend(plan.map(|window| {
-            let time = if window.hours == WEEK { "This week".into() } else { format!("These {} hours", window.hours) };
-            let until = window.until.map_or(String::new(), |until| format!(", until {}", clock.spell(until)));
-            format!("{time}: {:.0} % used{until}", window.used)
-        }));
+        lines.extend([text("Today", sum(today)), text("In 7 days", sum(today - 6))]);
         lines
     }
+}
+
+/// `{:.0}` makes 22 of 22.5, and the eye on the Mac says 23.
+fn whole(percent: f64) -> f64 {
+    percent.round()
+}
+
+fn capital(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map_or(String::new(), |first| first.to_uppercase().chain(letters).collect())
 }
 
 /// Whether a window that ends then has not ended yet.
@@ -261,7 +336,7 @@ mod tests {
     #[test]
     fn says_how_many_orders_there_were_and_how_full_the_plan_is() {
         let mut usage = Usage::default();
-        let none = ["Today: 0 orders", "In 7 days: 0 orders", "Claude has not told how full your plan is"];
+        let none = ["Claude has not told how full your plan is", "Today: 0 orders", "In 7 days: 0 orders"];
         assert_eq!(usage.lines("Claude", NOON), none);
         usage.count(9, false, after(-8 * 24));
         usage.count(1, false, after(-24));
@@ -271,16 +346,106 @@ mod tests {
         assert_eq!(
             usage.lines("Claude", NOON),
             [
+                "Your Claude plan, with everything that uses it:",
+                "This week: 48 % used, until Friday 2:00 PM",
+                "These 5 hours: 62 % used, until 3:00 PM",
                 "Today: 81 orders, 30 of them without Claude",
                 "In 7 days: 82 orders, 30 of them without Claude",
-                "Your Claude plan, with everything that uses it:",
-                "These 5 hours: 62 % used, until 3:00 PM",
-                "This week: 48 % used, until Friday 2:00 PM",
             ]
         );
+        assert_eq!(usage.glance("Claude", NOON), "48 % this week");
         let later = usage.lines("Claude", after(4));
-        assert!(later.len() == 4 && later[3].starts_with("This week"), "the five hours are over");
-        assert_eq!(usage.lines("ChatGPT", NOON)[2], "ChatGPT has not told how full your plan is");
+        assert!(later.len() == 4 && later[1].starts_with("This week"), "the five hours are over");
+        assert_eq!(usage.lines("ChatGPT", NOON)[0], "ChatGPT has not told how full your plan is");
+        assert_eq!(usage.glance("ChatGPT", NOON), "");
+    }
+
+    #[test]
+    fn says_how_much_of_the_week_was_eyeline_itself() {
+        let mut usage = Usage::default();
+        usage.learn(vec![window(168, 22.4, 50)], "Antigravity", None, NOON);
+        assert_eq!(usage.lines("Antigravity", NOON).len(), 4, "nothing where it is not known");
+        let share = |today, week| Some(Share { today, week });
+        assert_eq!(usage.learn_share(share(0.4, 3.2), "Antigravity", None, NOON), None);
+        assert_eq!(
+            usage.lines("Antigravity", NOON)[1..4],
+            [
+                "This week: 22 % used, until Friday 2:00 PM",
+                "Only Eyeline, today: less than 1 % of a week",
+                "Only Eyeline, in 7 days: about 3 % of a week",
+            ]
+        );
+        assert!(
+            usage.lines("Antigravity", after(24)).iter().all(|line| !line.starts_with("Only Eyeline")),
+            "of yesterday"
+        );
+        assert!(usage.lines("Claude", NOON).iter().all(|line| !line.starts_with("Only Eyeline")));
+        usage.learn_share(None, "Antigravity", None, NOON);
+        assert_eq!(usage.lines("Antigravity", NOON).len(), 4);
+    }
+
+    /// Google tells the half percents too, and the eye on the Mac said 23 where this one said 22.
+    #[test]
+    fn a_half_percent_is_rounded_up_everywhere() {
+        let mut usage = Usage::default();
+        let said = usage.learn(vec![window(168, 22.5, 50), window(5, 62.5, 3)], "Claude", None, NOON).unwrap();
+        assert!(said.contains(" is 63 percent used"), "{said}");
+        usage.learn_share(Some(Share { today: 2.5, week: 4.5 }), "Claude", None, NOON);
+        let lines = usage.lines("Claude", NOON);
+        let has = |words: &str| lines.iter().any(|line| line.contains(words));
+        assert!(
+            has("week: 23 %") && has("hours: 63 %") && has("today: about 3 %") && has("days: about 5 %"),
+            "{lines:?}"
+        );
+        assert_eq!(usage.glance("Claude", NOON), "23 % this week");
+        let said = usage.learn_share(Some(Share { today: 2.5, week: 12.5 }), "Claude", None, NOON).unwrap();
+        assert!(said.contains("about 13 percent"), "{said}");
+    }
+
+    /// Its program is started anew with another account, and of that plan nobody knows how much a week holds. Then it tells nothing.
+    #[test]
+    fn what_eyeline_has_used_of_another_plan_is_not_shown() {
+        let mut usage = Usage::default();
+        let learns = |usage: &mut Usage, name: &str| {
+            usage.learn_account(Some(Account { name: name.into(), is_small: false }), "Antigravity", None);
+        };
+        let is_shown =
+            |usage: &Usage| usage.lines("Antigravity", NOON).iter().any(|line| line.starts_with("Only Eyeline"));
+        learns(&mut usage, "Google AI Pro");
+        usage.learn_share(Some(Share { today: 1.0, week: 3.0 }), "Antigravity", None, NOON);
+        learns(&mut usage, "Google AI Pro");
+        assert!(is_shown(&usage), "the same as before");
+        learns(&mut usage, "Google AI Ultra");
+        assert!(!is_shown(&usage));
+    }
+
+    #[test]
+    fn says_once_in_seven_days_that_eyeline_itself_has_used_much() {
+        let file = std::env::temp_dir().join(format!("eyeline-usage-much-{}.json", std::process::id()));
+        let mut usage = Usage::read(file.clone());
+        let pro = Account { name: "Google AI Pro".into(), is_small: false };
+        usage.learn_account(Some(pro), "Antigravity", Some(Saving::Automatic));
+        let much = |usage: &mut Usage, week, saving, clock| {
+            usage.learn_share(Some(Share { today: 1.0, week }), "Antigravity", saving, clock)
+        };
+        let automatic = Some(Saving::Automatic);
+        assert_eq!(much(&mut usage, 10.0, automatic, NOON), None);
+        assert_eq!(
+            much(&mut usage, 11.3, automatic, NOON).as_deref(),
+            Some(
+                "In the last 7 days I have used about 11 percent of a week of Google AI Pro, so if you want me to use less, choose \
+                 Always save usage in my menu, under Usage."
+            )
+        );
+        assert!(!usage.saves("Antigravity", automatic, NOON), "it never does that by itself");
+        let mut again = Usage::read(file.clone());
+        std::fs::remove_file(file).unwrap();
+        again.file = None;
+        assert_eq!(much(&mut again, 14.0, automatic, after(6 * 24)), None, "also after a new start");
+        let said = much(&mut again, 14.0, Some(Saving::Always), after(7 * 24)).expect("a week later");
+        assert!(said.ends_with("Google AI Pro, and I am saving usage already."), "{said}");
+        let said = much(&mut again, 12.0, None, after(15 * 24)).expect("there is nothing to save with");
+        assert!(said.ends_with("percent of a week of Google AI Pro."), "{said}");
     }
 
     #[test]
@@ -347,7 +512,7 @@ mod tests {
         let max = Account { name: "Claude Max".into(), is_small: false };
         assert_eq!(usage.learn_account(Some(max), "Claude", automatic), None);
         usage.learn(vec![window(5, 30.0, 3)], "ChatGPT", automatic, NOON);
-        assert_eq!(usage.lines("ChatGPT", NOON)[2], "ChatGPT Plus, with everything that uses it:");
+        assert_eq!(usage.lines("ChatGPT", NOON)[0], "ChatGPT Plus, with everything that uses it:");
         assert_eq!(usage.learn_account(None, "ChatGPT", automatic), None);
         assert!(!usage.saves("ChatGPT", automatic, NOON), "now they pay in another way");
     }
@@ -358,7 +523,7 @@ mod tests {
         let old = r#"{"days":{"20810":{"all":3,"alone":1}},"plans":{"Claude":[{"hours":5,"used":40,"until":null}]},"said":[]}"#;
         std::fs::write(&file, old).unwrap();
         let mut usage = Usage::read(file.clone());
-        assert_eq!(usage.lines("Claude", NOON)[0], "Today: 3 orders, 1 of them without Claude");
+        assert!(usage.lines("Claude", NOON).contains(&"Today: 3 orders, 1 of them without Claude".into()));
         let pro = Account { name: "Claude Pro".into(), is_small: true };
         usage.learn_account(Some(pro.clone()), "Claude", Some(Saving::Automatic));
         let mut again = Usage::read(file.clone());

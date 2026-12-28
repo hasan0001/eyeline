@@ -150,7 +150,8 @@ private func clicked(_ thing: Thing, _ app: String = "Finder", worked: Bool = tr
         for did in [
             [], [clicked(thing("Delete", id: 4))], [clicked(thing("Password", "field", id: 6))], [Handled("click", app: "Finder")], [Handled("type", app: "Finder")],
             [click, Handled("type", app: "Finder")], [clicked(invoices, worked: false)], [click, click], [click, clicked(dark), clicked(light)],
-            [click, clicked(dark, "Mail")], [clicked(invoices, "1Password")], [Handled("key", app: "Finder", key: "w", modifiers: ["meta"])],
+            [click, clicked(dark, "Mail")], [clicked(invoices, "1Password")], [clicked(invoices, "Passwörter")],
+            [clicked(invoices, "Schlüsselbundverwaltung")], [Handled("key", app: "Finder", key: "w", modifiers: ["meta"])],
             [Handled("key", app: "Finder", key: "enter")], [Handled("key", app: "Finder", key: "a")], [Handled("open", app: "Finder"), click],
         ] {
             await bar.teach(bills, did)

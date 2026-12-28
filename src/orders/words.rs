@@ -127,7 +127,7 @@ const LEAD_INS: &[&str] = &[
     "okay", "ok", "hey", "please", "eyeline", "claude", "codex", "now", "just", "um", "uh", "so", "alright", "well", "yes", "yeah",
     "and", "then", "also", "first", "quickly", "can you", "could you", "would you", "will you", "i want you to", "i need you to",
     "i would like you to", "id like you to", "go ahead and", "lets", "go ahead", "go and", "can we", "could we", "kindly", "oh", "hi",
-    "hello", "all right",
+    "hello", "all right", "yo", "i needed to", "i needed you to",
 ];
 #[rustfmt::skip]
 const TAILS: &[&str] = &[
@@ -136,7 +136,7 @@ const TAILS: &[&str] = &[
     "if you dont mind", "will you", "would you", "can you", "could you", "um", "uh", "eyeline", "claude", "codex",
 ];
 /// Somebody thinks, and says nothing.
-const HESITATES: &[&str] = &["um", "uh", "uhm", "umm", "uhh", "erm", "ehm", "hmm"];
+pub const HESITATES: &[&str] = &["um", "uh", "uhm", "umm", "uhh", "erm", "ehm", "hmm"];
 pub const LINKS: &[&str] = &["and", "then", "also"];
 pub const ARTICLES: &[&str] = &["the", "my", "a", "an", "our"];
 

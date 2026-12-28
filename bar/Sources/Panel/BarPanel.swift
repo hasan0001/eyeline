@@ -294,7 +294,8 @@ import SwiftUI
     /// How much they have used it, how full their plan is, and what makes it less.
     private func usage() -> NSMenuItem {
         let state = model.state, list = NSMenu()
-        let item = NSMenuItem(title: "Usage", action: nil, keyEquivalent: "")
+        let week = state.usage.glance(state.mind)
+        let item = NSMenuItem(title: week.isEmpty ? "Usage" : "Usage: \(week)", action: nil, keyEquivalent: "")
         // Only to be read, but not grey like something that is switched off.
         func add(_ line: String) {
             let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")

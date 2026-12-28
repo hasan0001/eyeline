@@ -49,6 +49,9 @@ let sea = Data([1]), hill = Data([2])
     /// It can begin before a sentence is over.
     var canHold = false
     var isHolding = false, releases = 0
+    /// Whether what does no harm may go out before the end of the sentence.
+    var letsHarmless: [Bool] = []
+    func letHarmlessOut(_ on: Bool) { letsHarmless.append(on) }
     func hold() -> Bool {
         isHolding = canHold
         return canHold
@@ -62,8 +65,14 @@ let sea = Data([1]), hill = Data([2])
         isRunning = true
         if let refusal { onThought?(.failed(refusal)) }
     }
-    func tell(_ message: Message) { told.append(message) }
+    var onTold: (() -> Void)?
+    func tell(_ message: Message) {
+        told.append(message)
+        onTold?()
+    }
     func answer(id: String, allow: Bool) { answers.append("\(id) \(allow)") }
+    var forgets = 0
+    func forget() { forgets += 1 }
     func interrupt() {
         interrupts += 1
         isHolding = false
@@ -117,17 +126,28 @@ let sea = Data([1]), hill = Data([2])
     var did: [Deed] = [], looks = 0
     var staysReady = false, timesReady = 0
     var onAct: ((Deed) -> Void)?
-    /// What the AI did, as the engine would tell it.
-    var used: [Handled] = []
-    func handled(within: Duration) async -> [Handled]? { used }
+    /// What the AI did, as the engine would tell it, how long it takes to tell that, and for which time it was asked last.
+    var used: [Handled] = [], usedDelay = Duration.zero, usedWithin: Duration?
+    func handled(within: Duration) async -> [Handled]? {
+        usedWithin = within
+        if usedDelay > .zero { try? await Task.sleep(for: usedDelay) }
+        return used
+    }
     func getReady() { timesReady += 1 }
     /// Stops, lifts and what was done, in their order.
     var order: [String] = []
     func halt(_ what: Halt) { order.append("halt \(what)") }
-    func lift() async -> Bool {
-        order.append("lift")
-        return true
+    var liftDelay = Duration.zero, lifts = true
+    func lift() async -> Bool { await lift("lift") }
+    func breakOff() async -> Bool { await lift("break off") }
+    private func lift(_ what: String) async -> Bool {
+        order.append(what)
+        if liftDelay > .zero { try? await Task.sleep(for: liftDelay) }
+        return lifts
     }
+    /// How often the engine was told that they speak.
+    var speaks = 0
+    func theySpeak() { speaks += 1 }
     func look() async -> Things? {
         looks += 1
         try? await Task.sleep(for: lookDelay)
@@ -155,6 +175,12 @@ let sea = Data([1]), hill = Data([2])
         if answerDelay > .zero { try? await Task.sleep(for: answerDelay) }
         return isOld ? nil : answer
     }
+    /// The first step of what they are still saying, by the words so far.
+    var clear: [String: Order] = [:], askedMeanwhile: [String] = []
+    func clearStep(of text: String) async -> Order? {
+        askedMeanwhile.append(text)
+        return clear[text]
+    }
     func learn(_ text: String, reply: String) { lessons.append("\(text) -> \(reply)") }
     func wrong(all: Bool) { lessons.append(all ? "forget all" : "wrong") }
     func act(_ deed: Deed, in app: String?) async -> Outcome {
@@ -162,7 +188,8 @@ let sea = Data([1]), hill = Data([2])
         order.append("act")
         onAct?(deed)
         try? await Task.sleep(for: delay)
-        return outcome
+        // Nobody waits for it any more, so the engine has left it.
+        return Task.isCancelled ? .failed("Eyeline does not answer.") : outcome
     }
 }
 
@@ -173,12 +200,15 @@ let sea = Data([1]), hill = Data([2])
 
     init(habits: URL? = nil, usage: URL? = nil) async {
         talk = Conversation(ears: ears, voice: voice, mind: mind, screen: screen, hands: hands, habits: habits, usage: usage, name: "Claude")
+        talk.speaksFor = .milliseconds(30)
         talk.begin()
         await rest()
         mind.onThought?(.ready)
     }
 
     func rest() async { try? await Task.sleep(for: .milliseconds(20)) }
+    /// At most 1.5 seconds. For what a busy Mac does not do within a rest.
+    func until(_ isSo: () -> Bool) async { for _ in 0..<150 where !isSo() { try? await Task.sleep(for: .milliseconds(10)) } }
     func lookAtTheQuestion() async { try? await Task.sleep(for: .milliseconds(750)) }
     func hear(_ heard: Heard...) async {
         heard.forEach { ears.onHeard?($0) }

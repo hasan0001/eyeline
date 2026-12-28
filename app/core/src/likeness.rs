@@ -1,21 +1,6 @@
 //! Whether what was heard is the name of something. People say "in box", the button says "Inbox".
 
-use crate::words::is_of_a_word;
-use unicode_normalization::UnicodeNormalization;
-
-/// Only letters and numbers, in small words: "Reply All…" is ["reply", "all"], "Clip 2" is ["clip", "2"].
-pub fn plain(text: &str) -> Vec<String> {
-    let bare: String = text.nfd().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).nfc().collect();
-    let bare = bare.to_lowercase().replace(['\'', '’'], "").replace('&', " and ");
-    let words = bare.split(|c| !is_of_a_word(c)).filter(|word| !word.is_empty());
-    words.map(|word| digit(word).unwrap_or(word).to_string()).collect()
-}
-
-fn digit(word: &str) -> Option<&'static str> {
-    const NAMES: [&str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
-    const DIGITS: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
-    NAMES.iter().position(|name| *name == word).map(|i| DIGITS[i])
-}
+pub use parts::plain;
 
 pub fn is_same(heard: &[impl AsRef<str>], name: &[impl AsRef<str>]) -> bool {
     !heard.is_empty() && joined(heard) == joined(name)

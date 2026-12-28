@@ -12,8 +12,15 @@ struct Turns {
     private var isClear = false
 
     var isStale: Bool { !stale.isEmpty || isOwnStale }
+    /// There is an answer that can end.
+    var areThere: Bool { isRunning || !open.isEmpty || isStale }
+    /// Nobody has said anything, and what it answers was ready in the background.
+    var areItsOwn: Bool { open.isEmpty }
     /// Nothing that an interruption could hit.
     var areOver: Bool { isClear && open.isEmpty && !isRunning && !isStale }
+
+    /// It says that it has got a message, as soon as it has.
+    var areTold: Bool { isClear }
 
     mutating func tell(_ message: String) { open.insert(message) }
 

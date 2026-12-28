@@ -193,13 +193,16 @@ fn its_own_voice_is_no_command() {
 
 #[test]
 fn a_password_app_is_left_to_the_person() {
-    let mut bar = Bar::new();
-    bar.set().front = Some(text("com.1password.1password"));
-    bar.pause("Copy that");
-    assert!(bar.outside().did.is_empty());
-    bar.said("Copy that.");
-    bar.pause("Open Notes");
-    assert_eq!(bar.outside().did, [open_app("Notes")]);
+    // Also one that is called otherwise in their language.
+    for front in ["com.1password.1password", "Passwörter"] {
+        let mut bar = Bar::new();
+        bar.set().front = Some(text(front));
+        bar.pause("Copy that");
+        assert!(bar.outside().did.is_empty(), "{front}");
+        bar.said("Copy that.");
+        bar.pause("Open Notes");
+        assert_eq!(bar.outside().did, [open_app("Notes")], "{front}");
+    }
 }
 
 #[test]

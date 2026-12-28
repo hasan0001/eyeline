@@ -1,8 +1,8 @@
 # The floating bar
 
 A small orb with an eye that stays on top of the screen (macOS 26 and later). It listens all the time while its
-microphone is on, sends what you say together with a picture of the screen to the AI harness you already use, says the
-answer aloud and can act on the screen through eyeline's connector.
+microphone is on, sends what you say to the AI harness you already use, with a picture of the screen when the words seem to
+need one, says the answer aloud and can act on the screen through eyeline's connector.
 
 | Target | What it holds |
 |---|---|
@@ -48,6 +48,9 @@ leaves all windows of this program out of the pictures that the AI gets.
   Moondream and built for Core ML by FluidInference, under CC BY 4.0. The whole turn is read again every 0.6 seconds and in every
   breath, which takes 40 ms; words that people often say to Eyeline and the names of apps count a little more (`Hints.swift`).
   The model leaves the memory after five minutes of silence. Without it, or until it is ready, Apple's recogniser listens.
+- **Whose voice it is** it finds out from the first sentences that were for it, six at least (`FirstVoice.swift`), says so once, and
+  then listens only to that person. The numbers that describe the voice are in `my-voice.json` and `my-voice-live.json`
+  (`Owner.swift`). It needs the model in the folder `who` for that.
 - **What was said** is tidied (`Tidy.swift`: "uh", words said twice), then names are written their way (`Names.swift`).
 - **It speaks** with Phonon by Gradium, under Apache 2.0. `../voice` is a program of its own that gets sentences and gives sound,
   the first of it after 20 ms. It ends after a minute without a sentence. Without it, or when it fails, a voice of macOS speaks.
@@ -84,9 +87,10 @@ from words that mean something else each time ("that", "next", "today"), from qu
 "no" or an "undo" forgets it. It is all in `~/.eyeline/habits.json`, readable only by the person, and gone with "Forget what you have
 learnt" in the menu. What the AI used comes from the engine (`GET /done`), so it is the same for every AI.
 
-What neither the reflexes nor the habits know, the engine is asked for (`POST /order`): it has orders of its own, and learns longer ones
-from the steps of the AI. `Reactions.swift` asks in the pause and carries out what comes back. The AI gets the sentence as before when
-the engine does not know it, and begins to think without the answer when that takes longer than 80 ms. An older engine is not asked.
+What neither the reflexes nor the habits know, the engine is asked for (`POST /order`): it has orders of its own, and learns
+longer ones from the steps of the AI. `Reactions.swift` asks in the pause, and while they still speak for a first step that is
+clear by then, and carries out what comes back. The AI gets the sentence as before when the engine does not know it, and begins to
+think without the answer when that takes longer than 80 ms. An older engine is not asked.
 
 ## After an installation
 

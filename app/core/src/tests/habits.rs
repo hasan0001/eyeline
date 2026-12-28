@@ -275,6 +275,8 @@ fn nothing_is_learnt_from_what_is_more_than_a_click_or_two() {
         vec![click(), clicked(dark()), clicked(sort())],
         vec![click(), elsewhere("Mail", clicked(dark()))],
         vec![elsewhere("1Password", click())],
+        vec![elsewhere("Passwörter", click())],
+        vec![elsewhere("Schlüsselbundverwaltung", click())],
         vec![pressed("w", &["meta"])],
         vec![pressed("f4", &["alt"])],
         vec![pressed("enter", &[])],
@@ -290,6 +292,26 @@ fn nothing_is_learnt_from_what_is_more_than_a_click_or_two() {
     bar.teach_so(BILLS, vec![click()], "Clicking", "Sorry, I could not find it.");
     bar.go_on();
     assert!(!bar.has_learnt());
+}
+
+/// The connector, the engine and the eye of the Mac have the same list, each in its own program.
+#[test]
+fn all_know_the_same_apps_for_passwords() {
+    let list = |source: &str, begins: &str| {
+        let (_, behind) = source.split_once(begins).unwrap_or_else(|| panic!("{begins}"));
+        let lines = behind.split_once("]").unwrap().0.lines().filter(|line| !line.trim_start().starts_with("//"));
+        let names: Vec<String> = lines.flat_map(|line| line.split('"').skip(1).step_by(2)).map(String::from).collect();
+        assert!(names.len() > 60, "{names:?}");
+        names
+    };
+    let connector = list(include_str!("../../../../src/mcp/tools.rs"), "const VAULTS: &[&str] = &[");
+    for (source, begins) in [
+        (include_str!("../../../../src/orders/routines.rs"), "const VAULTS: &[&str] = &["),
+        (include_str!("../habits.rs"), "const VAULTS: &[&str] = &["),
+        (include_str!("../../../../bar/Sources/BarCore/Habits.swift"), "private static let vaults = ["),
+    ] {
+        assert_eq!(list(source, begins), connector);
+    }
 }
 
 #[test]

@@ -5,6 +5,7 @@
 set -euo pipefail
 FOLDER=$1 RUNTIME=$2 TARGET=$3
 cd "$(dirname "$0")/.."
+. packaging/only.sh
 VOICE="${EYELINE_VOICE:-$HOME/Library/Application Support/Eyeline/voice/phonon}"
 EARS="${EYELINE_EARS:-models/ears-new}"
 WHO="${EYELINE_WHO:-models/who}"
@@ -25,5 +26,8 @@ cp packaging/voice/README.md "$SOUND/voice/"
 copy "$WHO" "$SOUND/who"
 copy "$FACE" "$SOUND/face"
 for file in models/runtime/"$RUNTIME"/*onnxruntime*; do cp "$file" "$SOUND/"; done
-find "$FOLDER" -name .DS_Store -delete
+known='(ears|voice|who|face)/(README\.md|LICENSE)|ears/(vocab\.txt|(encoder-model|decoder_joint-model)\.int8\.(ort|onnx))'
+known+="|voice/(config\.json|tokenizer\.json|model\.q8\.gguf|$VOICES)|who/round\.ort|face/(find|marks)\.onnx"
+known+='|(lib)?onnxruntime(_providers_shared)?\.(dll|so(\.[0-9.]+)?)'
+only "$SOUND" "$known"
 python3 -I packaging/licenses.py "$SOUND" "$TARGET" > "$FOLDER/LICENSES.txt"

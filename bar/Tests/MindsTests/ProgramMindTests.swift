@@ -66,13 +66,13 @@ import Testing
 
     @Test func savesUsageWhereASmallModelIsKnown() async throws {
         let branches = Self.canWait.replacing(
-            #"say '"ready"'"#, with: #"say '{"account":{"name":"Google AI Pro","is_small":false}}' '"ready"' '{"account":null}'"#)
+            #"say '"ready"'"#, with: #"say '{"account":{"name":"Google AI Pro","is_small":false}}' '{"share":{"today":0,"week":2.5}}' '{"share":null}' '"ready"' '{"account":null}'"#)
         let google = try StandIn(branches, provider: "antigravity")
         #expect(google.mind.canSaveUsage)
         google.mind.savesUsage = true
         google.mind.start()
         try await google.until(.account(nil))
-        #expect(google.thoughts == [.account(Account(name: "Google AI Pro", isSmall: false)), .ready, .account(nil)])
+        #expect(google.thoughts == [.account(Account(name: "Google AI Pro", isSmall: false)), .share(Share(today: 0, week: 2.5)), .share(nil), .ready, .account(nil)])
         google.mind.tell(Message(text: "hello"))
         try await google.until(.done)
         #expect(!google.mind.hold(), "half a sentence costs as much as a whole one")
@@ -111,6 +111,45 @@ import Testing
         let tidy = mind.folder.appending(path: "tidy").path
         for _ in 0..<300 where !FileManager.default.fileExists(atPath: tidy) { try await Task.sleep(for: .milliseconds(10)) }
         #expect(FileManager.default.fileExists(atPath: tidy))
+    }
+
+    /// The order is done and they know it, though the AI still looks. What comes of that must not end the next answer.
+    @Test func whoeverSpeaksWhenItIsDoneHearsNothingMoreOfThat() async throws {
+        let mind = try StandIn(
+            #"""
+            '"start"') say '"ready"' ;;
+            '"hold"') say '{"holds":false}' ;;
+            *'"tell"'*) if [ -e told ]; then (sleep 0.1; say '{"saying":"Hello."}' '"done"') & else touch told; say '{"saying":"Sent."}' '"settled"'; sleep 0.3; say '"done"'; fi ;;
+            """#)
+        // They speak at that moment. On a busy Mac the old answer would be over before the test has looked.
+        let think = mind.mind.onThought
+        mind.mind.onThought = { [mind = mind.mind] in
+            think?($0)
+            if $0 == .settled { mind.tell(Message(text: "say hello")) }
+        }
+        mind.mind.start()
+        mind.mind.tell(Message(text: "send it"))
+        try await mind.until(.saying("Hello."))
+        try await mind.pause()
+        #expect(mind.thoughts == [.ready, .saying("Sent."), .settled, .saying("Hello."), .done])
+    }
+
+    /// The old answer ends while the next message is on its way: `eyeline-mind` has read what comes before that message, and not yet
+    /// the message, which can hold a large picture.
+    @Test func theEndOfWhatWasDoneIsNotTheEndOfTheNextAnswer() async throws {
+        let mind = try StandIn(
+            #"""
+            '"start"') say '"ready"' ;;
+            '"hold"') say '{"holds":false}'; [ -e over ] || { [ -e told ] && touch over && say '"done"'; } ;;
+            *'"tell"'*) if [ -e told ]; then [ -e over ] || { touch over; say '"done"'; }; (sleep 0.2; say '{"saying":"Hello."}' '"done"') & else touch told; say '{"saying":"Sent."}' '"settled"'; fi ;;
+            """#)
+        mind.mind.start()
+        mind.mind.tell(Message(text: "send it"))
+        try await mind.until(.settled)
+        mind.mind.tell(Message(text: "say hello"))
+        try await mind.until(.saying("Hello."))
+        try await mind.pause()
+        #expect(mind.thoughts == [.ready, .saying("Sent."), .settled, .saying("Hello."), .done])
     }
 
     /// It says that its hands can wait as soon as it has been told something once.
@@ -214,6 +253,56 @@ import Testing
         mind.mind.start()
         try await mind.until(.ready)
         #expect(mind.starts == 1)
+    }
+
+    /// Something was done for the beginning of a sentence. From then on it is at work, and its hands wait like in the middle of that.
+    @Test(arguments: [true, false]) func whatDoesNoHarmGoesOutInThePause(goesOn: Bool) async throws {
+        let mind = try StandIn(
+            #"""
+            '"start"') say '"ready"' ;;
+            '"hold"') say '{"holds":true}' ;;
+            '{"harmless":true}') say '"went_out"' ;;
+            """#)
+        mind.mind.start()
+        try await mind.until(.ready)
+        mind.mind.letHarmlessOut(true)
+        _ = mind.mind.hold()
+        try await mind.pause()
+        #expect(mind.mind.hold())
+        mind.mind.tell(Message(text: "open it"))
+        try await mind.pause()
+        mind.mind.letHarmlessOut(true)
+        try await mind.until(.wentOut)
+        let begins = ["start", "hold", "release", "hold", "tell open it", "harmless 1"]
+        if goesOn {
+            mind.mind.letHandsWait(true)
+            mind.mind.tell(Message(text: "open it and write"))
+            mind.mind.letHandsWait(false)
+            try await mind.untilOrders(begins + ["wait", "tell open it and write", "release"])
+        } else {
+            mind.mind.release()
+            mind.mind.release()
+            try await mind.untilOrders(begins + ["release"])
+        }
+    }
+
+    /// It has begun with a sentence in a pause, and that failed. Else the hands of its program would wait for ever.
+    @Test func afterAFailureItsHandsNoLongerWait() async throws {
+        let mind = try StandIn(
+            #"""
+            '"start"') say '"ready"' ;;
+            '"hold"') say '{"holds":true}' ;;
+            *'"tell"'*) say '{"failed":"No connection."}' ;;
+            """#)
+        mind.mind.start()
+        try await mind.until(.ready)
+        #expect(!mind.mind.hold(), "it does not know yet")
+        try await mind.pause()
+        #expect(mind.mind.hold())
+        mind.mind.tell(Message(text: "delete it"))
+        try await mind.until(.failed("No connection."))
+        mind.mind.release()
+        try await mind.untilOrders(["start", "hold", "release", "hold", "tell delete it", "release"])
     }
 
     @Test func oneClickSignsInAndThenItStarts() async throws {

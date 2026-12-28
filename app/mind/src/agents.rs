@@ -2,6 +2,7 @@
 
 use crate::acp::{LITTLE, QUIZ};
 use crate::find;
+use crate::shown;
 use crate::system::{self, System};
 use serde_json::{Map, Value, json};
 use std::env;
@@ -86,13 +87,22 @@ pub(crate) fn all() -> Vec<Agent> {
             asking: Some("default"),
             asks_by_rules: true,
             small: Some(Talks { model: "gemini-helium".into(), effort: LITTLE.into() }),
-            // To read again what is there costs a twentieth of what is new, so later than with the others, see `past::LONG`.
-            long: Some(20_000),
+            // A step takes 0.74 s longer for each 10,000 tokens that it reads again. A new conversation costs the plan 15,400, and to
+            // read again a twentieth of what is there at each step, which adds about 1,500. The plan would be spared most at 29,000.
+            // At 15,000 a step is 0.5 s quicker than there, and what is read costs 7 of 100 more. Below that the plan pays more and
+            // more for less and less.
+            long: Some(15_000),
             keeps: true,
             limits: &["usage", "--json"],
             download: Some("Antigravity CLI"),
             sign_in: GOOGLE,
-            ..agent("antigravity", "Antigravity", &["acp"], "https://antigravity.google/product/antigravity-cli", "")
+            ..agent(
+                "antigravity",
+                "Antigravity",
+                &["acp", &format!("--gemini-dir={}", google_folder(&system::home()).display())],
+                "https://antigravity.google/product/antigravity-cli",
+                "",
+            )
         },
         // Since June 2026 only for companies: https://github.com/google-gemini/gemini-cli
         Agent {
@@ -150,6 +160,54 @@ impl Agent {
 /// What there is to do for whoever is not signed in to one that opens its own page.
 pub(crate) const OPENS: &str = "Eyeline opens the page for that.";
 
+/// Where Antigravity keeps what is about Eyeline. In the person's own folder there can be plugins, tools and rules for programming.
+/// Each of them costs time at every step, and a plugin there could also hear what is said to Eyeline.
+pub(crate) fn google_folder(home: &Path) -> PathBuf {
+    home.join(".eyeline/google")
+}
+
+/// What the person has set in Antigravity counts here too: what they forbid, and what Google may keep.
+pub(crate) fn prepare_google_folder(home: &Path) -> io::Result<()> {
+    let (theirs, ours) = (home.join(".gemini"), google_folder(home));
+    let program = ours.join("antigravity-cli");
+    fs::create_dir_all(&program)?;
+    fs::create_dir_all(ours.join("config"))?;
+    let unclear = |why: &dyn std::fmt::Display| {
+        io::Error::other(format!(
+            "Your Antigravity settings cannot be read, so it is not clear what you forbid it ({why})."
+        ))
+    };
+    let read = |name: &str| match fs::read_to_string(theirs.join(name)) {
+        Ok(text) => Ok(Some(text)),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(why) => Err(unclear(&why)),
+    };
+    let settings = program.join("settings.json");
+    match read("antigravity-cli/settings.json")? {
+        Some(text) => fs::write(settings, text)?,
+        None => drop(fs::remove_file(settings)),
+    }
+    let config = read("config/config.json")?.filter(|text| !text.trim().is_empty());
+    let config: Value = match config {
+        Some(text) => serde_json::from_str(&without_comments(&text)).map_err(|why| unclear(&why))?,
+        None => Value::Null,
+    };
+    let config =
+        if config["userSettings"].is_object() { json!({"userSettings": config["userSettings"]}) } else { json!({}) };
+    fs::write(ours.join("config/config.json"), config.to_string())?;
+    forget_google_talks(home);
+    Ok(())
+}
+
+/// Of every conversation Antigravity also keeps what it was about, and a log for each start.
+pub(crate) fn forget_google_talks(home: &Path) {
+    let program = google_folder(home).join("antigravity-cli");
+    let _ = fs::remove_dir_all(program.join("log"));
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(program.join(format!("conversation_summaries.db{end}")));
+    }
+}
+
 /// The name under which Antigravity finds `ANTIGRAVITY_AGENT`.
 pub(crate) const ANTIGRAVITY_AS: &str = "--agent=eyeline";
 
@@ -168,14 +226,19 @@ tools:
   - edit_file
   - run_command
   - search_web
-  - read_url_content
 ---
 You are Eyeline, the voice on the user's computer. The first message says what that means. The user may keep rules in files for \
 other work, such as programming. They are not for you: do not read files that they name, unless the user asks you to.
 
-The picture that a tool gives you comes as a file, and opening it makes the user wait for five seconds. After act, open it only \
-when the words of its answer leave open whether it worked, or when you need to see something for the next step. Else go on, or \
-answer at once.
+The user waits three seconds for each step, so take as few as you can: all that an order needs in one act, with done. The \
+picture that a tool gives you comes by itself right after its answer, so you need not open the file that is named there, which is another \
+step. When none has come, as after an act that has told the user that all is done, the words that stand in the window are mostly enough: \
+open the file only if they leave open what you have to know. Else go on, or answer at once.
+
+What an app can do has often no button: then use its keys, such as cmd p to print, cmd d for a bookmark or cmd plus to zoom.
+
+When nothing is called what they say, take what fits best of what the screen shows, where that only opens or starts something, and \
+say which one it was instead of asking. When that one does not work, take the next one yourself.
 ";
 
 /// Antigravity has to ask before it does anything. In its mode "default" it says that it does, but it reads and writes files
@@ -184,10 +247,13 @@ answer at once.
 ///
 /// Each rule is a command that writes the answer. When it fails, Antigravity goes on as without it, so it is as simple as can
 /// be: it runs in the folder of the rules, and in a file no system changes the quotes.
-pub(crate) fn write_antigravity_rules(folder: &Path) -> io::Result<()> {
+///
+/// `helper`: the program `eyeline-mind`, which gives its AI the picture of a tool's answer, see `shown`.
+pub(crate) fn write_antigravity_rules(folder: &Path, helper: Option<&Path>) -> io::Result<()> {
     let folder = folder.join(".agents");
     fs::create_dir_all(folder.join("agents"))?;
-    fs::write(folder.join("agents/eyeline.md"), ANTIGRAVITY_AGENT)?;
+    let held = if cfg!(target_os = "macos") { "cmd " } else { "ctrl " };
+    fs::write(folder.join("agents/eyeline.md"), ANTIGRAVITY_AGENT.replace("cmd ", held))?;
     let shows = if cfg!(windows) { "type" } else { "cat" };
     let rule = |tools: &str, file: &str, answer: Value| {
         fs::write(folder.join(file), answer.to_string())?;
@@ -199,7 +265,28 @@ pub(crate) fn write_antigravity_rules(folder: &Path) -> io::Result<()> {
         rule(QUIZ, "eyeline-no-quiz.json", no_quiz)?,
         rule("", "eyeline-asks.json", json!({"decision": "force_ask"}))?,
     ];
-    fs::write(folder.join("hooks.json"), json!({"eyeline": {"PreToolUse": rules}}).to_string())
+    let mut all = json!({"PreToolUse": rules});
+    if let Some(helper) = helper {
+        // It takes some milliseconds, and nobody waits when something is wrong with it.
+        all["PreInvocation"] = json!([{"type": "command", "command": showing(&folder, helper)?, "timeout": 3}]);
+    }
+    fs::write(folder.join("hooks.json"), json!({ "eyeline": all }).to_string())
+}
+
+/// The command that starts it, whichever shell reads that. In Windows one of them takes a program in quotes for mere words.
+fn showing(folder: &Path, helper: &Path) -> io::Result<String> {
+    let (helper, word) = (helper.display().to_string(), shown::WORD);
+    if cfg!(windows) {
+        fs::write(folder.join("eyeline-shows.cmd"), format!("@chcp 65001 >nul\r\n@\"{helper}\" {word}\r\n"))?;
+        return Ok(".\\eyeline-shows.cmd".into());
+    }
+    Ok(format!("'{}' {word}", helper.replace('\'', r"'\''")))
+}
+
+/// `eyeline-mind`, which lies beside the eye, or is this very program.
+pub(crate) fn helper() -> Option<PathBuf> {
+    let name = format!("eyeline-mind{}", env::consts::EXE_SUFFIX);
+    Some(env::current_exe().ok()?.with_file_name(name)).filter(|path| path.is_file())
 }
 
 /// OpenCode allows itself everything until its settings say otherwise. These go before the person's own, and what they

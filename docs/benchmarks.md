@@ -1,5 +1,8 @@
 # eyeline benchmarks
 
+**All of this was measured before version 1.1, and nobody has measured it again.** Since then the program file has grown to about
+45 MB, because two small models are in it. They need up to 80 MB of memory more while somebody talks to the eye.
+
 All numbers from one machine: Apple M4 Mac mini, 10 cores, 24 GB, macOS 27.3,
 one 1920x1080 display, measured 2026-12-21 while the machine was in
 normal use (load average 2 to 5). CPU is percent of ONE core, so 1% here is 0.1% of
@@ -26,7 +29,7 @@ percent of one core.
 - The pictures a second follow the screen: a still screen sends almost none. CPU follows
   it too, which is why three viewers can cost less than one did a minute earlier.
 - First picture through the connector, with the engine not running yet: 0.44 s.
-- Program file: 1.64 MB.
+- Program file at that time: 1.64 MB.
 
 ## Engine, end to end (bench/bench.py, 30 s per scenario)
 
@@ -44,7 +47,7 @@ the review fixes) on a busier one, so run 2 is the realistic number.
 
 - RSS trend over the soaks: +0.17 and +0.52 MB per minute, inside the noise. No growth.
 - Fresh encode latency (resize plus JPEG, cache miss): p50 3.6 ms, max 4.3 ms, 15 requests.
-- Binary: 1.24 MB, no runtime.
+- Binary at that time: 1.24 MB, no runtime.
 
 **What limits these numbers.** The frame columns show the screen's change rate
 was the limiter: the 10 fps row got 12 and 48 frames in 30 s because the screen

@@ -6,8 +6,8 @@ pub(crate) mod words;
 use crate::apps::{Apps, Match};
 use crate::hands::{Deed, Folder, Thing, Things};
 use crate::likeness::{is_near, is_same, plain, sounds_same};
-use crate::risky::{is_risky, may_be_ordered, sends};
 use crate::system::System;
+use parts::risky::{is_risky, may_be_ordered, sends};
 use std::collections::HashMap;
 use words::{Shortcut, Word, starts};
 

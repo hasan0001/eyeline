@@ -76,7 +76,7 @@ impl Desk {
     /// The one action went this way, and the apps received this. The owner's pointer and app are where they were.
     fn does(&self, body: Json, result: How, got: &[&str]) {
         let did = self.act(body.clone());
-        assert_eq!(did, Ok(vec![Outcome { by: By::Background, result }]), "{body}");
+        assert_eq!(did, Ok(vec![Outcome::of(By::Background, result)]), "{body}");
         assert_eq!(change(|now| std::mem::take(&mut now.got)), got, "{body}");
         self.owner_is_undisturbed();
     }
@@ -99,7 +99,7 @@ impl Desk {
         self.refuses(body.clone(), because);
         body.as_object_mut().unwrap().remove("mode");
         let did = self.act(body.clone()).unwrap();
-        assert_eq!(did, [Outcome { by: By::Mouse, result: How::Sent }], "{body}");
+        assert_eq!(did, [Outcome::of(By::Mouse, How::Sent)], "{body}");
         change(|now| now.got.clear());
         self.owner_is_undisturbed();
     }
@@ -215,7 +215,7 @@ fn the_media_key_goes_to_whatever_plays_and_needs_no_app_and_no_still_hands() {
 fn text_goes_into_the_field_that_was_clicked_and_lines_end_with_a_key() {
     let desk = desk(vec![field("To", 100), field("Subject", 200)]);
     let did = desk.act(json!([at(210, 110), {"type": "type", "text": "Caf\u{e9} \u{1F600}"}])).unwrap();
-    assert_eq!(did, [Outcome { by: By::Background, result: How::Done }; 2]);
+    assert_eq!(did, vec![Outcome::of(By::Background, How::Done); 2]);
     change(|now| assert_eq!(now.got[1], "Mail got AXSelectedText=\"Caf\u{e9} \u{1F600}\" in \"To\""));
     change(|now| {
         now.got.clear();
@@ -434,7 +434,7 @@ fn text_with_a_place_goes_where_it_is_clicked_and_counts_as_one_action() {
     // It names no app, so the one at that place is meant.
     let mut mouse = place;
     mouse["mode"] = "mouse".into();
-    assert_eq!(desk.act(mouse).unwrap(), [Outcome { by: By::Mouse, result: How::Sent }]);
+    assert_eq!(desk.act(mouse).unwrap(), [Outcome::of(By::Mouse, How::Sent)]);
     change(|now| assert_eq!(now.got, ["Mail got Left press 1", "Mail got Left release 1", "Mail got \"ab\""]));
 }
 
@@ -536,7 +536,13 @@ fn a_number_from_the_list_clicks_that_control_until_it_is_gone_or_another() {
     change(|now| now.parts[2].facts.label = "Buy now".into());
     desk.refuses(click(first[0].0), "another one by now");
     change(|now| now.parts[3].gone = true);
-    desk.refuses(click(first[1].0), "no longer there");
+    // The AI hears what is there instead, and need not ask for it in a step of its own.
+    desk.refuses(
+        click(first[1].0),
+        "STOPPED: that control is no longer there, so nothing was done; look again. Mail shows button \"Buy now\".",
+    );
+    let gone = desk.input.elements.find(first[1].0).err().unwrap();
+    assert!(gone.look, "and gets the picture");
     desk.refuses(click(99), "not known");
 }
 
@@ -587,6 +593,287 @@ fn what_a_step_names_may_still_appear_after_the_step_before_it() {
     assert!(why.contains("STOPPED: Mail shows no control called \"Save\". It shows button \"New\"."), "{why}");
     let why = desk.act(json!([click("New"), click("Save")])).unwrap_err();
     assert!(why.contains("shows no control called"), "{why}");
+}
+
+/// So long after now this happens on the desktop. Gives the moment at which it did.
+fn later(after: u64, f: impl FnOnce(&mut Desktop) + Send + 'static) -> thread::JoinHandle<Instant> {
+    thread::spawn(move || {
+        sleep(Duration::from_millis(after));
+        change(|now| {
+            f(now);
+            Instant::now()
+        })
+    })
+}
+
+/// A click on what is called so, which may take so many seconds to come.
+fn awaited(name: &str, within: f64) -> Json {
+    json!({"type": "click", "name": name, "within": within, "app": "Mail"})
+}
+
+/// Gives the moment at which an app gets the next press.
+fn arrives() -> std::sync::mpsc::Receiver<Instant> {
+    let (tell, hear) = std::sync::mpsc::channel();
+    change(|now| now.next = Some(Box::new(move |_| tell.send(Instant::now()).unwrap())));
+    hear
+}
+
+#[test]
+fn what_is_named_with_a_time_is_pressed_as_soon_as_it_is_there_also_as_the_first_step() {
+    let desk = desk(vec![button("Play", 100)]);
+    let mut took: Vec<Duration> = (0..12)
+        .map(|round| {
+            let comes = later(300 + round * 17, |now| now.parts.push(button("Skip", 200)));
+            let pressed = arrives();
+            desk.does(awaited("Skip", 2.0), How::Sent, &["Mail got AXPress \"Skip\""]);
+            change(|now| now.parts.truncate(3));
+            pressed.recv().unwrap() - comes.join().unwrap()
+        })
+        .collect();
+    took.sort();
+    println!("pressed after it came: {:?} in the middle, {:?} at most", took[took.len() / 2], took[took.len() - 1]);
+    assert!(took[took.len() / 2] < Duration::from_millis(80), "{took:?}");
+    // One that is there already is not waited for.
+    change(|now| now.parts.push(button("Skip", 200)));
+    let began = Instant::now();
+    desk.does(awaited("skip", 2.0), How::Sent, &["Mail got AXPress \"Skip\""]);
+    assert!(began.elapsed() < Duration::from_millis(100));
+}
+
+#[test]
+fn what_is_waited_for_has_the_whole_name_however_it_is_written() {
+    let desk = desk(vec![button("Skip intro", 100), button("-10", 150)]);
+    for (name, label) in [
+        ("Skip", "SKIP \u{bb}"),
+        ("don't save", "Don\u{2019}t Save\u{2026}"),
+        ("+10", "+10"),
+        ("Skip ad", "\u{201c}Skip-ad\u{201d}:"),
+        ("Street", "Street *"),
+        ("Start \u{25b6}", "Start"),
+        ("Volume -", "volume \u{2212}"),
+    ] {
+        let comes = later(200, move |now| now.parts.push(button(label, 200)));
+        desk.does(awaited(name, 2.0), How::Sent, &[&format!("Mail got AXPress {label:?}")]);
+        comes.join().unwrap();
+        change(|now| now.parts.truncate(4));
+    }
+    // A part of a name is told with its number, and not pressed.
+    let began = Instant::now();
+    let stop = act(&desk.input, &desk.hub, awaited("Skip", 0.4)).unwrap_err();
+    assert!((400..800).contains(&began.elapsed().as_millis()), "{:?}", began.elapsed());
+    let id = desk.input.elements.of(Some("Mail"), false).unwrap().elements[0].id;
+    let says = format!(
+        "STOPPED: Mail shows no control called \"Skip\", but {id} button \"Skip intro\". It stayed so for 0.4 s."
+    );
+    assert_eq!((stop.message, stop.look), (says, true));
+    // What else is there is told as for any name that is missing.
+    let stop = act(&desk.input, &desk.hub, awaited("Next", 0.2)).unwrap_err();
+    let says = "STOPPED: Mail shows no control called \"Next\". It shows button \"Skip intro\", button \"-10\". It stayed so \
+                for 0.2 s.";
+    assert_eq!((stop.message.as_str(), stop.look), (says, true));
+    // Without a time all is as it was.
+    desk.does(json!({"type": "click", "name": "Skip", "app": "Mail"}), How::Sent, &["Mail got AXPress \"Skip intro\""]);
+    // Nobody guesses which of two is meant.
+    change(|now| now.parts.extend([button("Next", 200), button("Next", 300)]));
+    desk.refuses(awaited("Next", 1.0), "2 controls match");
+}
+
+#[test]
+fn a_name_with_another_sign_is_another_name() {
+    let desk = desk(vec![button("Play", 100)]);
+    for (wants, is_there) in [
+        ("Volume -", "Volume +"),
+        ("Volume", "Volume +"),
+        ("-10 s", "+10 s"),
+        ("C++", "C"),
+        ("A-", "A+"),
+        ("Zoom \u{2212}", "Zoom +"),
+        ("Pay $5", "Pay \u{20ac}5"),
+        ("50 % off", "50 off"),
+        // Any other sign may be missing, but not be another one.
+        ("Price \u{25b2}", "Price \u{25bc}"),
+        ("Page \u{bb}", "Page \u{ab}"),
+    ] {
+        change(|now| now.parts.push(button(is_there, 200)));
+        desk.refuses(awaited(wants, 0.1), "It stayed so for 0.1 s.");
+        change(|now| now.parts.truncate(3));
+    }
+    // The right one is there too, and cannot be used yet.
+    let mut less = button("Volume -", 200);
+    less.facts.enabled = false;
+    change(|now| now.parts.extend([less, button("Volume +", 300)]));
+    let turns = later(200, |now| now.parts[3].facts.enabled = true);
+    desk.does(awaited("Volume -", 2.0), How::Sent, &["Mail got AXPress \"Volume -\""]);
+    turns.join().unwrap();
+}
+
+#[test]
+fn of_several_with_the_whole_name_none_is_guessed_and_none_with_only_a_part_of_it_is_taken() {
+    let link = |label: &str, y| Part { can: &["AXPress"], ..part("AXLink", label, (400, y, 100, 30)) };
+    let desk = desk(vec![link("Next", 100), link("Next", 200), button("Next month", 300)]);
+    let mut next = awaited("Next", 0.2);
+    next["role"] = "button".into();
+    desk.refuses(next, "2 controls match \"Next\"");
+    // One of the two being greyed out does not say that the other one is meant.
+    change(|now| now.parts[3].facts.enabled = false);
+    desk.refuses(awaited("Next", 0.2), "2 controls match \"Next\"");
+    change(|now| now.parts.truncate(2));
+    change(|now| now.parts.extend([button("Skip: ad", 100), button("Skip-ad", 200), button("Skip ad in 5", 300)]));
+    desk.refuses(awaited("Skip ad", 0.2), "2 controls match \"Skip ad\"");
+    // The one that is written just so is meant.
+    desk.does(awaited("skip-ad", 0.2), How::Sent, &["Mail got AXPress \"Skip-ad\""]);
+}
+
+#[test]
+fn what_the_ai_says_of_the_kind_counts_and_it_may_only_have_guessed() {
+    let link = |label: &str| Part { can: &["AXPress"], ..part("AXLink", label, (400, 100, 100, 30)) };
+    let button_named = |label: &str, is_on: bool| {
+        let mut button = button(label, 200);
+        button.facts.enabled = is_on;
+        button
+    };
+    let download = |within: f64| {
+        let mut step = awaited("Download", within);
+        step["role"] = "button".into();
+        step
+    };
+    let desk = desk(vec![link("Download"), button_named("Download \u{bb}", false)]);
+    // The button is greyed out, and the link beside it is not meant.
+    let stop = act(&desk.input, &desk.hub, download(0.2)).unwrap_err();
+    assert!(stop.look && stop.message.contains(" button \"Download \u{bb}\" greyed out."), "{}", stop.message);
+    let turns = later(300, |now| now.parts[3].facts.enabled = true);
+    desk.does(download(2.0), How::Sent, &["Mail got AXPress \"Download \u{bb}\""]);
+    turns.join().unwrap();
+    // The button still has to come.
+    change(|now| now.parts.truncate(3));
+    let comes = later(300, move |now| now.parts.push(button_named("Download \u{bb}", true)));
+    desk.does(download(2.0), How::Sent, &["Mail got AXPress \"Download \u{bb}\""]);
+    comes.join().unwrap();
+    // None comes, so the AI has only guessed that it is a button.
+    change(|now| now.parts.truncate(3));
+    let began = Instant::now();
+    desk.does(download(0.4), How::Sent, &["Mail got AXPress \"Download\""]);
+    assert!(began.elapsed() >= Duration::from_millis(400), "{:?}", began.elapsed());
+    // What comes only now is what was waited for, whatever its kind.
+    change(|now| now.parts.truncate(2));
+    let comes = later(300, move |now| now.parts.push(link("Download")));
+    let pressed = arrives();
+    desk.does(download(2.0), How::Sent, &["Mail got AXPress \"Download\""]);
+    let took = pressed.recv().unwrap() - comes.join().unwrap();
+    assert!(took < Duration::from_millis(300), "{took:?}");
+    // A field that also gives choices is a field for whoever wants to type.
+    let search = Part { sets: &["AXFocused", "AXSelectedText"], ..part("AXComboBox", "Search", (200, 100, 300, 30)) };
+    change(|now| now.parts.push(search));
+    let types =
+        json!({"type": "type", "name": "Search", "role": "textbox", "text": "tea", "within": 1.5, "app": "Mail"});
+    let began = Instant::now();
+    desk.act(types).unwrap();
+    assert!(began.elapsed() < Duration::from_millis(400), "{:?}", began.elapsed());
+}
+
+#[test]
+fn an_app_that_is_slow_to_tell_what_it_shows_is_asked_for_half_of_the_time_at_most() {
+    let desk = desk(vec![button("Play", 100), button("Pause", 200)]);
+    let slow = Duration::from_millis(130);
+    change(|now| (now.slow, now.asked) = (slow, 0));
+    let began = Instant::now();
+    // The last two looks come right after each other, because the answer says what is there.
+    let stop = act(&desk.input, &desk.hub, awaited("Skip", 1.9)).unwrap_err();
+    let (took, asked) = (began.elapsed(), change(|now| (std::mem::take(&mut now.slow), now.asked).1));
+    let share = slow.as_secs_f64() * asked as f64 / took.as_secs_f64();
+    println!("asked {asked} times in {took:?}, {share:.2} of the time");
+    assert!(share < 0.75, "{share:.2} of the time: {}", stop.message);
+}
+
+#[test]
+fn what_is_greyed_out_is_waited_for_until_it_can_be_pressed() {
+    let mut skip = button("Skip", 200);
+    skip.facts.enabled = false;
+    let desk = desk(vec![skip]);
+    let turns = later(300, |now| now.parts[2].facts.enabled = true);
+    desk.does(awaited("Skip", 2.0), How::Sent, &["Mail got AXPress \"Skip\""]);
+    turns.join().unwrap();
+    change(|now| now.parts[2].facts.enabled = false);
+    let stop = act(&desk.input, &desk.hub, awaited("Skip", 0.2)).unwrap_err();
+    assert!(
+        stop.look && stop.message.ends_with(" button \"Skip\" greyed out. It stayed so for 0.2 s."),
+        "{}",
+        stop.message
+    );
+}
+
+#[test]
+fn a_text_waits_for_its_field_and_not_for_something_else_of_that_name() {
+    let desk = desk(vec![part("AXRow", "Rice", (200, 100, 400, 30))]);
+    let comes = later(300, |now| now.parts.push(field("Rice", 200)));
+    let types = json!({"type": "type", "name": "Rice", "text": "2", "within": 2, "app": "Mail"});
+    desk.does(types, How::Done, &["Mail got AXFocused=true in \"Rice\"", "Mail got AXSelectedText=\"2\" in \"Rice\""]);
+    comes.join().unwrap();
+    change(|now| now.parts.truncate(3));
+    let types = json!({"type": "type", "name": "Rice", "text": "2", "within": 0.2, "app": "Mail"});
+    let why = desk.act(types).unwrap_err();
+    assert!(
+        why.starts_with("STOPPED: Mail shows no field called \"Rice\", but ") && why.contains(" row \"Rice\"."),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_stop_a_pause_or_a_client_that_hangs_up_ends_the_wait_for_a_name_at_once() {
+    let desk = desk(vec![button("Play", 100)]);
+    let hangs_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for (how, says) in [("stop", crate::input::STOPPED), ("pause", "paused"), ("gone", "hung up")] {
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| {
+                let there = hangs_up.clone();
+                let waits = Arc::new(move || !there.load(std::sync::atomic::Ordering::SeqCst));
+                let asker = crate::input::Asker {
+                    session: String::new(),
+                    task: Default::default(),
+                    waits,
+                    since: 0,
+                    care: Default::default(),
+                };
+                let items = crate::input::parse_items(&awaited("Skip", 2.0)).unwrap();
+                (desk.input.act(&desk.hub, items, asker).unwrap_err().message, Instant::now())
+            });
+            sleep(Duration::from_millis(200));
+            let since = Instant::now();
+            match how {
+                "stop" => desk.input.halt(None),
+                "pause" => drop(desk.owner.update(|s| s.paused = true).unwrap()),
+                _ => hangs_up.store(true, std::sync::atomic::Ordering::SeqCst),
+            }
+            let (told, at) = waits.join().unwrap();
+            println!("{how}: heard of after {:?}", at - since);
+            assert!(told.contains(says) && at - since < Duration::from_millis(150), "{how}: {told} {:?}", at - since);
+        });
+        // It comes when nobody waits for it any more.
+        change(|now| now.parts.push(button("Skip", 200)));
+        sleep(Duration::from_millis(100));
+        assert_eq!(change(|now| std::mem::take(&mut now.got)), [""; 0], "{how}");
+        change(|now| now.parts.truncate(3));
+        desk.input.lift(None);
+        desk.owner.update(|s| s.paused = false).unwrap();
+    }
+}
+
+#[test]
+fn what_no_app_is_named_for_is_waited_for_in_the_one_that_was_in_front() {
+    let desk = desk(vec![button("Play", 100)]);
+    change(|now| now.keyboard = Some(MAIL));
+    // The owner goes to the browser, which shows something of that name too.
+    let goes = later(200, |now| {
+        now.keyboard = Some(BROWSER);
+        let window = Part { pid: BROWSER, inside: 0, ..part("AXWindow", "Shop", (100, 50, 900, 900)) };
+        let number = now.parts.len();
+        now.parts.extend([window, Part { pid: BROWSER, inside: number, ..button("Skip", 200) }]);
+    });
+    let comes = later(500, |now| now.parts.push(button("Skip", 300)));
+    desk.act(json!({"type": "click", "name": "Skip", "within": 2})).unwrap();
+    goes.join().unwrap();
+    comes.join().unwrap();
+    change(|now| assert_eq!(now.got, ["Mail got AXPress \"Skip\""]));
 }
 
 #[test]
@@ -765,7 +1052,7 @@ fn a_scroll_moves_the_bar_of_the_area_there_and_without_a_place_that_of_the_whol
         json!({"type": "scroll", "dy": 5, "app": "Mail"}),
     ] {
         let did = desk.act(body).unwrap();
-        assert_eq!(did, [Outcome { by: By::Background, result: How::Done }]);
+        assert_eq!(did, [Outcome::of(By::Background, How::Done)]);
     }
     change(|now| assert_eq!(now.parts[3].facts.value.as_deref(), Some("0.2")));
     desk.owner_is_undisturbed();
@@ -989,7 +1276,7 @@ fn the_field_that_was_clicked_in_the_background_gets_the_real_keys() {
     let desk = desk_like_windows(vec![field("To", 100), field("Subject", 200)]);
     desk.does(at(210, 210), How::Done, &["Mail got AXFocused=true in \"Subject\""]);
     let did = desk.act(json!({"type": "key", "key": "enter"})).unwrap();
-    assert_eq!(did, [Outcome { by: By::Mouse, result: How::Sent }]);
+    assert_eq!(did, [Outcome::of(By::Mouse, How::Sent)]);
     let got = change(|now| std::mem::take(&mut now.got));
     assert_eq!(got.first().map(String::as_str), Some("\"Subject\" has the keyboard"), "{got:?}");
     assert!(got.last().is_some_and(|last| last.starts_with("Mail got")), "{got:?}");
@@ -1307,4 +1594,34 @@ fn what_a_browser_completes_in_its_address_field_is_taken_back_before_return() {
     desk.does(json!({"type": "type", "text": "\n", "app": "Mail"}), How::Sent, &got[3..]);
     change(|now| (now.parts[2].facts.focused, now.parts[3].facts.focused) = (false, true));
     desk.does(typed, How::Sent, &[got[0], got[1], got[3]]);
+}
+
+#[test]
+fn an_address_takes_the_place_of_the_old_one_and_a_form_keeps_what_it_holds() {
+    // By keys, by a new value, and as on Windows and Linux.
+    let sets: [&'static [&'static str]; 2] =
+        [&["AXFocused", "AXSelectedTextRange"], &["AXFocused", "AXSelectedTextRange", "AXValue"]];
+    for (sets, like_windows) in [(sets[0], false), (sets[1], false), (sets[1], true)] {
+        let bar = Part { sets, ..part("AXTextField", "Address and search bar", (200, 60, 600, 30)) };
+        let page = part("AXWebArea", "Order", (100, 200, 900, 600));
+        let form = Part { sets, inside: 3, ..part("AXTextField", "Email address", (200, 260, 600, 30)) };
+        let desk = desk(vec![bar, page, form]);
+        change(|now| {
+            now.like_windows = like_windows;
+            now.parts[1].kind = Some(Kind::Chromium { takes_clicks: true, electron: false });
+            now.parts[2].facts.value = Some("old.com/b".into());
+            now.parts[4].facts.value = Some("ann".into());
+        });
+        let typed = |name: &str| json!({"type": "type", "name": name, "text": "x.y", "app": "Mail"});
+        let _ = desk.act(typed("Address and search bar"));
+        let _ = desk.act(typed("Email address"));
+        let (bar, form, got) =
+            change(|now| (now.parts[2].facts.value.clone(), now.parts[4].facts.value.clone(), now.got.clone()));
+        let marked: Vec<_> = got.iter().filter(|got| got.contains("AXSelectedTextRange=")).collect();
+        assert_eq!(marked, ["Mail got AXSelectedTextRange=0+9 in \"Address and search bar\""], "{got:?}");
+        // Keys leave no trace on the made-up screen.
+        if sets.len() == 3 {
+            assert_eq!((bar.as_deref(), form.as_deref()), (Some("x.y"), Some("annx.y")), "{got:?}");
+        }
+    }
 }

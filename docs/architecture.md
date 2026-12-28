@@ -131,6 +131,18 @@ it by looks alone, whichever AI it is and whatever kind of app.
 - The limits were set on drawn boards, forms, tables and pages in a light and a dark theme, each in a picture of the window
   and of the whole screen. The rules are tested on a board that the fake desktop draws (`input/guard/tests.rs`).
 
+## What flashes
+
+An AI sees single pictures, seconds apart, so what lights up and goes again in between never reaches it. `changes.rs` writes it down while
+somebody watches, and only then.
+
+- The capture thread hands it each picture as it comes, 30 a second and past the limit of the governor. It looks at the colour of each
+  square of 8 points and keeps when that changed, in small numbers and never the picture.
+- `changes/told.rs` puts squares that turned together into places, leaves out what moves all the time, and says the rest in few words.
+  `changes/watching.rs` is one request that watches: from before its first step, so that nothing is missed between the press and the look.
+- `changes/news.rs` tells a step what has just appeared in an area, so that the step can press it without the AI (`click` with `area`).
+- All of it is forgotten when nobody watches any more.
+
 ## Orders without the AI
 
 Each turn of an AI takes seconds, so the eye first asks the engine what a sentence means (`POST /order`).
@@ -140,6 +152,13 @@ Each turn of an AI takes seconds, so the eye first asks the engine what a senten
   screen makes the whole sentence one for the AI. `orders/sites.rs` has the pages with a name, `orders/words.rs` the words.
 - A page is opened by its address and not typed, because a browser completes what is typed ("face" and Return open
   facebook.com). Where something has to be typed there, `quiet.rs` takes back what the browser has added.
+- `orders/early.rs` presses in the first short pause what they call by its name, if it only opens or shows something. The ear hears the
+  whole sentence once more at its end, so the eye asks about the name again then.
+- What they do not know goes to the AI in that same pause, also an order of several steps whose first one takes an AI. Nothing of it is
+  said or done before the sentence is over, but for one thing: when they have been silent for 0.6 s (1 s where the words could go on), what
+  only opens or shows something is done at once (`app/mind/src/early.rs`, on the Mac also `Minds/Early.swift`). Then the AI is at work, and
+  what they say next is told to it. Nothing is done so for words that speak of sending, deleting or typing. A click counts only on a control
+  that the AI was told of with this order, by its whole name and kind, since the connector presses "Delete album" for "album".
 - `orders/record.rs` keeps what the eye's AI does for a sentence, `orders/routines.rs` makes a routine of it. A typed text
   becomes a blank or ends the routine, so nothing that somebody wrote gets onto the disk.
 - `orders/tests.rs` has a long list of sentences that sound like orders and must do nothing.
@@ -178,10 +197,11 @@ Effects, Resolve, Blender or a game win every contest for the CPU.
 - `GET /frame?app=NAME`: a picture of one window alone, also a covered one. `unseen=1`: not for an AI.
 - `GET /elements`: what can be pressed in a window, with a number for each.
 - `POST /act`: one action or a list, each in the background or with the real mouse. The answer says which, and with `look`
-  that the steps were stopped because the window went another way.
+  that the steps were stopped because the window went another way. With `watch` it says what flashed or changed after them.
+- `GET /changes?seconds=N`: the same without a step. `POST /changes/end`: the user begins to speak, so nobody watches on for the eye.
 - `POST /halt`: "stop", said by the user. Nothing more is done until they say something new.
 - `GET /hand`: where eyeline's own hand is and what it does, for the bar.
-- `GET /done`: what the bar's AI used last, by role and label, so that the bar can learn it.
+- `GET /done`: what the bar's AI used last, by role and label, so that the bar can learn it and knows which app that was in.
 - `GET /` and `/control/*`: the owner's window. Pause, resume, quit, and the switch for the mouse and keyboard
   need the control key, which no AI client is given.
 - `GET /live`: the shared H.264 stream (macOS and Windows).

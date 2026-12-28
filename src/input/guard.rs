@@ -8,11 +8,15 @@ use super::tasks::{BAR_SESSION, is_of_the_eye};
 use super::{ActError, Do, Place, Step};
 #[cfg(not(test))]
 use crate::capture;
+use crate::hand::Called;
 use crate::hub::{Frame, ScreenGeom, lock};
 use crate::quiet::{self, Facts, Kind, Point, Rect, Target};
-use crate::scene::{Others, Scene, Strict, is_much, is_tall, leave_out, pieces};
+use crate::scene::{
+    Area, Block, Others, Red, Scene, Strict, all_blocks, is_much, is_small, is_tall, leave_out, pieces,
+};
 use serde::Deserialize;
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -30,14 +34,20 @@ const ANSWERS: Duration = Duration::from_millis(300);
 const BRIEFLY: Duration = Duration::from_millis(60);
 /// For what the owner is told: the AI would need longer than that to see it.
 const TELLS: Duration = Duration::from_millis(800);
+/// What is deleted, sent or saved may take longer than that until it has gone, if something moves meanwhile.
+const PROVES: Duration = Duration::from_millis(1500);
 /// Some apps judge an entry only after a while. So the first one of a row is watched for this long, and the ones after it
 /// for as long as the app took for its last word on the first.
 const JUDGES: Duration = Duration::from_millis(450);
 /// A page may play for a moment with what it shows, such as a wave over a row that is complete. So before anything is
 /// stopped because the window looks different, it gets time to come to rest. It rests when nothing has moved for a while.
-/// To ask the AI costs more than the longest of these.
-const SETTLES: Duration = Duration::from_millis(1500);
+/// To ask the AI costs more than the longest of these. The wave over a complete row was seen to take up to 1.5 s.
+const SETTLES: Duration = Duration::from_millis(2000);
 const CALM: Duration = Duration::from_millis(120);
+/// Red says that something is wrong only if it stays for so long where it is. What falls or turns is somewhere else by then,
+/// and after the second it is no longer waited for: the scraps of paper that fly over a page were seen to be gone after 0.8 s.
+const STAYS: Duration = Duration::from_millis(350);
+const FALLS: Duration = Duration::from_millis(800);
 /// Two pictures for an AI this close to each other show whether the window was still moving.
 const SOON: Duration = Duration::from_millis(500);
 /// A look that is no older than this shows how things are before the next step too.
@@ -46,6 +56,14 @@ const FRESH: Duration = Duration::from_millis(50);
 const LARGEST: (f64, f64) = (1280.0, 800.0);
 /// How far around the places of a row a change is a reason to stop before it.
 const AROUND: (f64, f64) = (300.0, 200.0);
+/// So far beside what was typed or pressed a mark belongs to it. What is further away has to be words.
+const BESIDE: (f64, f64) = (20.0, 8.0);
+/// The frame around a chosen cell lies about so far from its middle, and so far a digit in it reaches at least.
+const FRAME: (f64, f64) = (28.0, 28.0);
+const DIGIT: (f64, f64) = (8.0, 8.0);
+/// An app that judges late does so while one of the next steps is done, but not many steps later.
+const LATELY: usize = 8;
+const PRESSES: usize = 4;
 /// What belongs to a place: about a cell of a table, and for a text as much as its letters take.
 const CELL: (f64, f64) = (45.0, 20.0);
 pub(super) const LETTER: f64 = 9.0;
@@ -53,6 +71,11 @@ pub(super) const LONGEST: f64 = 600.0;
 /// The line in which a place lies, where a field may light up from end to end.
 pub(super) const LINE: f64 = 24.0;
 const EVERYWHERE: Rect = Rect { x: -1e6, y: -1e6, w: 2e6, h: 2e6 };
+/// So many blocks far from the steps may come and go, and so many may still have turned while a picture was taken.
+const FEW: usize = 30;
+const PLAYS: usize = 40;
+/// With more blocks than this between them, a place and what has changed belong to two parts of a page.
+const APART: i32 = 2;
 /// More blocks than this are no list that opens at a field.
 const LIST: usize = 150;
 /// So far beside its middle a field may begin, and with it the list, and so close below it the first letters.
@@ -63,6 +86,27 @@ const CLOSE: f64 = 24.0;
 const FORGOTTEN: u32 = 5;
 /// All is back as it was if of so many blocks that have changed no more than one is not as the AI knows it.
 const BACK: usize = 5;
+/// What a control does that is called so, or begins so, nobody can take back, or somebody relies on it.
+const DEEDS: &[&str] = &[
+    "delete",
+    "remove",
+    "erase",
+    "discard",
+    "move to trash",
+    "move to bin",
+    "empty trash",
+    "empty bin",
+    "send",
+    "post",
+    "publish",
+    "submit",
+    "buy",
+    "pay",
+    "purchase",
+    "place order",
+    "place your order",
+    "save",
+];
 /// These keys go on to the next field or cell. Whatever else opens after them was not asked for.
 const GOES_ON: [&str; 3] = ["tab", "left", "right"];
 
@@ -81,14 +125,23 @@ pub struct Care {
     pub more: bool,
     /// The owner is told that it is done as soon as the last one is seen to have worked. Whatever it opens is what they wanted.
     pub tells: bool,
+    /// And they are told something that nobody can take back or that they rely on: it is deleted, sent, bought or saved. Then the
+    /// thing itself has to be seen gone from where it was.
+    pub claims: bool,
+    /// Whoever sends them looks at the window right after the last one. If that opens a page, it has to be there by then.
+    pub loads: bool,
     /// All steps of the request that these are a part of.
     #[serde(skip)]
     pub of: usize,
+    /// Since when one of them presses by itself what comes. This is such a press: it waits for nobody's hands, and leaves the real
+    /// mouse where it is, because the next one follows.
+    #[serde(skip)]
+    pub catches: Option<Instant>,
 }
 
 impl Default for Care {
     fn default() -> Care {
-        Care { check: true, before: 0, more: false, tells: false, of: 0 }
+        Care { check: true, before: 0, more: false, tells: false, claims: false, loads: false, of: 0, catches: None }
     }
 }
 
@@ -109,13 +162,39 @@ pub(super) struct Known {
     taken: Instant,
     /// How it looked in that picture, with what the AI's own steps have changed at their places since.
     seen: Scene,
+    /// The same in the picture before that one, and whether the newest one came so soon after a step that the page may still
+    /// have played with what it shows. A hint that lay there then has covered this, and what turned is as it was.
+    earlier: Option<(Scene, bool)>,
+    /// When the last step went out or was seen to go well.
+    done: Option<Instant>,
     strict: Strict,
     /// It was seen to look so when the AI came to act there.
     agrees: bool,
     /// How it looked after the last step that went well.
     last: Option<Scene>,
+    /// The same if something was waited for since. Only the line of the last entry matters from then on.
+    waited: Option<Scene>,
+    line: Option<Rect>,
+    /// The last steps that were watched, the newest first. Red may come to them only while one of the next ones is done.
+    lately: VecDeque<Judged>,
+    /// Where the last step was, if it was a text and anybody knows. What comes after a press may be its answer, wherever that is.
+    entered: Option<Rect>,
+    /// Where the last presses went and how it looked then, the newest first. One of them may have chosen what a later one deletes.
+    pressed: VecDeque<(Rect, Scene)>,
+    /// Here something lay over the window in the picture and has left. The AI has never seen what is there.
+    hidden: Vec<Area>,
     /// How long this app takes for its last word on an entry.
     judges: Option<Duration>,
+}
+
+/// An entry or a press that was seen to go well.
+#[derive(Clone, Default)]
+struct Judged {
+    /// Red belongs to it here, and this much was no sign.
+    part: Rect,
+    red: Red,
+    /// The frame around what is chosen lay here, which goes along with the choice and may be red.
+    frame: Rect,
 }
 
 /// What changes again and again in a window: a chat, a film, sums that are worked out anew. It is learned when it was the
@@ -167,6 +246,9 @@ impl Scenes {
         let was = memory.known.iter().find(|old| (old.whose.as_str(), old.of) == (session, of));
         let moves =
             was.is_some_and(|was| was.taken.elapsed() < SOON && !was.seen.others(&seen, Strict::Same).is_empty());
+        let plays = |was: &Known| was.done.is_some_and(|done| done.elapsed() < SETTLES);
+        let earlier = was.map(|was| (was.seen.clone(), plays(was)));
+        let pressed = was.map(|was| was.pressed.clone()).unwrap_or_default();
         let strict = match of {
             Of::Screen => Strict::Screen,
             _ if moves => Strict::Moving,
@@ -174,7 +256,26 @@ impl Scenes {
         };
         memory.pictures += 1;
         let (whose, picture, taken) = (session.into(), memory.pictures, Instant::now());
-        memory.put(0, Known { whose, of, picture, taken, seen, strict, agrees: false, last: None, judges: None });
+        let known = Known {
+            whose,
+            of,
+            picture,
+            taken,
+            seen,
+            earlier,
+            done: None,
+            strict,
+            agrees: false,
+            last: None,
+            waited: None,
+            line: None,
+            lately: VecDeque::new(),
+            entered: None,
+            pressed,
+            hidden: Vec::new(),
+            judges: None,
+        };
+        memory.put(0, known);
     }
 
     /// What this AI knows of the window in which something is to be done. Places in the picture of a window are known from
@@ -196,6 +297,19 @@ impl Scenes {
         let of = Of::Window { number: window.window, pid: window.app.pid };
         let strict = if found.is_of(window) { found.strict } else { Strict::Screen };
         Some(Known { whose: whose.into(), of, strict, ..found })
+    }
+
+    /// This AI has waited for something to come. Whatever has changed until then is no reason to stop.
+    pub fn waited(&self, whose: &str) {
+        lock(&self.0).known.iter_mut().filter(|known| known.whose == whose).for_each(Known::waited);
+    }
+
+    /// A step of this AI has gone out then. Its pages may still play with what came of it, whether anybody looked at it or not.
+    fn went(&self, whose: &str, when: Instant) {
+        let mut memory = lock(&self.0);
+        memory.known.iter_mut().filter(|known| known.whose == whose).for_each(|known| {
+            known.done = known.done.max(Some(when));
+        });
     }
 
     /// What has become of it, unless the AI has got a newer picture meanwhile.
@@ -245,6 +359,12 @@ impl Memory {
 impl Known {
     fn is_of(&self, window: &Target) -> bool {
         self.number() == window.window
+    }
+
+    /// What has changed until now was waited for. Places are known only if it still looks as in the picture.
+    fn waited(&mut self) {
+        self.agrees = false;
+        self.waited = self.last.take().or(self.waited.take());
     }
 
     /// Whether all is again as the AI knows it, although much is different from how it `was` a moment ago. Then that look has
@@ -361,6 +481,27 @@ impl Plan {
         }
     }
 
+    /// Whether this may be done where nobody has seen what is there. A text may go where nothing stands: whoever fills a table
+    /// knows how its cells go on, and is told if the text does not appear. A press may not.
+    fn is_shown(&self) -> bool {
+        self.types && !self.text.is_empty()
+    }
+
+    /// Where the digit or the letter comes to stand that it types, without the frame of its cell.
+    fn digit(&self) -> Option<Rect> {
+        let at = self.at.filter(|_| self.types && self.text.chars().count() == 1);
+        at.map(|(x, y)| Rect { x, y, w: 0.0, h: 0.0 }.wider(DIGIT))
+    }
+
+    /// Where red belongs to it.
+    fn judged(&self, own: Option<&Rect>) -> Option<Judged> {
+        // A digit is not written somewhere else in the line.
+        let cell = self.at.filter(|_| self.digit().is_some()).map(cell);
+        let part = cell.or(own.copied()).map(|own| own.wider(BESIDE)).or(self.types.then_some(EVERYWHERE))?;
+        let frame = self.at.map(|(x, y)| Rect { x, y, w: 0.0, h: 0.0 }.wider(FRAME)).or(own.copied());
+        Some(Judged { part, frame: frame.unwrap_or_default(), red: Red::default() })
+    }
+
     /// Whether the window may change as a whole after this, because that is what such a step is for: a button by its name, a
     /// shortcut, Return. After an entry it may not, unless nobody knows where a text of several letters went.
     fn may_open(&self, own: Option<&Rect>) -> bool {
@@ -395,6 +536,17 @@ pub struct Row<'a> {
     rolled: bool,
     /// Nothing was done yet but entries, so what has changed since did so by itself.
     only_types: bool,
+    /// When the last step went out, and when anything was last seen to move after it, if the owner is told of the last one.
+    went: Option<Instant>,
+    moved: Option<Instant>,
+    /// What moved without an end when the last one went out.
+    moving: Others,
+    /// Where the control lies that a step has found by its name or number.
+    named: Option<Point>,
+    /// And whether that is called "Send" or "Delete".
+    is_deed: bool,
+    /// Where they have written something.
+    texts: Vec<Rect>,
 }
 
 impl<'a> Row<'a> {
@@ -412,7 +564,29 @@ impl<'a> Row<'a> {
             opened: false,
             rolled: false,
             only_types: true,
+            went: None,
+            moved: None,
+            moving: Others::new(),
+            named: None,
+            is_deed: false,
+            texts: Vec::new(),
         }
+    }
+
+    /// The step in hand went to a control that lies here, or to a place that it gives itself. On what is called "Send" or "Delete" the
+    /// owner relies whatever they are told, and most of the time that is "Done".
+    pub fn went_to(&mut self, named: Option<Point>, on: Option<&Called>) {
+        self.named = named;
+        self.is_deed = on.is_some_and(|on| on.role != "link" && is_a_deed(&on.label));
+    }
+
+    /// Whether what is said of the last step is something on which they rely.
+    pub fn claims(&self) -> bool {
+        self.care.claims || self.is_deed
+    }
+
+    fn is_last(&self, i: usize) -> bool {
+        self.plans[i + 1..].iter().all(|plan| plan.idles)
     }
 
     /// Before step `i`, which goes to the window that `find` gives. An error if that no longer looks as the AI knows it. It
@@ -442,7 +616,9 @@ impl<'a> Row<'a> {
     ) -> Result<bool, ActError> {
         let plan = &self.plans[i];
         let is_watched = plan.waits.is_some() || plan.leads || (plan.types && self.care.of > 1);
-        if !self.care.check || plan.follows || plan.idles || (plan.at.is_none() && !is_watched) {
+        // Else what the step before is still bringing about would count for the last one, of which the owner is told.
+        let settles = self.care.tells && !plan.is_shown() && self.is_last(i) && self.care.before + i > 0;
+        if !self.care.check || (plan.follows && !settles) || plan.idles || (plan.at.is_none() && !is_watched) {
             return Ok(true);
         }
         let Some(window) = find(plan.at) else {
@@ -462,12 +638,26 @@ impl<'a> Row<'a> {
             return Ok(true);
         }
         let is_fresh = |(of, _, when): &(Target, Scene, Instant)| of.window == window.window && when.elapsed() < FRESH;
-        if !self.look.as_ref().is_some_and(is_fresh) {
+        let went = self.went.or_else(|| known.and_then(|known| self.windows[known].known.done)).filter(|_| settles);
+        if let Some(went) = went {
+            let known = known.map(|known| &self.windows[known].known);
+            let was = self.look.take().filter(|(of, ..)| of.window == window.window).map(|(_, was, _)| was);
+            // A text shows at once, and a page may take a moment to show what a press brings about.
+            let last = self.plans[..i].iter().rfind(|plan| !plan.idles);
+            let is_shown = self.moved.is_some() && last.is_some_and(|plan| plan.types);
+            let least = if is_shown { Duration::ZERO } else { ANSWERS };
+            let now = settled(&window, known, was, (went + least, self.moved), stop)?;
+            self.look = now.map(|(now, moving)| {
+                self.moving = moving;
+                (window, now, Instant::now())
+            });
+        } else if !self.look.as_ref().is_some_and(is_fresh) {
             stop()?;
             let now = look(&window, known.map(|known| &self.windows[known].known));
             self.look = now.map(|now| (window, now, Instant::now()));
         }
         let Some((window, now, _)) = &self.look else { return Ok(true) };
+        let (window, mut now) = (window.clone(), now.clone());
         let Some(known) = known else {
             let known = Known {
                 whose: self.whose.clone(),
@@ -475,34 +665,65 @@ impl<'a> Row<'a> {
                 picture: 0,
                 taken: Instant::now(),
                 seen: now.clone(),
+                earlier: None,
+                done: None,
                 strict: Strict::Same,
                 agrees: true,
                 last: Some(now.clone()),
+                waited: None,
+                line: None,
+                lately: VecDeque::new(),
+                entered: None,
+                pressed: VecDeque::new(),
+                hidden: Vec::new(),
                 judges: None,
             };
             self.windows.push(Watched { habit: self.scenes.habit(&known), known, restless: Others::new() });
             return Ok(true);
         };
+        if plan.follows {
+            return Ok(true);
+        }
         let Watched { known, restless, habit } = &mut self.windows[known];
         let may_be_red = window.kind != Kind::Canvas;
-        // The verdict on the step before may have come only now.
-        let came_red = |last: &Scene| {
-            may_be_red
-                && last.turns_red(now, &known.seen, &EVERYWHERE, None)
-                && !changed(last, now, restless, &self.lines).0
-        };
         let step = (0..i).rev().find(|i| !self.plans[*i].idles).map_or(self.care.before, |i| self.care.before + i + 1);
-        if step > 0 && known.last.as_ref().is_some_and(came_red) {
-            return Err(self.stopped("after", step, RED));
+        // The verdict on the step before may have come only now. What else has turned red while something was waited for may
+        // belong to that.
+        let last = known.last.as_ref().map(|last| (last, EVERYWHERE, known.lately.clone()));
+        let waited = || {
+            known
+                .waited
+                .as_ref()
+                .zip(known.line)
+                .map(|(last, line)| (last, line, [Judged { part: line, ..Judged::default() }].into()))
+        };
+        if let Some((last, part, lately)) = last.or_else(waited).filter(|_| step > 0 && may_be_red) {
+            let red = |now: &Scene| {
+                let red = last.turns_red(now, &known.seen, &part, None);
+                let red = red.unwrap_or_default().and(came_late(now, &known.lately, None));
+                (!changed(last, now, restless, &self.lines).0).then_some(red)
+            };
+            let Some((next, stays)) = stays_red(&window, known, now, red, &lately, stop)? else { return Ok(false) };
+            if stays {
+                return Err(self.stopped("after", step, RED));
+            }
+            now = next;
         }
+        known.waited = None;
         let is_blind = plan.types && !self.opened;
         if (plan.at.is_none() && !is_blind) || (plan.rolls && self.rolled) {
             known.last.get_or_insert_with(|| now.clone());
             return Ok(true);
         }
-        let places = self.plans[i..].iter().flat_map(|plan| [plan.at, plan.to]).flatten();
-        let places = places.filter(|place| window.frame.has(*place));
-        let area = plan.at.map_or(EVERYWHERE, |at| around(at, places));
+        let places: Vec<Point> = places(&self.plans[i..], &window);
+        let area = plan.at.map_or(EVERYWHERE, |at| around(at, places.iter().copied()));
+        // Where the steps go that are still to come, and where the last one went, on which a list may hang.
+        let cells: Vec<Rect> = places.into_iter().map(cell).collect();
+        let near: Option<Vec<_>> =
+            known.entered.filter(|_| plan.at.is_some()).map(|last| cells.iter().copied().chain([last]).collect());
+        // Whether only texts are still to come, and whether the next one is a text.
+        let enters = self.plans[i..].iter().all(|plan| plan.at.is_none() || plan.leads || plan.is_shown());
+        let is_text = self.plans[i..].iter().find(|plan| !plan.leads && !plan.idles).is_some_and(Plan::is_shown);
         let may_blink = |at| quiet::focused(&window.app).is_none_or(|field| is_field_at(&field, at));
         let is_from_screen = matches!(known.strict, Strict::Screen);
         // Whoever names a control means it wherever it is, and without a place nobody knows what is near.
@@ -510,11 +731,26 @@ impl<'a> Row<'a> {
         let strict = if plan.at.is_some() { known.strict } else { Strict::Moving };
         // It may have changed on its own before the first of these steps, and also between two of them.
         let others = |now: &Scene, by_itself: &Others| {
-            let since = known.seen.has_moved(now, &area, strict, by_itself).filter(|_| is_first);
-            since.or_else(|| {
+            let since = || {
+                known.seen.has_moved(now, &area, strict, by_itself)?;
+                let mut by_itself = by_itself.clone();
+                by_itself.extend(match &known.earlier {
+                    Some((earlier, plays)) if plan.at.is_some() => {
+                        let mut all = gone_again((earlier, *plays && enters), &known.seen, now, &cells);
+                        all.extend(plays.then(|| emptied_aside(&known.seen, now, &cells)).unwrap_or_default());
+                        all
+                    }
+                    _ => all_blocks(&known.seen.uncovered(now)),
+                });
+                known.seen.has_moved(now, &area, strict, &by_itself)
+            };
+            is_first.then(since).flatten().or_else(|| {
                 let last = known.last.as_ref()?;
-                let moved = last.has_moved(now, &area, Strict::Moving, by_itself)?;
-                (!known.is_back(last, now, by_itself, &VecDeque::new())).then_some(moved)
+                last.has_moved(now, &area, Strict::Moving, by_itself)?;
+                let mut by_itself = by_itself.clone();
+                by_itself.extend(passing(&known.seen, last, now, near.as_deref()));
+                let moved = last.has_moved(now, &area, Strict::Moving, &by_itself)?;
+                (!known.is_back(last, now, &by_itself, &VecDeque::new())).then_some(moved)
             })
         };
         let mut by_itself = restless.clone();
@@ -522,12 +758,36 @@ impl<'a> Row<'a> {
             by_itself.extend(&habit.alone);
         }
         let is_as_known = |now: &Scene| {
-            let is_red = may_be_red && is_first && !is_from_screen;
+            let may_be_red = may_be_red && is_first && !is_from_screen;
+            let is_red = |red: Red| red.has_words() || cells.iter().any(|cell| red.is_in(&now.squares(cell)));
+            let left = known.seen.uncovered(now);
+            let cover = |at: Point| left.iter().chain(&known.hidden).find(|part| now.is_in(at, part));
+            // What the AI has not seen it has guessed, for its whole list. So all of that is looked at before the first step.
+            // Where it saw a field that has closed since, it meant that and not what lies below.
+            let guesses = self.plans[i..].iter().filter(|plan| plan.is_shown()).filter_map(|plan| plan.at);
+            let guessed_well = |at| {
+                cover(at).is_none_or(|part| {
+                    now.is_blank(at, 2) && now.has_cells(at) && !known.seen.had_field(now, at, Some(part))
+                })
+            };
+            let is_place_known = |at| {
+                if cover(at).is_some() {
+                    return is_text;
+                }
+                let is_as_in = |scene: &Scene| !scene.has_other(now, at, known.strict, || may_blink(at));
+                // What turned beside the place is no reason. An item of a menu or a field that has closed was at the place itself.
+                let is_beside =
+                    || known.seen.is_blank(at, 1) && !known.seen.had_field(now, at, None) && now.is_blank(at, 2);
+                let earlier = known.earlier.as_ref().filter(|(_, plays)| *plays && is_text);
+                is_as_in(&known.seen) || earlier.is_some_and(|(earlier, _)| is_as_in(earlier) && is_beside())
+            };
             others(now, &by_itself).is_none()
-                && !(is_red && known.seen.turns_red(now, &known.seen, &area, None))
-                && !plan.at.is_some_and(|at| known.seen.has_other(now, at, known.strict, || may_blink(at)))
+                && !(may_be_red && known.seen.turns_red(now, &known.seen, &area, None).is_some_and(is_red))
+                && plan.at.is_none_or(|at| is_place_known(at) && guessed_well(at))
+                && plan.to.is_none_or(|to| cover(to).is_none())
+                && (!is_first || guesses.into_iter().all(guessed_well))
         };
-        let Some((now, is_right)) = at_rest(window, known, now.clone(), is_as_known, stop)? else { return Ok(false) };
+        let Some((now, is_right)) = at_rest(&window, known, now, is_as_known, stop)? else { return Ok(false) };
         if !is_right {
             if self.only_types {
                 Habit::learn(&mut habit.alone, others(&now, restless).unwrap_or_default());
@@ -547,18 +807,29 @@ impl<'a> Row<'a> {
             }
             known.agrees = true;
         }
+        for left in known.seen.uncovered(&now) {
+            if !known.hidden.contains(&left) {
+                known.hidden.push(left);
+            }
+        }
         // Little by little a window may change more than at once, and all of that is known now.
         known.last = Some(now.clone());
-        self.look = Some((window.clone(), now, Instant::now()));
+        self.look = Some((window, now, Instant::now()));
         Ok(true)
     }
 
     /// After step `i`: wait until it shows that it worked. An error if it did not, and true if something was seen to come of it.
     pub fn after(&mut self, i: usize, stop: Stop) -> Result<bool, ActError> {
         let plan = &self.plans[i];
-        if plan.idles || plan.leads {
+        if plan.idles {
             return Ok(false);
         }
+        (self.went, self.moved) = (Some(Instant::now()), None);
+        if plan.leads {
+            return Ok(false);
+        }
+        let moving = std::mem::take(&mut self.moving);
+        let claims = self.claims();
         self.only_types &= plan.types;
         // What such a step opens may also come a while after it.
         let is_opener = plan.at.is_none() && !plan.types && plan.may_open(None);
@@ -568,6 +839,27 @@ impl<'a> Row<'a> {
         let Watched { known, restless, habit } = &mut self.windows[at];
         let own = own_part(plan, &window);
         let own = own.as_ref();
+        let entered = own.filter(|_| plan.types && !plan.sends);
+        self.texts.extend(entered);
+        let texts = &self.texts;
+        // Where the thing itself is that the owner is told of: what was written before a key, or what was pressed or chosen.
+        let wrote = known.entered.filter(|_| !plan.types && plan.at.is_none());
+        let is_key = plan.follows || (plan.at.is_none() && !plan.finds);
+        let last = known.pressed.front().filter(|_| is_key).map(|(at, _)| *at);
+        let thing = plan.at.or(self.named).map(cell).or(last).filter(|_| !plan.types && wrote.is_none());
+        known.entered = entered.copied();
+        known.done = Some(Instant::now());
+        // A key works on what was chosen, and a button too, but that lies elsewhere.
+        let chosen: Vec<_> = match (claims, thing) {
+            (true, Some(thing)) if plan.follows => vec![(thing, was.clone())],
+            (true, Some(_)) if is_key => known.pressed.front().cloned().into_iter().collect(),
+            (true, Some(thing)) => known.pressed.iter().filter(|(at, _)| !thing.has(at.middle())).cloned().collect(),
+            _ => Vec::new(),
+        };
+        if let Some(place) = plan.at.or(self.named).filter(|_| !plan.types && !plan.rolls) {
+            known.pressed.push_front((cell(place), was.clone()));
+            known.pressed.truncate(PRESSES);
+        }
         let Some(patience) = plan.waits else {
             // Nobody looks at what came of it before the AI does.
             if let Some(own) = own {
@@ -579,49 +871,127 @@ impl<'a> Row<'a> {
         if let Some(own) = own {
             self.lines.push_front(line_of(own, plan));
             self.lines.truncate(2);
+            if plan.types {
+                known.line = self.lines.front().copied();
+            }
         }
+        let (judged, late) = (plan.judged(own), known.lately.clone());
+        let lately: VecDeque<Judged> = judged.iter().chain(&late).cloned().collect();
+        let mut near = places(&self.plans[i + 1..], &window).into_iter().map(cell).collect::<Vec<_>>();
+        near.extend(own);
+        let near = entered.map(|_| &near[..]);
         let mut by_itself = restless.clone();
         if plan.types && known.picture != habit.picture {
             by_itself.extend(&habit.after);
         }
         let lines = &self.lines;
-        let changed = |was: &Scene, now: &Scene, by_itself: &Others| changed(was, now, by_itself, lines);
+        let all_changed = |was: &Scene, now: &Scene, by_itself: &Others| changed(was, now, by_itself, lines);
+        let changed = |was: &Scene, now: &Scene, by_itself: &Others| {
+            let all = changed(was, now, by_itself, lines);
+            if !all.0 {
+                return all;
+            }
+            let mut by_itself = by_itself.clone();
+            by_itself.extend(passing(&known.seen, was, now, near));
+            changed(was, now, &by_itself, lines)
+        };
         let typed = own.filter(|_| !plan.text.is_empty());
         // Whoever draws may do so in red.
-        let turns_red =
-            |now: &Scene| window.kind != Kind::Canvas && was.turns_red(now, &known.seen, &EVERYWHERE, typed);
+        let turns_red = |now: &Scene| {
+            let red = was.turns_red(now, &known.seen, &EVERYWHERE, typed);
+            // The digit itself is red, whatever else that was red has gone from the page at the same moment.
+            let digit =
+                plan.digit().map(|digit| now.red_beyond(&digit, &was.red_beyond(&digit, &Red::default(), &[]), &[]));
+            let red = red.unwrap_or_default().and(digit.unwrap_or_default());
+            (window.kind != Kind::Canvas).then(|| red.and(came_late(now, &late, judged.as_ref())))
+        };
         let shows = |now: &Scene| {
             was.shows_more(now, typed.unwrap_or(&EVERYWHERE)) || (typed.is_some() && is_held(plan, &window))
         };
         // A Return or a click has to do something besides what was typed. A cursor that blinks and a frame around a field do
-        // not count.
-        let has_worked = |now: &Scene| {
-            let done = if plan.sends { changed(&was, now, &by_itself).1 } else { was.others(now, Strict::Moving) };
-            !done.is_empty()
+        // not count, and neither does what moves by itself.
+        let has_worked = |now: &Scene, is_calm: bool| {
+            let mut done =
+                if plan.sends { all_changed(&was, now, &by_itself).1 } else { was.others(now, Strict::Moving) };
+            leave_out(&mut done, &moving);
+            let mut unusual = done.clone();
+            leave_out(&mut unusual, restless);
+            !unusual.is_empty() || (is_calm && !done.is_empty() && !is_small(&done))
         };
-        let is_last = self.plans[i + 1..].iter().all(|plan| plan.idles);
-        let is_told = self.care.tells && is_last;
+        // The item of a menu goes with its menu, whatever came of the press. So it matters what has become of the page since before
+        // that came up.
+        let below = thing.filter(|_| claims).and_then(|thing| {
+            let earlier = known.earlier.as_ref().map(|(earlier, _)| earlier);
+            let mut pages = [Some(&known.seen), earlier].into_iter().flatten();
+            pages.find(|page| page.is_exchanged(&was, &thing)).cloned()
+        });
+        // Who types and sends in one step leaves the field as it was, and what was sent stands elsewhere.
+        let written = own.filter(|_| plan.types && plan.sends);
+        let has_gone = |now: &Scene| {
+            let page = below.as_ref().unwrap_or(&was);
+            let Some((others, over)) = others_and_over(page, now) else { return false };
+            let is_seen = |at: &Rect| !over.iter().any(|part| now.is_in(at.middle(), part));
+            // A menu may have lain over it, so it matters how it looked when it was chosen too.
+            let goes =
+                |(at, then): &(Rect, Scene)| is_seen(at) && then.is_exchanged(now, at) && was.is_exchanged(now, at);
+            let went_and_came = || {
+                let mut others = others.clone();
+                leave_out(&mut others, &moving);
+                page.words_that_went_and_came(now, &others)
+            };
+            let has_left = |field: &Rect| is_seen(field) && was.is_exchanged_somewhere(now, field);
+            match (written, &wrote, &thing) {
+                (Some(field), ..) => !was.is_exchanged(now, field) && went_and_came().1 > 0,
+                (_, Some(field), _) => has_left(field),
+                (.., Some(_)) if is_key => chosen.iter().any(goes),
+                (.., Some(button)) => {
+                    // Where nobody knows what was chosen, the page has to hold less than before. So it does if the button stays.
+                    let is_less = || matches!(went_and_came(), (went, came) if went > came);
+                    texts.iter().any(has_left)
+                        || match (was.is_exchanged(now, button), chosen.iter().any(goes)) {
+                            (true, true) => true,
+                            (true, false) => (below.is_none() || chosen.is_empty()) && is_less(),
+                            (false, goes) => goes && is_less(),
+                        }
+                }
+                _ => false,
+            }
+        };
+        let is_told = self.care.tells && self.plans[i + 1..].iter().all(|plan| plan.idles);
+        let claims = is_told && claims;
+        let can_be_seen = written.is_some() || wrote.is_some() || thing.is_some();
         let least = if plan.types { known.judges.unwrap_or(JUDGES) } else { Duration::ZERO };
         let (began, mut answered, mut before) = (Instant::now(), Duration::ZERO, None::<Scene>);
+        let mut moved = None::<Instant>;
+        let is_calm = |moved: Option<Instant>, enough| moved.is_none_or(|moved| moved.elapsed() >= enough);
+        let mut reds = Reds::default();
         sleep(DRAWS);
         let now = loop {
             stop()?;
             let looked = Instant::now();
             let Some(now) = look(&window, Some(known)) else { return Ok(false) };
             // What opens as a whole may well have something red in it.
-            if turns_red(&now) && !changed(&was, &now, &by_itself).0 {
+            let red = turns_red(&now).filter(|_| !changed(&was, &now, &by_itself).0);
+            let sign = reds.see(red, &now, &lately);
+            if sign == Sign::Stays {
                 return Err(self.stopped("after", self.care.before + i + 1, RED));
             }
             let rests = before.as_ref().is_some_and(|before| {
-                own.is_none_or(|own| before.rests(&now, own)) && changed(before, &now, &by_itself).1.is_empty()
+                own.is_none_or(|own| before.rests(&now, own)) && all_changed(before, &now, &by_itself).1.is_empty()
             });
             if !rests {
                 answered = began.elapsed();
             }
+            if self.care.tells && !before.as_ref().unwrap_or(&was).rests(&now, &EVERYWHERE) {
+                moved = Some(looked);
+            }
             // The look has to show how it was then, however long it took.
             let time = looked - began;
-            let is_enough = if is_told { has_worked(&now) } else { shows(&now) };
-            if time >= patience.max(least) || (time >= least && rests && is_enough) {
+            let calm = is_calm(moved, CALM);
+            let is_seen = !claims || !can_be_seen || (calm && has_gone(&now));
+            let is_enough = if is_told { has_worked(&now, calm) && is_seen } else { shows(&now) };
+            let is_over = time >= patience.max(least) && (!claims || time >= PROVES || is_calm(moved, ANSWERS));
+            if sign == Sign::None && (is_over || (time >= least && rests && is_enough)) {
                 break now;
             }
             before = Some(now);
@@ -633,11 +1003,18 @@ impl<'a> Row<'a> {
             let is_list = || own.is_some_and(|own| is_a_list(&beyond, &was, now, own));
             !much || may_open || known.is_back(&was, now, &by_itself, lines) || is_list()
         };
-        let Some((now, is_right)) = at_rest(&window, known, now, is_near, stop)? else { return Ok(false) };
+        let looked = Instant::now();
+        let Some((mut now, is_right)) = at_rest(&window, known, now, is_near, stop)? else { return Ok(false) };
+        let mut is_red = false;
+        if is_right && own.is_some() && !plan.rolls {
+            // An error under a field moves what is below it.
+            let looked = stays_red(&window, known, now, turns_red, &lately, stop)?;
+            let Some(looked) = looked else { return Ok(false) };
+            (now, is_red) = looked;
+        }
         let trouble = if !is_right {
             Some(BEYOND)
-        } else if own.is_some() && !plan.rolls && turns_red(&now) {
-            // An error under a field moves what is below it.
+        } else if is_red {
             Some(RED)
         } else {
             typed.filter(|_| !shows(&now)).map(|_| MISSING)
@@ -660,17 +1037,26 @@ impl<'a> Row<'a> {
                 self.scenes.learn(known, habit);
             }
         }
+        let has_opened = changed(known.last.as_ref().unwrap_or(&was), &now, &by_itself).0;
+        if let Some(judged) = plan.judged(own) {
+            let red = now.red_beyond(&judged.part, &Red::default(), &[]);
+            known.lately.push_front(Judged { red, ..judged });
+            known.lately.truncate(LATELY);
+        }
         match own {
             Some(own) => known.seen.learn(&now, own),
             None => known.seen.learn_red(&now),
         }
-        let has_worked = has_worked(&now);
+        let has_worked =
+            has_worked(&now, is_calm(moved, CALM)) && (!claims || (is_calm(moved, CALM) && has_gone(&now)));
+        // Nobody has kept count of what moved while it was waited for once more.
+        self.moved = if looked.elapsed() >= CALM { Some(Instant::now()) } else { moved };
         // What has opened stays unknown to the AI, so nothing is done at a place before it has seen it.
         let last = known.last.get_or_insert(was);
-        let (has_opened, _) = changed(last, &now, &by_itself);
         if !has_opened {
             *last = now.clone();
         }
+        known.done = Some(Instant::now());
         self.opened = has_opened || is_opener;
         self.rolled = has_opened && plan.rolls;
         self.look = Some((window, now, Instant::now()));
@@ -686,6 +1072,7 @@ impl<'a> Row<'a> {
     pub fn end(self) {
         let known = self.windows.into_iter().map(|one| one.known);
         known.filter(|known| known.picture > 0).for_each(|known| self.scenes.keep(known));
+        self.went.into_iter().for_each(|when| self.scenes.went(&self.whose, when));
     }
 
     /// Before or after so many steps, counted from the first one of the request or the script.
@@ -695,12 +1082,83 @@ impl<'a> Row<'a> {
 }
 
 const MOVED: &str = "the window no longer looks as in your last picture, so something opened, loaded or moved. Nothing was \
-                     done there. This is how it looks now: work it out again from this picture.";
+                     done there. This is how it looks now. See whether the steps still fit.";
 const MISSING: &str = "nothing appeared where that was typed. This is how it looks now.";
 const RED: &str = "something red appeared, which usually means that this was wrong. Put it right before you go on. This is \
                    how it looks now.";
 const BEYOND: &str =
     "the window changed far beyond that step, such as a message that opened. This is how it looks now.";
+
+/// Whether red says that the last step was wrong: at what was typed or pressed, right beside it, or as a message in words.
+/// A badge, a face or what else is red on a page has nothing to do with it.
+fn is_wrong(red: &Red, now: &Scene, lately: &VecDeque<Judged>) -> bool {
+    red.has_words() || lately.iter().any(|step| red.is_in(&now.squares(&step.part)))
+}
+
+/// What has turned red at the last steps since they were seen to go well. A frame around what is chosen is with the newest one
+/// by then, and without a place nobody can tell it from a mistake.
+fn came_late(now: &Scene, late: &VecDeque<Judged>, newest: Option<&Judged>) -> Red {
+    let mut frames: Vec<Area> = newest.iter().map(|step| now.squares(&step.frame)).collect();
+    let mut all = Red::default();
+    for step in late.iter().filter(|step| step.part != EVERYWHERE) {
+        all = all.and(now.red_beyond(&step.part, &step.red, &frames));
+        frames.push(now.squares(&step.frame));
+    }
+    all
+}
+
+/// Red that may say that something was wrong, over several looks.
+#[derive(Default)]
+struct Reds {
+    /// Since when there is any, and what has been there since then in every look.
+    began: Option<Instant>,
+    stays: Option<(Instant, Red)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Sign {
+    None,
+    /// It has yet to be seen whether it stays.
+    May,
+    Stays,
+}
+
+impl Reds {
+    fn see(&mut self, red: Option<Red>, now: &Scene, lately: &VecDeque<Judged>) -> Sign {
+        let was = self.stays.take();
+        let Some(red) = red.filter(|red| is_wrong(red, now, lately)) else { return Sign::None };
+        let same = was.map(|(since, was)| (since, was.both(&red))).filter(|(_, both)| is_wrong(both, now, lately));
+        if same.is_none() && self.began.get_or_insert_with(Instant::now).elapsed() >= FALLS {
+            return Sign::None;
+        }
+        let (since, red) = same.unwrap_or_else(|| (Instant::now(), red));
+        self.stays = Some((since, red));
+        if since.elapsed() >= STAYS { Sign::Stays } else { Sign::May }
+    }
+}
+
+/// Look until it is clear whether red that says that something is wrong stays there. Nothing if the window has closed
+/// meanwhile.
+fn stays_red(
+    window: &Target,
+    known: &Known,
+    mut now: Scene,
+    red: impl Fn(&Scene) -> Option<Red>,
+    lately: &VecDeque<Judged>,
+    stop: Stop,
+) -> Result<Option<(Scene, bool)>, ActError> {
+    let mut reds = Reds::default();
+    loop {
+        match reds.see(red(&now), &now, lately) {
+            Sign::May => {}
+            sign => return Ok(Some((now, sign == Sign::Stays))),
+        }
+        stop()?;
+        sleep(DRAWS);
+        let Some(next) = look(window, Some(known)) else { return Ok(None) };
+        now = next;
+    }
+}
 
 /// Look again and again until the window looks right, or until it has come to rest and does not. Nothing if it has closed
 /// meanwhile.
@@ -727,6 +1185,36 @@ fn at_rest(
             (since, same) = (Instant::now(), 0);
         }
         now = next;
+    }
+}
+
+/// How the window looks once what the step before has brought about is over, and what still moves then. Not before `from`, and
+/// something may have `moved` already. `was` is the last look at it. Nothing if it has closed meanwhile.
+fn settled(
+    window: &Target,
+    known: Option<&Known>,
+    mut was: Option<Scene>,
+    (from, mut moved): (Instant, Option<Instant>),
+    stop: Stop,
+) -> Result<Option<(Scene, Others)>, ActError> {
+    let (began, mut first) = (Instant::now(), None::<Scene>);
+    loop {
+        stop()?;
+        let Some(now) = look(window, known) else { return Ok(None) };
+        if was.as_ref().is_some_and(|was| !was.rests(&now, &EVERYWHERE)) {
+            moved = Some(Instant::now());
+        }
+        if Instant::now() >= from && moved.is_none_or(|moved| moved.elapsed() >= CALM) {
+            return Ok(Some((now, Others::new())));
+        }
+        let first = first.get_or_insert_with(|| now.clone());
+        if began.elapsed() >= TELLS {
+            let mut moving = first.others(&now, Strict::Moving);
+            moving.extend(was.iter().flat_map(|was| was.others(&now, Strict::Moving)));
+            return Ok(Some((now, moving)));
+        }
+        was = Some(now);
+        sleep(DRAWS);
     }
 }
 
@@ -759,6 +1247,91 @@ use capture::window as picture;
 #[cfg(test)]
 use quiet::desk::picture;
 
+/// The places in this window to which these steps go.
+fn places(plans: &[Plan], window: &Target) -> Vec<Point> {
+    let all = plans.iter().flat_map(|plan| [plan.at, plan.to]).flatten();
+    all.filter(|place| window.frame.has(*place)).collect()
+}
+
+fn cell((x, y): Point) -> Rect {
+    Rect { x, y, w: 0.0, h: 0.0 }.wider(CELL)
+}
+
+/// What has changed between two looks and is no reason to stop a row, because the row is only out of date where its steps go:
+/// what lay below something that has left, and something small that came or went far from all of these places, such as a hint
+/// or "50 % done". Behind a message that wants an answer first, the page goes dark.
+/// `seen` is the picture that the AI knows.
+fn passing(seen: &Scene, was: &Scene, now: &Scene, places: Option<&[Rect]>) -> Others {
+    // What was below it the AI has never seen, or it is still there.
+    let mut all = all_blocks(&seen.uncovered(now));
+    for left in was.uncovered(now) {
+        let blocks = all_blocks(&[left]);
+        if now.is_as_in(seen, &blocks) {
+            all.extend(blocks);
+        }
+    }
+    if let Some(places) = places.filter(|_| !was.goes_dark(now)) {
+        let mut others = was.others(now, Strict::Moving);
+        leave_out(&mut others, &all);
+        let is_hint = |piece: &Others| was.is_covering(seen, now, piece) && !was.reddens(now, piece);
+        all.extend(far_away(others, now, places, is_hint));
+    }
+    all
+}
+
+/// The same between the picture that the AI got and the first step, where all is again as in the picture before that one: a
+/// small hint that has left, and whatever the page was still playing with after the last step of the AI.
+fn gone_again((earlier, plays): (&Scene, bool), seen: &Scene, now: &Scene, places: &[Rect]) -> Others {
+    let mut all = all_blocks(&seen.uncovered(now));
+    let mut others = seen.others(now, Strict::Same);
+    leave_out(&mut others, &all);
+    let is_again = |piece: &Others| now.is_as_in(earlier, piece);
+    // A row, a column or a box turns, and not the whole board.
+    all.extend(match plays && others.len() <= PLAYS {
+        true => pieces(&others).into_iter().filter(is_again).flatten().collect(),
+        false => far_away(others, now, places, is_again),
+    });
+    all
+}
+
+/// What has gone from another part of the page after the AI's own last step, such as a column that told of what has just been
+/// deleted, also if a drawing or "Nothing is selected" has come for it. No next record stands there now, no question has come where
+/// nothing was, and most of the page is as it was.
+fn emptied_aside(seen: &Scene, now: &Scene, places: &[Rect]) -> Others {
+    let places: Vec<_> = places.iter().map(|place| now.blocks(place)).collect();
+    let is_near = |at: i32, all: &Range<i32>| at >= all.start - APART && at < all.end + APART;
+    let is_at = |(col, row): &Block| places.iter().any(|(cols, rows)| is_near(*col, cols) && is_near(*row, rows));
+    let mut others = seen.others(now, Strict::Same);
+    leave_out(&mut others, &all_blocks(&seen.uncovered(now)));
+    let aside: Others = pieces(&others).into_iter().filter(|piece| !piece.keys().any(is_at)).flatten().collect();
+    let (went, came) = seen.words_that_went_and_came(now, &aside);
+    if went * 2 >= aside.len() && came < went && others.len() * 4 < seen.filled().len() { aside } else { Others::new() }
+}
+
+/// What else has changed on this page, and what has come over it and lies there now, such as a message or a hint: a box that would have
+/// left the other way round. Nothing if it is another page now, or has gone dark behind a question. Then nobody knows what that says.
+fn others_and_over(page: &Scene, now: &Scene) -> Option<(Others, Vec<Area>)> {
+    let (mut others, over) = (page.others(now, Strict::Moving), now.uncovered(page));
+    leave_out(&mut others, &all_blocks(&over));
+    let is_another = others.len() * 4 >= page.filled().len() * 3;
+    (!is_another && !page.goes_dark(now)).then_some((others, over))
+}
+
+/// The small pieces of it that are far from all of these places and of which this is so. Nothing if there are many: then the
+/// page is another one now.
+fn far_away(others: Others, now: &Scene, places: &[Rect], is_so: impl Fn(&Others) -> bool) -> Others {
+    let places: Vec<_> = places.iter().map(|place| now.blocks(place)).collect();
+    let is_far = |piece: &Others| {
+        let is_at = |(col, row): &Block| {
+            let is_near = |at: i32, all: &Range<i32>| at >= all.start - 1 && at <= all.end;
+            places.iter().any(|(cols, rows)| is_near(*col, cols) && is_near(*row, rows))
+        };
+        is_small(piece) && !piece.keys().any(is_at) && is_so(piece)
+    };
+    let far: Others = pieces(&others).into_iter().filter(is_far).flatten().collect();
+    if far.len() <= FEW { far } else { Others::new() }
+}
+
 /// Where the steps of a row go, and what lies around.
 fn around(at: Point, places: impl Iterator<Item = Point>) -> Rect {
     let (mut low, mut high) = (at, at);
@@ -777,7 +1350,6 @@ pub(super) fn own_part(plan: &Plan, window: &Target) -> Option<Rect> {
     let Some((x, y)) = plan.at else {
         return field().filter(|field| plan.types && field.is_text()).map(|field| field.frame);
     };
-    let cell = |(x, y): Point| Rect { x, y, w: 0.0, h: 0.0 }.wider(CELL);
     let own = cell((x, y)).and(&cell(plan.to.unwrap_or((x, y))));
     if plan.text.is_empty() {
         return Some(own);
@@ -809,6 +1381,13 @@ pub(super) fn line_of(own: &Rect, plan: &Plan) -> Rect {
     }
     let line = plan.at.map_or(*own, |(_, y)| Rect { y: y - LINE, h: 2.0 * LINE, ..*own });
     Rect { x: EVERYWHERE.x, w: EVERYWHERE.w, ..own.and(&line) }
+}
+
+fn is_a_deed(label: &str) -> bool {
+    let words = label.to_lowercase();
+    let words: Vec<_> = words.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    let words = words.join(" ") + " ";
+    DEEDS.iter().any(|deed| words.starts_with(&format!("{deed} ")))
 }
 
 /// Whether some of these blocks belong to what is known to change, if anything is.

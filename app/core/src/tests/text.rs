@@ -1,4 +1,4 @@
-use crate::ending::Ending;
+use crate::ending::{Ending, needs_no_care};
 use crate::sentences::Sentences;
 use crate::words::{agreement, is_echo, means_stop};
 
@@ -102,6 +102,13 @@ fn some_sentences_are_whole() {
         "What does Tom want?",
         "how many mails are there",
         "Can you open the first mail",
+        // What people say before an order lacks nothing either.
+        "All right, now I need you to open the calendar.",
+        "I want you to solve the crossword",
+        "No, open the other one.",
+        "I'd like to create a new album",
+        "Two of them are left. Click on them.",
+        "Got it. I need to go to the garden page.",
     ] {
         assert_eq!(Ending::of(said), Ending::Whole, "{said}");
     }
@@ -121,6 +128,11 @@ fn some_sentences_hang_in_the_air() {
         "Look for a flight,",
         "Go to the page with",
         "I was thinking...",
+        "Can you",
+        "Okay, could you",
+        "Eyeline, would you",
+        "I need",
+        "Okay, I want you",
     ] {
         assert_eq!(Ending::of(said), Ending::Hanging, "{said}");
     }
@@ -130,6 +142,7 @@ fn some_sentences_hang_in_the_air() {
 fn some_sentences_can_go_on() {
     for said in [
         "The blue one",
+        "And you",
         "Write hello",
         "I like it",
         "Thanks",
@@ -137,7 +150,29 @@ fn some_sentences_can_go_on() {
         "What",
         "Delete this mail",
         "Okay, send it",
+        "No",
+        "All right",
+        "I need you to delete both albums",
+        "I want you to write to Kim",
+        "Delete the album. Click on the other one.",
+        // They think about what it says.
+        "Create a note that says milk",
+        "I want you to create an event called dinner",
+        "Translate good morning",
+        "That was the garden. I think",
     ] {
         assert_eq!(Ending::of(said), Ending::Open, "{said}");
+    }
+}
+
+#[test]
+fn what_sends_deletes_or_is_typed_needs_care() {
+    for said in ["Okay, the blue one", "I like the second garden more", "Name it as you like"] {
+        assert!(needs_no_care(said), "{said}");
+    }
+    for said in
+        ["The blue one, and delete the others", "I would send it", "And then type hello", "A list that says milk"]
+    {
+        assert!(!needs_no_care(said), "{said}");
     }
 }

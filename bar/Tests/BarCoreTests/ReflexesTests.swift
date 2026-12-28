@@ -355,15 +355,30 @@ struct FoldersTests {
 }
 
 struct EndingTests {
-    @Test(arguments: ["Open Notes", "Click on archive", "Go back", "Undo", "What does Tom want?", "how many mails are there", "Can you open the first mail"])
+    @Test(arguments: [
+        "Open Notes", "Click on archive", "Go back", "Undo", "What does Tom want?", "how many mails are there", "Can you open the first mail",
+        // What people say before an order lacks nothing either.
+        "All right, now I need you to open the calendar.", "I want you to solve the crossword", "No, open the other one.",
+        "I'd like to create a new album", "Two of them are left. Click on them.", "Got it. I need to go to the garden page.",
+    ])
     func isWhole(_ said: String) { #expect(Ending(of: said) == .whole) }
 
     @Test(arguments: [
         "Open Notes and", "Then go to", "Send it to Tom and then", "Move it by five", "Call 0 4", "My name is K A", "Because", "Open the",
-        "Look for a flight,", "Go to the page with", "I was thinking...",
+        "Look for a flight,", "Go to the page with", "I was thinking...", "Can you", "Okay, could you", "Eyeline, would you", "I need", "Okay, I want you",
     ])
     func isHanging(_ said: String) { #expect(Ending(of: said) == .hanging) }
 
-    @Test(arguments: ["The blue one", "Write hello", "I like it", "Thanks", "Tell Tom that I am late", "What", "Delete this mail", "Okay, send it"])
+    @Test(arguments: [
+        "The blue one", "And you", "Write hello", "I like it", "Thanks", "Tell Tom that I am late", "What", "Delete this mail", "Okay, send it", "No",
+        "All right", "I need you to delete both albums", "I want you to write to Kim", "Delete the album. Click on the other one.", "That was the garden. I think",
+        // They think about what it says.
+        "Create a note that says milk", "I want you to create an event called dinner", "Translate good morning",
+    ])
     func isOpen(_ said: String) { #expect(Ending(of: said) == .open) }
+
+    @Test func whatSendsDeletesOrIsTypedNeedsCare() {
+        #expect(["Okay, the blue one", "I like the second garden more", "Name it as you like"].allSatisfy(Ending.needsNoCare))
+        #expect(!["The blue one, and delete the others", "I would send it", "And then type hello", "A list that says milk"].contains(where: Ending.needsNoCare))
+    }
 }

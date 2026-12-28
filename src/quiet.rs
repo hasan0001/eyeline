@@ -36,6 +36,7 @@ pub mod elements;
 #[cfg(any(not(target_os = "macos"), test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod engine;
+pub mod lookout;
 pub mod menu;
 #[cfg(test)]
 mod tests;
@@ -48,7 +49,7 @@ use crate::apps::App;
 use crate::hand::{Called, Doing, Hand};
 use crate::input::{ActError, BAR, Button, By, Do, How, Modifier, Place, STILL, Step, desktop, is_bar, running};
 use desk::{Node, Value};
-use elements::Elements;
+use elements::{Elements, Listed};
 use std::cell::Cell;
 use std::path::Path;
 use std::sync::Arc;
@@ -229,6 +230,15 @@ impl From<ActError> for No {
     }
 }
 
+impl From<No> for ActError {
+    fn from(no: No) -> ActError {
+        match no {
+            No::NeedsFront(why) => ActError::new(409, why),
+            No::Refused(e) => e,
+        }
+    }
+}
+
 fn needs_front<T>(why: impl Into<String>) -> Result<T, No> {
     Err(No::NeedsFront(why.into()))
 }
@@ -332,6 +342,151 @@ pub struct About {
     pub is_secret: bool,
 }
 
+/// Marks that say nothing, however many of them stand in a name.
+const SAYS_NOTHING: &str = "\"\u{201c}\u{201d}\u{201e}\u{2018}\u{201a}.\u{2026},:;!?()[]{}";
+/// With one of these it is another name: "Volume" is neither "Volume +" nor "Volume -".
+const SAYS_MORE: &str = "+-#%$\u{20ac}\u{a3}\u{a5}";
+const DASHES: [char; 6] = ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}'];
+
+/// Whether a control is called just so. How it is written says nothing, and any other sign may be missing on one side, such as
+/// the arrow behind "Next". But "Price \u{25b2}" is not "Price \u{25bc}", and in a name without letters every sign counts.
+fn is_called(label: &str, name: &str) -> bool {
+    let small = |text: &str| text.trim().to_lowercase().replace(DASHES, "-").replace(['\'', '\u{2019}'], "");
+    let (label, name) = (small(label), small(name));
+    // The words, and between them the signs that say more.
+    let parts = |text: &str| -> Vec<String> {
+        let is_letter = |letter: Option<char>| letter.is_some_and(char::is_alphabetic);
+        let (mut parts, mut is_in_word) = (Vec::<String>::new(), false);
+        for (at, sign) in text.char_indices() {
+            // Between two words a dash says nothing: "Skip-ad".
+            let joins = || {
+                let (before, after) = (text[..at].trim_end(), text[at + sign.len_utf8()..].trim_start());
+                sign == '-' && is_letter(before.chars().next_back()) && is_letter(after.chars().next())
+            };
+            match parts.last_mut() {
+                Some(word) if is_in_word && sign.is_alphanumeric() => word.push(sign),
+                _ if sign.is_alphanumeric() || (SAYS_MORE.contains(sign) && !joins()) => parts.push(sign.into()),
+                _ => {}
+            }
+            is_in_word = sign.is_alphanumeric();
+        }
+        parts
+    };
+    let others = |text: &str| -> String {
+        let says_other = |c: &char| {
+            !c.is_alphanumeric() && !c.is_whitespace() && !SAYS_NOTHING.contains(*c) && !SAYS_MORE.contains(*c)
+        };
+        text.chars().filter(says_other).collect()
+    };
+    let (own, asked) = (others(&label), others(&name));
+    let is_like = || parts(&label) == parts(&name) && (own == asked || own.is_empty() || asked.is_empty());
+    label == name || (name.contains(char::is_alphabetic) && is_like())
+}
+
+/// Wait until what this step names is there and can be used, but no longer than `time`, or without one look only once. Gives the
+/// step with the number of that control, so that nobody has to look for it a second time, and how long it was waited for: not at
+/// all if it was there. `doze` sleeps, and ends the wait with an error when nobody wants it any more.
+///
+/// Only the whole name counts, because what stands there until then often has a part of it, such as "Skip intro".
+pub fn comes(
+    elements: &Elements,
+    step: &Step,
+    time: Option<Duration>,
+    doze: impl Fn(Duration) -> Result<(), ActError>,
+) -> Result<(Step, Duration), ActError> {
+    let Some(Place::Named { name, role, came: None, .. }) = step.place() else {
+        return Ok((step.clone(), Duration::ZERO));
+    };
+    let is_text = matches!(step.what, Do::Type { .. });
+    let kind = role.as_deref().and_then(elements::kind_of);
+    // The owner may go elsewhere meanwhile, where something can be called the same.
+    let front = if step.app.is_none() { Some(desktop::keyboard_target().or_else(refuse)?) } else { None };
+    let (began, mut waited, mut stood) = (Instant::now(), Duration::ZERO, None);
+    loop {
+        let looked = Instant::now();
+        let app = front.clone().map_or_else(|| running(step.app.as_deref().unwrap_or_default()), Ok)?;
+        let window = target(&allowed(app)?, None).map_err(ActError::from);
+        if let Ok(window) = &window {
+            elements.trees.page(window, &|| doze(Duration::ZERO).is_ok());
+            doze(Duration::ZERO)?;
+        }
+        let seen = window.and_then(|window| {
+            let all = elements.list(&window, false).map_err(|e| ActError::new(409, e))?;
+            Ok((window, all))
+        });
+        let all = seen.as_ref().map_or(&[][..], |(_, all)| all);
+        let takes = |one: &&Listed| !is_text || ["field", "combobox", "menu"].contains(&one.role);
+        let same: Vec<_> = all.iter().filter(|one| is_called(&one.label, name)).filter(takes).collect();
+        let is_over = time.is_some_and(|time| began.elapsed() >= time);
+        let stood = stood.get_or_insert_with(|| same.iter().map(|one| one.id).collect::<Vec<_>>());
+        // An AI that has not seen it guesses its kind. But what has stood there all the time and is of another kind is not what was
+        // to come.
+        let may_be = |one: &Listed| is_text || is_over || !stood.contains(&one.id);
+        let meant = or_all(&same, |one| kind.is_none_or(|kind| kind == one.role), may_be);
+        let meant = or_all(&meant, |one| one.label.trim().to_lowercase() == name.trim().to_lowercase(), |_| true);
+        match &meant[..] {
+            [one] if one.enabled => return Ok((step.clone().found(Some(one.id)), waited)),
+            [_, _, ..] => {
+                let (many, some) = (meant.len(), meant.iter().take(6).map(|one| line(one)).collect::<Vec<_>>());
+                let why = format!("{many} controls match {name:?}; name one by its number: {}", some.join(", "));
+                return Err(ActError::new(409, why));
+            }
+            _ => {}
+        }
+        let Some(time) = time else {
+            return Err(ActError { comes: true, ..ActError::new(409, format!("{name:?} is not there yet")) });
+        };
+        if is_over {
+            let wants = if is_text { Wants::Text } else { Wants::Any };
+            let missing = match (&seen, meant.first()) {
+                (Ok((window, _)), Some(one)) => Some(stopped(window, format!("shows {} greyed out", line(one)))),
+                (Ok((window, all)), None) => missing(elements, window, all, (name, role.as_deref()), wants),
+                (Err(e), _) => Some(ActError { look: e.look, ..ActError::new(e.status, e.message.clone()) }),
+            };
+            // Without an error it has come just now.
+            if let Some(e) = missing {
+                let (why, seconds) = (e.message.trim_end_matches('.'), (time.as_secs_f64() * 10.0).round() / 10.0);
+                return Err(ActError { message: format!("{why}. It stayed so for {seconds} s."), ..e });
+            }
+        }
+        // An app that takes long to tell what it shows is asked for half of the time at most.
+        doze(APPEARS.max(looked.elapsed()).min(time.saturating_sub(began.elapsed())))?;
+        waited = began.elapsed();
+    }
+}
+
+/// Those that fit, or without any the ones that may be meant all the same.
+fn or_all<'a>(all: &[&'a Listed], fits: impl Fn(&Listed) -> bool, may_be: impl Fn(&Listed) -> bool) -> Vec<&'a Listed> {
+    let some: Vec<_> = all.iter().copied().filter(|one| fits(one)).collect();
+    if some.is_empty() { all.iter().copied().filter(|one| may_be(one)).collect() } else { some }
+}
+
+/// What a window shows that has no control of this name: one that has more in its name, or else all there is.
+fn missing(
+    elements: &Elements,
+    target: &Target,
+    all: &[Listed],
+    (name, role): (&str, Option<&str>),
+    wants: Wants,
+) -> Option<ActError> {
+    let part = name.trim().to_lowercase();
+    let near: Vec<_> = all.iter().filter(|one| one.label.to_lowercase().contains(&part)).take(6).map(line).collect();
+    if near.is_empty() {
+        return elements.named(target, name, role, wants).err();
+    }
+    let what = if wants == Wants::Text { "shows no field called" } else { elements::ABSENT };
+    Some(stopped(target, format!("{what} {name:?}, but {}", near.join(", "))))
+}
+
+/// The AI goes on from what is there now, as for a name that is missing.
+fn stopped(target: &Target, why: String) -> ActError {
+    ActError { look: true, ..ActError::new(409, format!("STOPPED: {} {why}", target.app.name)) }
+}
+
+fn line(one: &Listed) -> String {
+    format!("{} {} {:?}", one.id, one.role, one.label)
+}
+
 fn names_a_search(label: &str) -> bool {
     let label = label.to_lowercase();
     ["search", "address", "find"].iter().any(|word| label.contains(word))
@@ -339,14 +494,19 @@ fn names_a_search(label: &str) -> bool {
 
 pub struct Quiet {
     pub hand: Arc<Hand>,
-    elements: Arc<Elements>,
+    pub elements: Arc<Elements>,
     menus: menu::Menus,
     /// What the last place that was looked up is called, for whoever notes what was done.
     pub called: Cell<Option<Called>>,
+    /// And where it lies, if it was found by its name or number.
+    pub found: Cell<Option<Point>>,
     /// The click in hand is there for the text that comes after it.
     pub leads: bool,
     /// What a step names may take so long to appear, because the step before has only just opened it.
     pub appears: Duration,
+    /// The app was just asked what lies at the place of the click in hand, and in which window. Nobody asks a second time, because
+    /// what has come there may soon be gone.
+    pub is_known: bool,
 }
 
 impl Quiet {
@@ -356,8 +516,10 @@ impl Quiet {
             elements,
             menus: menu::Menus::default(),
             called: Cell::default(),
+            found: Cell::default(),
             leads: false,
             appears: Duration::ZERO,
+            is_known: false,
         }
     }
 
@@ -378,6 +540,9 @@ impl Quiet {
         let (how, app) = match &step.what {
             Do::Click { at, button, count } => {
                 let spot = self.spot_in_time(named, at, Wants::Any, stops)?;
+                if self.is_known && step.window.is_some_and(|window| window != spot.target.window) {
+                    return refuse(format!("another window of {} lies there now", spot.target.app.name));
+                }
                 stops.uses(&spot.target.app)?;
                 match spot.target.kind {
                     // The click works without, so nobody waits for it.
@@ -417,7 +582,9 @@ impl Quiet {
                 (self.key(&target, key, held, stops)?, target.app)
             }
             Do::Move(_) => return needs_front("only the real mouse can hover"),
-            Do::Wait(_) | Do::OpenApp { .. } | Do::Open { .. } => return needs_front("not an action in a window"),
+            Do::Catch { .. } | Do::Wait(_) | Do::OpenApp { .. } | Do::Open { .. } => {
+                return needs_front("not an action in a window");
+            }
         };
         Ok(Done { how, app })
     }
@@ -441,6 +608,7 @@ impl Quiet {
     fn spot(&self, app: Option<&str>, place: &Place, wants: Wants) -> Result<Spot, No> {
         let spot = self.find(app, place, wants)?;
         self.called.set(spot.called.clone());
+        self.found.set(matches!(place, Place::Element(_) | Place::Named { .. }).then_some(spot.at));
         Ok(spot)
     }
 
@@ -469,14 +637,14 @@ impl Quiet {
                 let (at, node) = meant.unwrap_or((target.frame.middle(), None));
                 Ok(Spot { target, at, node, called: None })
             }
-            Place::Element(id) => {
+            Place::Element(id) | Place::Named { came: Some(id), .. } => {
                 let spot = self.elements.find(*id)?;
                 match app.filter(|app| app.pid != spot.target.app.pid) {
                     Some(app) => refuse(format!("element {id} is in {}, not in {}", spot.target.app.name, app.name)),
                     None => Ok(spot),
                 }
             }
-            Place::Named { name, role } => {
+            Place::Named { name, role, .. } => {
                 let app = app.map_or_else(desktop::keyboard_target, Ok).or_else(refuse)?;
                 Ok(self.elements.named(&target(&allowed(app)?, None)?, name, role.as_deref(), wants)?)
             }
@@ -485,10 +653,7 @@ impl Quiet {
 
     /// The window that a step is meant for, before anything is done there. `at` is the place that it goes to, if it names one.
     pub fn window_meant(&self, step: &Step, at: Option<Point>, aimed: Option<&App>) -> Option<Target> {
-        if let Do::Click { at: Place::Element(id), .. }
-        | Do::Scroll { at: Place::Element(id), .. }
-        | Do::Type { into: Some(Place::Element(id)), .. } = &step.what
-        {
+        if let Some(Place::Element(id) | Place::Named { came: Some(id), .. }) = step.place() {
             return Some(self.elements.find(*id).ok()?.target);
         }
         let app = match (&step.app, at) {
@@ -513,7 +678,7 @@ impl Quiet {
                 None => field(aimed.cloned()),
             },
             // The one that is named is looked at when it is found.
-            Do::Type { into: Some(Place::Element(id)), .. } => {
+            Do::Type { into: Some(Place::Element(id) | Place::Named { came: Some(id), .. }), .. } => {
                 let spot = self.elements.find(*id).ok();
                 spot.and_then(|spot| Some((spot.called, spot.node?.facts().ok()?)))
             }
@@ -531,11 +696,8 @@ impl Quiet {
 
     /// The app and the point of the desktop that a place stands for, for the real mouse.
     pub fn point(&self, app: Option<&str>, place: &Place) -> Result<(App, Point), ActError> {
-        match self.spot(app, place, Wants::Any) {
-            Ok(spot) => Ok((spot.target.app, spot.at)),
-            Err(No::Refused(e)) => Err(e),
-            Err(No::NeedsFront(why)) => Err(ActError::new(409, why)),
-        }
+        let spot = self.spot(app, place, Wants::Any)?;
+        Ok((spot.target.app, spot.at))
     }
 
     pub fn tell_open(&self, name: &str) {
@@ -575,7 +737,7 @@ impl Quiet {
         if front.pid != target.app.pid {
             return Ok(Room::Free);
         }
-        if !desk::key_window(front.pid).is_none_or(|window| window.is_near(&target.frame)) {
+        if !is_in_front(target, &front) {
             return Ok(Room::Beside);
         }
         stops.still()?;
@@ -600,6 +762,9 @@ impl Quiet {
         stops: &mut dyn Stops,
     ) -> Result<How, No> {
         let room = if is_choice(spot) { Room::Free } else { self.room(&spot.target, stops)? };
+        if self.is_known && takes_clicks(&spot.target) && room == Room::Free {
+            return self.post_click(spot, button, count, modifiers, stops);
+        }
         let node = spot.node.clone().or_else(|| desk::hit(&spot.target, spot.at));
         stops.check()?;
         let mut why = format!("{} has no control there that works in the background", spot.target.app.name);
@@ -799,6 +964,9 @@ impl Quiet {
             return needs_front(format!("{} takes typed text only in front", target.app.name));
         }
         if !desk::posts() {
+            if field.is_some() {
+                mark_address(&node, &facts, target.kind);
+            }
             let how = self.write(&spot, &node, &facts, text, stops)?;
             // What is typed next goes on in the same field.
             if field.is_some() {
@@ -813,6 +981,9 @@ impl Quiet {
             return needs_front(format!("{} does not take the keyboard in the background", facts.called()));
         }
         self.begin(&spot, Doing::Type, stops)?;
+        if field.is_some() {
+            mark_address(&node, &facts, target.kind);
+        }
         if target.kind == Kind::Native && node.settable("AXSelectedText") {
             return self.insert(&spot, &node, &facts, text, stops);
         }
@@ -1247,6 +1418,12 @@ fn target(app: &App, at: Option<Point>) -> Result<Target, No> {
     desk::target(app, at, desk::kind(app)).or_else(needs_front)
 }
 
+/// Whether this very window has the keyboard, when that app is in front.
+fn is_in_front(target: &Target, front: &App) -> bool {
+    let is_near = |window: Rect| window.is_near(&target.frame);
+    front.pid == target.app.pid && desk::key_window(front.pid).is_none_or(is_near)
+}
+
 fn beside(target: &Target) -> String {
     format!("the owner is using another window of {}", target.app.name)
 }
@@ -1390,6 +1567,18 @@ fn value(node: &Node) -> String {
 
 fn length(node: &Node) -> Option<usize> {
     node.number("AXNumberOfCharacters").map(|n| n as usize)
+}
+
+/// Whoever names the address field of a browser means all of it. The browser does not always mark the old address by itself, and then
+/// the new one stood in front of it. A field of a page that is called "Email address" keeps what it holds.
+fn mark_address(node: &Node, facts: &Facts, kind: Kind) {
+    if kind.is_web()
+        && facts.is_address()
+        && !is_in_page(node)
+        && let Some(all) = length(node)
+    {
+        let _ = node.set("AXSelectedTextRange", Value::Range(0, all));
+    }
 }
 
 /// A browser completes what is typed into its address field, and Return would open that: "face" goes to facebook.com. What it

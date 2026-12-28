@@ -9,8 +9,10 @@
 mod engine;
 mod list;
 mod meant;
+mod rest;
 mod script;
 mod tools;
+mod words;
 
 use crate::hub::lock;
 use serde_json::{Value, json};

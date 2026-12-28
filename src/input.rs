@@ -22,6 +22,7 @@ mod pointer;
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(unused_imports))]
 pub use pointer::{flag, turned};
+mod catch;
 mod guard;
 mod halts;
 mod pause;
@@ -46,7 +47,7 @@ use crate::bar;
 use crate::hand::Hand;
 use crate::hub::{Frame, Hub, lock};
 use crate::orders::record::Record;
-use crate::quiet::elements::Elements;
+use crate::quiet::{Rect, elements::Elements};
 use crate::settings::Store;
 pub use guard::{Care, Of, Scenes};
 pub use halts::STOPPED;
@@ -66,6 +67,15 @@ pub const MAX_ACTIONS: usize = 100;
 const LONGEST_URL: usize = 2000;
 /// The most `wait` time one request may ask for, summed over its actions.
 const MAX_WAIT_MS: u64 = 10_000;
+/// So long all that one request names may take to come, in all. The wait for its turn is taken off that, so with its own waits and
+/// with the owner's hands at work it stays below the 55 seconds that a connector has for one call. Only whoever has to wait long
+/// for the worker once more, after the name has come, can get above that. Then the connector hangs up, and the rest is left out.
+const COMES: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
+/// The most things that one step presses by itself as they come, how long it takes for them in all if the AI does not say, and
+/// how long all such steps of one request may take together.
+const MOST_CAUGHT: f64 = 60.0;
+const CATCHES: Duration = Duration::from_secs(10);
+const LONGEST_CATCH: Duration = Duration::from_secs(30);
 /// macOS cuts the text of one key event at this many UTF-16 units.
 const PIECE_UNITS: usize = 20;
 /// How long the system gets to deliver keys before the next look at who has the keyboard.
@@ -93,6 +103,7 @@ const OFF: &str = "the owner has not let AIs use the mouse and keyboard; they ca
 /// How long the action in hand may take to stop when eyeline ends.
 const END_LIMIT: Duration = Duration::from_secs(2);
 const GONE: &str = "the client hung up, so the rest was left out";
+const BUSY: &str = "busy: another action is still running; send this one when it has finished";
 /// The owner allows or refuses things in the bar, so an agent must not do it for them.
 pub const BAR: &str =
     "Eyeline's own bar is for the user alone, so nothing was opened or typed there; work in another app";
@@ -115,10 +126,19 @@ pub enum How {
 }
 
 /// What became of one action.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Outcome {
     pub by: By,
     pub result: How,
+    /// What there is to tell of one that did several things by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
+}
+
+impl Outcome {
+    pub fn of(by: By, result: How) -> Outcome {
+        Outcome { by, result, says: None }
+    }
 }
 
 /// Which ways an action may take.
@@ -223,7 +243,9 @@ enum Action {
 /// An action, the app it is meant for (name or bundle id), the modifier keys held while it runs (`type`,
 /// `wait` and `open_app` hold none), and the frame its coordinates refer to: frame `seq` (default: newest),
 /// and the size `w` x `h` of the image the client was shown (default: the frame's working size). Instead of
-/// coordinates, `element` is the number of a control from `/elements`, and `name` is what a control says.
+/// coordinates, `element` is the number of a control from `/elements`, and `name` is what a control says. With `within`, that
+/// many seconds, a control of just that name may still have to come. A click with an `area` presses whatever newly appears there,
+/// so many `times` and `within` so many seconds in all.
 #[derive(Deserialize)]
 pub struct Item {
     app: Option<String>,
@@ -237,6 +259,9 @@ pub struct Item {
     element: Option<u64>,
     name: Option<String>,
     role: Option<String>,
+    within: Option<f64>,
+    area: Option<Value>,
+    times: Option<f64>,
     #[serde(default)]
     mode: Mode,
     #[serde(flatten)]
@@ -252,6 +277,10 @@ pub enum Place {
     Named {
         name: String,
         role: Option<String>,
+        /// So long it may take to come. Then only the whole name counts.
+        within: Option<Duration>,
+        /// It has come, and has this number.
+        came: Option<u64>,
     },
     /// The middle of the window in which its app works.
     Middle,
@@ -261,11 +290,13 @@ pub enum Place {
     },
 }
 
-/// What is to be done, in points of the desktop.
+/// What is to be done, in points of the desktop. `Catch` presses so many of the things that newly appear in an area, which was
+/// chosen in the picture `seen`.
 #[derive(Clone, Debug)]
 pub enum Do {
     Move((f64, f64)),
     Click { at: Place, button: Button, count: u32 },
+    Catch { area: Rect, times: u32, within: Duration, seen: Space },
     Drag { from: (f64, f64), to: (f64, f64), button: Button },
     Scroll { at: Place, dx: i32, dy: i32 },
     Type { into: Option<Place>, text: String },
@@ -293,6 +324,32 @@ pub struct Step {
     pub what: Do,
 }
 
+impl Step {
+    /// Where it clicks, scrolls or types, if it says that.
+    pub fn place(&self) -> Option<&Place> {
+        match &self.what {
+            Do::Click { at, .. } | Do::Scroll { at, .. } | Do::Type { into: Some(at), .. } => Some(at),
+            _ => None,
+        }
+    }
+
+    /// What it names has come and has this number, which is good for now only. So whoever wants to do the same again takes it out,
+    /// and the name is still there.
+    pub fn found(mut self, id: Option<u64>) -> Step {
+        if let Do::Click { at, .. } | Do::Scroll { at, .. } | Do::Type { into: Some(at), .. } = &mut self.what
+            && let Place::Named { came, .. } = at
+        {
+            *came = id;
+        }
+        self
+    }
+
+    /// How long what it names may take to come, if the AI has said so.
+    pub fn within(&self) -> Option<Duration> {
+        if let Some(Place::Named { within, .. }) = self.place() { *within } else { None }
+    }
+}
+
 #[derive(Debug)]
 pub struct ActError {
     pub status: u16,
@@ -304,11 +361,13 @@ pub struct ActError {
     pub later: bool,
     /// The window is not as the AI knows it, so it needs a new picture before it goes on.
     pub look: bool,
+    /// Nothing has been done of that one, because what it names may still have to come.
+    pub comes: bool,
 }
 
 impl ActError {
     pub fn new(status: u16, message: impl Into<String>) -> ActError {
-        ActError { status, message: message.into(), did: Vec::new(), later: false, look: false }
+        ActError { status, message: message.into(), did: Vec::new(), later: false, look: false, comes: false }
     }
 }
 
@@ -344,7 +403,14 @@ fn parse_item(v: &Value) -> Result<Item, ActError> {
     if matches!(item.action, Action::OpenApp { .. }) && item.name.as_ref().is_some_and(|name| !name.trim().is_empty()) {
         item.app = item.name.take();
     }
+    if let Some(why) = item.area_is_wrong() {
+        return fail(400, format!("bad action: {why}"));
+    }
+    if item.area.is_some() {
+        return Ok(item);
+    }
     let named = item.element.is_some() || item.name.is_some();
+    let may_come = item.element.is_none() && item.name.as_ref().is_some_and(|name| !name.trim().is_empty());
     match (&item.app, &item.action) {
         (Some(name), _) if name.trim().is_empty() => fail(400, "bad action: app is empty"),
         (None, Action::OpenApp { .. }) => fail(400, "bad action: open_app needs app, a name or bundle id"),
@@ -363,6 +429,15 @@ fn parse_item(v: &Value) -> Result<Item, ActError> {
         (_, Action::Scroll { x, y, .. } | Action::Type { x, y, .. }) if x.is_some() != y.is_some() => {
             fail(400, "bad action: x and y go together")
         }
+        // Whoever waits for a place would press whatever has come there. What has a number is there already.
+        (_, Action::Click { .. } | Action::Scroll { .. } | Action::Type { .. } | Action::Key { .. })
+            if item.within.is_some_and(|within| within < 0.0 || (within > 0.0 && !may_come)) =>
+        {
+            fail(
+                400,
+                "bad action: within is a number of seconds and goes with name alone, the whole name of what has to come",
+            )
+        }
         _ => Ok(item),
     }
 }
@@ -378,7 +453,8 @@ fn is_page(url: &str) -> bool {
 }
 
 /// Where an image sits on the screen.
-struct Space {
+#[derive(Clone, Copy, Debug)]
+pub struct Space {
     origin: (f64, f64),
     screen: (f64, f64),
     image: (f64, f64),
@@ -396,9 +472,64 @@ impl Space {
         let to = |p: f64, i: f64, o: f64, s: f64| (o + p / i * s).min(o + s - 1.0);
         Ok((to(x, iw, self.origin.0, self.screen.0), to(y, ih, self.origin.1, self.screen.1)))
     }
+
+    /// A part of the image, as a part of the desktop. An AI rounds, so it may reach over the edge by a little.
+    fn part(&self, [x, y, w, h]: [f64; 4]) -> Result<Rect, String> {
+        let (wide, high) = self.image;
+        let (right, bottom) = (x + w, y + h);
+        if x < 0.0 || y < 0.0 || right > wide + ROUNDED || bottom > high + ROUNDED {
+            return Err(format!(
+                "area is [x, y, width, height], and this one goes from ({x}, {y}) to ({right}, {bottom}), beyond the \
+                 {wide}x{high} picture"
+            ));
+        }
+        let (from, to) = (self.point(x, y)?, self.point(right.min(wide), bottom.min(high))?);
+        Ok(Rect { x: from.0, y: from.1, w: to.0 - from.0, h: to.1 - from.1 })
+    }
+
+    /// The pixel of the image that shows this point of the desktop.
+    fn pixel(&self, (x, y): (f64, f64)) -> (i64, i64) {
+        let to = |p: f64, i: f64, o: f64, s: f64| ((p - o) * i / s.max(1.0)).round() as i64;
+        (to(x, self.image.0, self.origin.0, self.screen.0), to(y, self.image.1, self.origin.1, self.screen.1))
+    }
 }
 
+/// So many pixels an area may reach over the edge of the picture.
+const ROUNDED: f64 = 2.0;
+
 impl Item {
+    fn area(&self) -> Option<[f64; 4]> {
+        let sides: Vec<f64> = self.area.as_ref()?.as_array()?.iter().filter_map(Value::as_f64).collect();
+        <[f64; 4]>::try_from(sides).ok()
+    }
+
+    /// Whether this asks to press what appears in an area, and does so in a way that means nothing.
+    fn area_is_wrong(&self) -> Option<&'static str> {
+        if self.area.is_none() {
+            let why = "times goes with area, and says how many things to press there; for a double click give count";
+            return self.times.filter(|times| *times != 1.0).map(|_| why);
+        }
+        let Action::Click { x: None, y: None, button: Button::Left, count: None | Some(1) } = self.action else {
+            return Some(
+                "area goes with a plain click alone, without x, y, button and count: it presses each thing that newly appears \
+                 there once",
+            );
+        };
+        let is_whole = |times: f64| (1.0..=MOST_CAUGHT).contains(&times) && times.fract() == 0.0;
+        let is_long = |within: f64| within > 0.0 && within <= LONGEST_CATCH.as_secs_f64();
+        if self.element.is_some() || self.name.is_some() || !self.modifiers.is_empty() {
+            Some("area stands alone, without element, name and modifiers; app and window may say where it is")
+        } else if self.area().is_none_or(|[.., w, h]| w <= 0.0 || h <= 0.0) {
+            Some("area is [x, y, width, height] in pixels of the picture, such as [100, 200, 800, 400]")
+        } else if !self.times.is_none_or(is_whole) {
+            Some("times is a whole number from 1 to 60, the most things to press in that area")
+        } else if !self.within.is_none_or(is_long) {
+            Some("with area, within is the time for all of them: more than 0 and at most 30 seconds")
+        } else {
+            None
+        }
+    }
+
     /// Where the picture lies that the coordinates of this action refer to.
     fn space(&self, hub: &Hub) -> Result<Space, String> {
         let image = |w: u32, h: u32| (self.w.unwrap_or(w) as f64, self.h.unwrap_or(h) as f64);
@@ -423,13 +554,23 @@ impl Item {
     fn place(&self, x: Option<f64>, y: Option<f64>, hub: &Hub) -> Result<Option<Place>, String> {
         Ok(match (self.element, &self.name, x.zip(y)) {
             (Some(id), ..) => Some(Place::Element(id)),
-            (_, Some(name), _) => Some(Place::Named { name: name.clone(), role: self.role.clone() }),
+            (_, Some(name), _) => {
+                let within = self.within.filter(|within| *within > 0.0);
+                let within = within.map(|within| Duration::from_secs_f64(within.min(COMES.as_secs_f64())));
+                Some(Place::Named { name: name.clone(), role: self.role.clone(), within, came: None })
+            }
             (.., Some((x, y))) => Some(Place::At(self.space(hub)?.point(x, y)?)),
             _ => None,
         })
     }
 
     fn on_screen(self, hub: &Hub) -> Result<Step, String> {
+        if let Some(area) = self.area() {
+            let (seen, times) = (self.space(hub)?, self.times.unwrap_or(1.0) as u32);
+            let within = self.within.map_or(CATCHES, Duration::from_secs_f64);
+            let what = Do::Catch { area: seen.part(area)?, times, within, seen };
+            return Ok(Step { window: self.window, app: self.app, modifiers: self.modifiers, mode: self.mode, what });
+        }
         let what = match &self.action {
             Action::Move { x, y } => Do::Move(self.space(hub)?.point(*x, *y)?),
             Action::Click { x, y, button, count } => Do::Click {
@@ -515,8 +656,12 @@ struct Shared {
     busy: AtomicBool,
     /// Whose job that is, with their session, their task and the stops there had been, and how many conversations wait for
     /// their turn. Tasks in the background let them go first.
-    holder: Mutex<(String, String, u64)>,
+    holder: Mutex<Option<Asker>>,
     first: AtomicUsize,
+    /// The same of those who wait for what a step names. They do not hold the worker for that.
+    awaits: Mutex<Vec<Asker>>,
+    /// So many steps press by themselves what comes. Until the last of them is over, the real mouse stays where they need it.
+    catching: AtomicUsize,
     /// Eyeline is about to end, so nothing new may begin.
     ending: AtomicBool,
     /// What the user has stopped.
@@ -530,6 +675,20 @@ struct Shared {
 impl Shared {
     fn allowed(&self, owner: &Store) -> bool {
         self.on_for_now.load(SeqCst) || owner.get().allow_input
+    }
+
+    /// The owner ended everything: with the pause, with the switch, or by ending eyeline.
+    fn ended(&self, owner: &Store) -> Result<(), ActError> {
+        if self.ending.load(SeqCst) {
+            return fail(503, "eyeline is ending");
+        }
+        if owner.get().paused {
+            return fail(403, "eyeline is paused; its owner has to resume it");
+        }
+        if !self.allowed(owner) {
+            return fail(403, OFF);
+        }
+        Ok(())
     }
 
     fn is_halted(&self, asker: &Asker) -> bool {
@@ -547,6 +706,26 @@ impl Shared {
     /// Sleep for a moment, or until the user says stop.
     fn doze(&self, time: Duration, asker: &Asker) {
         self.halts.sleep(time, (&asker.session, Some(&asker.task.id)), asker.since);
+    }
+
+    /// Whether something else of the same client goes on, also if that only waits. Once the user has stopped it, it is as good as
+    /// over.
+    fn is_at_work(&self, asker: &Asker, awaits: &[Asker]) -> bool {
+        let is_own = |one: &Asker| one.who() == asker.who() && self.wanted(one).is_ok();
+        (lock(&self.holder).as_ref().is_some_and(is_own) && self.busy.load(SeqCst)) || awaits.iter().any(is_own)
+    }
+
+    /// Rest for as long as anybody wants what comes after it.
+    fn rest(&self, time: Duration, asker: &Asker, owner: &Store) -> Result<(), ActError> {
+        let began = Instant::now();
+        loop {
+            self.doze(time.saturating_sub(began.elapsed()).min(WAIT_CHECK), asker);
+            self.wanted(asker)?;
+            self.ended(owner)?;
+            if began.elapsed() >= time {
+                return Ok(());
+            }
+        }
     }
 
     /// Wait for as long as the client does too.
@@ -676,7 +855,7 @@ impl Input {
     }
 
     /// Carry out all actions in order, and say for each how it went.
-    pub fn act(&self, hub: &Hub, items: Vec<Item>, asker: Asker) -> Did {
+    pub fn act(&self, hub: &Arc<Hub>, items: Vec<Item>, asker: Asker) -> Did {
         let asker = Asker { since: self.shared.halts.count(), ..asker };
         self.shared.wanted(&asker)?;
         if !self.shared.allowed(&self.owner) {
@@ -692,31 +871,85 @@ impl Input {
         if waits.is_none_or(|waits| waits > Duration::from_millis(MAX_WAIT_MS)) {
             return fail(400, format!("the waits in one request add up to at most {MAX_WAIT_MS} ms"));
         };
-        if asker.is_background() { self.act_behind(jobs, &steps, &asker) } else { self.submit(jobs, steps, asker) }
+        let catches =
+            steps.iter().filter_map(|step| if let Do::Catch { within, .. } = step.what { Some(within) } else { None });
+        if catches.sum::<Duration>() > LONGEST_CATCH {
+            let most = LONGEST_CATCH.as_secs();
+            return fail(
+                400,
+                format!("the areas of one request add up to at most {most} seconds; give each of them within"),
+            );
+        }
+        self.act_in_parts(hub, jobs, &steps, &asker)
     }
 
-    /// For a task in the background: its waits keep nobody else from the worker. While somebody who goes first is at
-    /// work in its app it tries again, and does not stand in the way of the others meanwhile.
-    fn act_behind(&self, jobs: &mpsc::Sender<Job>, steps: &[Step], asker: &Asker) -> Did {
-        let (mut rest, mut did, mut patience) = (steps, Vec::new(), BEHIND);
+    /// Whoever waits for what a step names keeps nobody else from the worker, least of all the owner with an order of their own. So
+    /// what comes after such a wait is a part of its own. The same goes for every wait of a task in the background, and while
+    /// somebody who goes first is at work in its app: it tries again, and does not stand in the way of the others meanwhile.
+    ///
+    /// What a step presses by itself as it comes is watched for from before the step that brings it about.
+    fn act_in_parts(&self, hub: &Arc<Hub>, jobs: &mpsc::Sender<Job>, steps: &[Step], asker: &Asker) -> Did {
+        let waits_here = |step: &Step| asker.is_background() && matches!(step.what, Do::Wait(_));
+        let catches = |step: &Step| matches!(step.what, Do::Catch { .. });
+        let _watch = if steps.iter().any(catches) { Some(self.watch(hub, asker)?) } else { None };
+        let (mut rest, mut did, mut patience, mut comes) = (steps, Vec::new(), BEHIND, COMES);
+        let (mut catching, mut since) = (None, None);
         while let Some(next) = rest.first() {
-            let done = if let Do::Wait(time) = next.what {
-                self.shared.pause(time, asker).map(|()| vec![Outcome { by: By::Background, result: How::Done }])
+            let (catch, begins) = catch::comes_next(rest);
+            let done = if let (true, Do::Wait(time)) = (waits_here(next), &next.what) {
+                self.shared.pause(*time, asker).map(|()| vec![Outcome::of(By::Background, How::Done)])
+            } else if catches(next) {
+                let begun = catching.take().map_or_else(|| self.begin_to_catch(hub, next, since.take(), asker), Ok);
+                let follows = catch::follows(&rest[1..]);
+                let done = begun.and_then(|begun| self.catch((hub, jobs), next, begun, follows, asker));
+                done.map(|(done, before)| {
+                    since = before;
+                    vec![done]
+                })
             } else {
-                let part: Vec<_> = rest.iter().take_while(|step| !matches!(step.what, Do::Wait(_))).cloned().collect();
-                let care = &asker.care;
-                let (done, of) = (care.before + did.len(), care.before + steps.len());
-                let more = care.more || rest[part.len()..].iter().any(|step| !matches!(step.what, Do::Wait(_)));
-                let care = Care { before: done, more, of, ..care.clone() };
-                self.submit(jobs, part, Asker { care, ..asker.clone() })
+                self.come(next, &mut comes, asker).and_then(|next| {
+                    // Only now, because what has come together with the thing that it names is not new.
+                    if let (Some(0), Some(catch), None) = (begins, catch, &catching) {
+                        catching = Some(self.begin_to_catch(hub, &rest[catch], None, asker)?);
+                    }
+                    let end = begins.filter(|begins| *begins > 0).or(catch).unwrap_or(rest.len());
+                    let others = rest[1..end].iter().take_while(|step| !waits_here(step)).cloned();
+                    let part: Vec<_> = [next].into_iter().chain(others).collect();
+                    let care = &asker.care;
+                    let (done, of) = (care.before + did.len(), care.before + steps.len());
+                    let more = care.more || rest[part.len()..].iter().any(|step| !matches!(step.what, Do::Wait(_)));
+                    // What comes of the step before is watched for already, and nobody waits until it is seen a second time.
+                    let is_watched = begins == Some(0);
+                    let care = Care {
+                        before: done,
+                        more: more && !is_watched,
+                        of,
+                        tells: care.tells && !is_watched,
+                        loads: care.loads && part.len() == rest.len(),
+                        ..care.clone()
+                    };
+                    let asked = Instant::now();
+                    self.take_turn(asker, false)?;
+                    comes = comes.saturating_sub(asked.elapsed());
+                    self.submit(jobs, part, Asker { care, ..asker.clone() })
+                })
             };
             let (more, trouble) = match done {
                 Ok(more) => (more, None),
                 Err(mut e) => (std::mem::take(&mut e.did), Some(e)),
             };
+            if more.is_empty() {
+                // The step that brings something about has yet to go out, so the watching begins anew before it does.
+                catching = None;
+            }
             rest = &rest[more.len().min(rest.len())..];
             did.extend(more);
             let Some(e) = trouble else { continue };
+            if e.comes {
+                // It is waited for above, and what the steps before it have opened comes with it.
+                self.shared.scenes.waited(&asker.session);
+                continue;
+            }
             if !e.later || patience.is_zero() {
                 return Err(ActError { did, ..e });
             }
@@ -729,11 +962,42 @@ impl Input {
         Ok(did)
     }
 
-    /// Hand the steps to the worker and wait for its answer. Refused with 409 while another job of the same client is in
-    /// flight; the one of somebody else is waited for.
+    /// Wait for what this step names, if that may still have to come. Then the step has its number. Nothing else of the same
+    /// client is done meanwhile, because that would be too early.
+    fn come(&self, step: &Step, left: &mut Duration, asker: &Asker) -> Result<Step, ActError> {
+        let Some(within) = step.within() else { return Ok(step.clone()) };
+        let shared = &self.shared;
+        let doze = |time| shared.rest(time, asker, &self.owner);
+        let done = self.alone(asker, || crate::quiet::comes(&self.elements, step, Some(within.min(*left)), doze))?;
+        if done.is_err() && asker.is_an_answer() {
+            shared.record.spoil();
+        }
+        let (step, waited) = done?;
+        if !waited.is_zero() {
+            shared.scenes.waited(&asker.session);
+        }
+        *left = left.saturating_sub(waited);
+        Ok(step)
+    }
+
+    /// Wait for something in here, outside of the worker, while nothing else of the same client is done.
+    fn alone<T>(&self, asker: &Asker, waits: impl FnOnce() -> T) -> Result<T, ActError> {
+        let (shared, own) = (&self.shared, asker.clone());
+        {
+            let mut awaits = lock(&shared.awaits);
+            if shared.is_at_work(asker, &awaits) {
+                return fail(409, BUSY);
+            }
+            awaits.push(own.clone());
+        }
+        let done = waits();
+        lock(&shared.awaits).retain(|one| !Arc::ptr_eq(&one.waits, &own.waits));
+        Ok(done)
+    }
+
+    /// Hand the steps to the worker, whose turn it is, and wait for its answer.
     fn submit(&self, jobs: &mpsc::Sender<Job>, steps: Vec<Step>, asker: Asker) -> Did {
         let timeout = longest(&steps);
-        self.take_turn(&asker)?;
         let (reply, done) = mpsc::channel();
         if jobs.send(Job { steps, asker, reply }).is_err() {
             self.shared.busy.store(false, SeqCst);
@@ -749,25 +1013,26 @@ impl Input {
         }
     }
 
-    fn take_turn(&self, asker: &Asker) -> Result<(), ActError> {
+    /// Refused with 409 while another job of the same client is in flight; the one of somebody else is waited for. `is_alone`
+    /// says that the client waits with this very step, so that it has no other one.
+    fn take_turn(&self, asker: &Asker, is_alone: bool) -> Result<(), ActError> {
         let shared = &self.shared;
         let is_free = || shared.busy.compare_exchange(false, true, SeqCst, SeqCst).is_ok();
         let (began, waits_first) = (Instant::now(), usize::from(!asker.is_background()));
         shared.first.fetch_add(waits_first, SeqCst);
-        // One of the same client is as good as over once the user has stopped it, so that is waited for too.
-        let is_own = |(session, task, since): &(String, String, u64)| {
-            (session.as_str(), task.as_str()) == asker.who() && !shared.halts.stops((session, Some(task)), *since)
-        };
         let turn = loop {
             if let Err(e) = shared.wanted(asker) {
                 break Err(e);
             }
+            if !is_alone && shared.is_at_work(asker, &lock(&shared.awaits)) {
+                break fail(409, BUSY);
+            }
             if (waits_first > 0 || shared.first.load(SeqCst) == 0) && is_free() {
-                *lock(&shared.holder) = (asker.session.clone(), asker.task.id.clone(), asker.since);
+                *lock(&shared.holder) = Some(asker.clone());
                 break Ok(());
             }
-            if is_own(&lock(&shared.holder)) && shared.busy.load(SeqCst) || began.elapsed() >= TURN {
-                break fail(409, "busy: another action is still running; send this one when it has finished");
+            if began.elapsed() >= TURN {
+                break fail(409, BUSY);
             }
             shared.doze(TURN_CHECK, asker);
         };
@@ -842,6 +1107,12 @@ pub mod tests {
             json!({"type": "click", "x": 1}),
             json!({"type": "scroll", "y": 1}),
             json!({"type": "type", "text": "a", "x": 1}),
+            json!({"type": "click", "x": 1, "y": 1, "within": 3}),
+            json!({"type": "key", "key": "enter", "within": 3}),
+            json!({"type": "click", "name": " ", "within": 3}),
+            json!({"type": "click", "name": "Skip", "within": -1}),
+            json!({"type": "click", "name": "Skip", "within": "soon"}),
+            json!({"type": "click", "name": "Skip", "element": 3, "within": 3}),
         ] {
             assert_eq!(parse_items(&bad).err().map(|e| e.status), Some(400), "{bad}");
         }
@@ -875,17 +1146,17 @@ pub mod tests {
         });
     }
 
-    pub fn act_as(session: &str, input: &Input, hub: &Hub, body: Value) -> Did {
+    pub fn act_as(session: &str, input: &Input, hub: &Arc<Hub>, body: Value) -> Did {
         act_with(session, Care::default(), input, hub, body)
     }
 
-    pub fn act_with(session: &str, care: Care, input: &Input, hub: &Hub, body: Value) -> Did {
+    pub fn act_with(session: &str, care: Care, input: &Input, hub: &Arc<Hub>, body: Value) -> Did {
         let (session, waits) = (session.into(), Arc::new(|| true));
         let asker = Asker { session, task: Task::default(), waits, since: 0, care };
         input.act(hub, parse_items(&body).unwrap(), asker)
     }
 
-    pub fn act(input: &Input, hub: &Hub, body: Value) -> Did {
+    pub fn act(input: &Input, hub: &Arc<Hub>, body: Value) -> Did {
         act_as("", input, hub, body)
     }
 
@@ -941,7 +1212,7 @@ pub mod tests {
         turn
     }
 
-    fn act_for(task: &str, input: &Input, hub: &Hub, body: Value) -> Did {
+    fn act_for(task: &str, input: &Input, hub: &Arc<Hub>, body: Value) -> Did {
         let task = Task { id: task.into(), name: format!("Task {task}"), running: Some(vec!["a".into(), "b".into()]) };
         let asker = Asker { session: "eye-s".into(), task, waits: Arc::new(|| true), since: 0, care: Care::default() };
         input.act(hub, parse_items(&body).unwrap(), asker)
@@ -972,6 +1243,157 @@ pub mod tests {
             lock(&DESKTOP).got,
             ["Notes got posted a", "Paint got posted c", "Mail got posted d", "Notes got posted b"]
         );
+    }
+
+    /// The second app shows this button from now on.
+    fn shows_button(name: &str) {
+        let mut now = lock(&DESKTOP);
+        let mut button = now.parts[2].clone();
+        (button.inside, button.can) = (2, &["AXPress"]);
+        (button.facts.role, button.facts.label, button.facts.enabled) = ("AXButton".into(), name.into(), true);
+        now.parts.push(button);
+    }
+
+    #[test]
+    fn a_name_may_take_no_longer_than_there_is_time_for_and_all_of_a_request_share_that() {
+        let _one_at_a_time = apps(&["Mail", "Notes"]);
+        let (hub, input) = (Hub::new(), Input::start(true, owner()).ok().unwrap());
+        let click = |name: &str| json!({"type": "click", "name": name, "within": 3600, "app": "Notes"});
+        let long = parse_items(&click("Skip")).unwrap().remove(0).on_screen(&hub).unwrap();
+        assert_eq!(long.within(), Some(COMES));
+        // The first one takes a part of the time, and none is left for the third.
+        let comes = thread::spawn(|| (sleep(COMES / 2), shows_button("Skip")));
+        let began = Instant::now();
+        let stop = act(&input, &hub, json!([click("Skip"), click("Next"), click("Last")])).unwrap_err();
+        assert!((COMES..COMES * 5 / 4).contains(&began.elapsed()), "{:?} {}", began.elapsed(), stop.message);
+        assert!(stop.did.len() == 1 && stop.message.contains("called \"Next\""), "{}", stop.message);
+        comes.join().unwrap();
+    }
+
+    #[test]
+    fn the_wait_for_its_turn_is_taken_off_the_time_for_a_name() {
+        let _one_at_a_time = apps(&["Mail", "Notes"]);
+        let (hub, input) = (Hub::new(), Arc::new(Input::start(true, owner()).ok().unwrap()));
+        let first = thread::spawn({
+            let (hub, input) = (hub.clone(), input.clone());
+            move || act_as("other", &input, &hub, json!({"type": "wait", "ms": COMES.as_millis() as u64 / 2}))
+        });
+        while !input.shared.busy.load(SeqCst) {
+            thread::yield_now();
+        }
+        let began = Instant::now();
+        let key = json!({"type": "key", "key": "a", "app": "Notes"});
+        let skip = json!({"type": "click", "name": "Skip", "within": 20, "app": "Notes"});
+        let stop = act(&input, &hub, json!([key, skip])).unwrap_err();
+        assert!(stop.did.len() == 1 && stop.message.contains("called \"Skip\""), "{}", stop.message);
+        assert!((COMES..COMES * 5 / 4).contains(&began.elapsed()), "{:?}", began.elapsed());
+        first.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn while_the_ai_waits_for_a_name_what_the_owner_orders_themselves_is_done_at_once() {
+        let _one_at_a_time = apps(&["Mail", "Notes"]);
+        let (hub, input) = (Hub::new(), Arc::new(Input::start(true, owner()).ok().unwrap()));
+        let key = |app: &str, key: &str| json!({"type": "key", "key": key, "app": app});
+        let skip = json!({"type": "click", "name": "Skip", "within": 1.8, "app": "Notes"});
+        let begins = |steps: Value| {
+            let (hub, input) = (hub.clone(), input.clone());
+            thread::spawn(move || (act_for("", &input, &hub, steps), Instant::now()))
+        };
+        // It waits as the first step and also in the middle.
+        for steps in [json!([skip, key("Notes", "b")]), json!([key("Notes", "a"), skip, key("Notes", "b")])] {
+            let (many, before) = (steps.as_array().unwrap().len(), steps.as_array().unwrap().len() - 2);
+            let waits = begins(steps);
+            when(|now| now.got.len() == before);
+            sleep(Duration::from_millis(100));
+            let asked = Instant::now();
+            act_as(BAR_SESSION, &input, &hub, key("Mail", "c")).unwrap();
+            assert!(asked.elapsed() < Duration::from_millis(200), "{:?}", asked.elapsed());
+            // Something else of the same AI would be done too early.
+            let refused = act_for("", &input, &hub, key("Notes", "d")).unwrap_err();
+            assert!(refused.message.starts_with("busy"), "{}", refused.message);
+            let refused =
+                act_for("", &input, &hub, json!({"type": "click", "name": "Skip", "within": 1, "app": "Notes"}));
+            assert!(refused.unwrap_err().message.starts_with("busy"));
+            shows_button("Skip");
+            assert_eq!(waits.join().unwrap().0.map_err(|e| e.message).unwrap().len(), many);
+            let mut now = lock(&DESKTOP);
+            let got = std::mem::take(&mut now.got);
+            assert_eq!(got[before..], ["Mail got posted c", "Notes got AXPress \"Skip\"", "Notes got posted b"]);
+            now.parts.truncate(3);
+        }
+        // An eye that hears something new can end what goes on without forbidding what comes next.
+        let waits = begins(json!([skip, key("Notes", "b")]));
+        sleep(Duration::from_millis(150));
+        let since = Instant::now();
+        input.halt(Some(""));
+        input.lift(Some(""));
+        let (told, at) = waits.join().unwrap();
+        assert!(told.unwrap_err().message == STOPPED && at - since < Duration::from_millis(100), "{:?}", at - since);
+        act_for("", &input, &hub, key("Notes", "e")).unwrap();
+        assert_eq!(lock(&DESKTOP).got, ["Notes got posted e"]);
+    }
+
+    #[test]
+    fn a_name_that_is_waited_for_can_be_learnt_like_any_other() {
+        let _one_at_a_time = apps(&["Mail", "Notes"]);
+        let (hub, input) = (Hub::new(), Input::start(true, owner()).ok().unwrap());
+        let skip = json!({"type": "click", "name": "Skip", "within": 1, "app": "Notes"});
+        let key = json!({"type": "key", "key": "a", "app": "Notes"});
+        input.record().begin(Some("skip it".into()), None);
+        let comes = thread::spawn(|| (sleep(Duration::from_millis(200)), shows_button("Skip")));
+        act_for("", &input, &hub, json!([key, skip])).unwrap();
+        comes.join().unwrap();
+        let (seen, _) = input.record().take("skip it").expect("nothing went wrong");
+        let on = seen[1].on.as_ref().map(|on| (on.role, on.label.as_str()));
+        assert_eq!((seen.len(), seen[1].step.within(), on), (2, Some(COMES / 2), Some(("button", "Skip"))));
+        // It never comes, so there is nothing to learn.
+        lock(&DESKTOP).parts.truncate(3);
+        input.record().begin(Some("skip this too".into()), None);
+        act_for("", &input, &hub, json!([key, {"type": "click", "name": "Skip", "within": 0.1, "app": "Notes"}]))
+            .unwrap_err();
+        assert!(input.record().take("skip this too").is_none());
+    }
+
+    #[test]
+    fn while_a_task_in_the_background_waits_for_a_name_the_others_go_on() {
+        let _one_at_a_time = apps(&["Mail", "Notes"]);
+        let file = crate::settings::tests::temp("waits-behind");
+        let owner = Store::open(file.clone()).unwrap();
+        let (hub, input) = (Hub::new(), Arc::new(Input::start(true, owner.clone()).ok().unwrap()));
+        let key = |app: &str, key: &str| json!({"type": "key", "key": key, "app": app});
+        let skip = json!({"type": "click", "name": "Skip", "within": 1.5, "app": "Notes"});
+        let begins = |steps: Value| {
+            let (hub, input) = (hub.clone(), input.clone());
+            thread::spawn(move || (act_for("a", &input, &hub, steps), Instant::now()))
+        };
+        let waits = begins(json!([key("Notes", "a"), skip, {"type": "key", "key": "b"}]));
+        when(|now| now.got.len() == 1);
+        let asked = Instant::now();
+        act_for("", &input, &hub, key("Mail", "c")).unwrap();
+        assert!(asked.elapsed() < Duration::from_millis(200), "{:?}", asked.elapsed());
+        sleep(Duration::from_millis(200));
+        shows_button("Skip");
+        assert_eq!(waits.join().unwrap().0.map_err(|e| e.message).unwrap().len(), 3);
+        let got = ["Notes got posted a", "Mail got posted c", "Notes got AXPress \"Skip\"", "Notes got posted b"];
+        assert_eq!(lock(&DESKTOP).got, got);
+        // It ends at once with its own stop, and nobody looks into a window while Eyeline is paused.
+        lock(&DESKTOP).parts.truncate(3);
+        for says in [STOPPED, "paused"] {
+            let waits = begins(skip.clone());
+            sleep(Duration::from_millis(150));
+            let since = Instant::now();
+            if says == STOPPED {
+                input.halt(Some("a"));
+            } else {
+                owner.update(|s| s.paused = true).unwrap();
+            }
+            let (told, at) = waits.join().unwrap();
+            let told = told.unwrap_err().message;
+            assert!(told.contains(says) && at - since < Duration::from_millis(150), "{told} {:?}", at - since);
+            input.lift(Some("a"));
+        }
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -1066,7 +1488,7 @@ pub mod tests {
         assert_eq!(input.human_epoch(), 1);
         (lock(&DESKTOP).cursor, lock(&DESKTOP).owner_busy) = ((800, 510), false);
         let did = click.join().unwrap().unwrap();
-        assert_eq!(did, [Outcome { by: By::Mouse, result: How::Sent }]);
+        assert_eq!(did, [Outcome::of(By::Mouse, How::Sent)]);
         assert_eq!(lock(&DESKTOP).got.len(), 2);
         assert_eq!((input.state(), lock(&DESKTOP).cursor), ("agent", (800, 510)), "back where the owner left it");
     }
@@ -1120,6 +1542,24 @@ pub mod tests {
         let head = format!("POST /act HTTP/1.1\r\nAuthorization: Bearer client-token\r\n{headers}");
         s.write_all(format!("{head}Content-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
         s
+    }
+
+    /// The eye gives up what it waits for as soon as they say something else, and that is no other work that goes on.
+    #[test]
+    fn an_order_right_after_one_that_was_given_up_is_carried_out() {
+        let _one_at_a_time = apps(&["Mail", "Notes"]);
+        let (_app, addr) = served("given-up");
+        let bar = "X-Eyeline-Session: bar\r\n";
+        for after in [0, 5, 20, 40] {
+            let waits = json!({"actions": [{"type": "click", "name": "Skip", "within": 8, "app": "Notes"}]});
+            let waits = post(addr, bar, &waits);
+            sleep(Duration::from_millis(230));
+            waits.shutdown(std::net::Shutdown::Both).unwrap();
+            drop(waits);
+            sleep(Duration::from_millis(after));
+            let reply = acts(addr, bar, &json!({"type": "key", "key": "a", "app": "Mail"}));
+            assert!(reply.contains("\"ok\":true"), "{after} ms after it: {reply}");
+        }
     }
 
     #[test]

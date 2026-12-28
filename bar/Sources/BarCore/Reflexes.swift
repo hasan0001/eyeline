@@ -433,6 +433,12 @@ struct Reflexes {
         return rest.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// So many of its words, as they were said.
+    static func first(_ count: Int, of text: String) -> String {
+        let left = left(text, after: count)
+        return String(text.dropLast(left.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func skipLeadIn(_ words: [Word], _ start: Int) -> Int {
         var at = start
         while at < words.count {
@@ -476,7 +482,7 @@ struct Reflexes {
     /// In any sentence. "It" and "there" mostly mean nothing that can be seen.
     static let shows: Set = ["this", "that", "these", "those", "here"]
     private static let presses: Set = ["press", "tap", "hit", "push", "hid"]
-    private static let links: Set = ["and", "then", "them", "also"]
+    static let links: Set = ["and", "then", "them", "also"]
     static let tails: Set = ["please", "now", "for", "me", "thanks", "thank", "you", "quickly", "okay", "again"]
     private static let articles: Set = ["the", "my", "a", "an", "our"]
     /// After these the sentence turns against what came before.

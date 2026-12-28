@@ -4,7 +4,7 @@
 //! begins anew now and then. It gets these words then: they are short, and nobody has to write a summary and wait for it.
 
 use crate::tasks;
-use crate::words::{CONTROLS, ELSEWHERE, HINT, NOTHING, PERHAPS, actions, file, list, text};
+use crate::words::{CONTROLS, ELSEWHERE, HINT, NOTHING, PERHAPS, actions, file, list, text, wants_rest};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 
@@ -16,12 +16,16 @@ const BRIEF: usize = 3000;
 /// Of a text that it has typed, and of a sentence in brief.
 const TYPED: usize = 300;
 const GIST: usize = 90;
+/// The eye tells no more letters of a name. One that is so long may go on, and say something else than it seems to.
+const CUT: usize = 50;
 
 #[derive(Default)]
 pub(crate) struct Past {
     all: VecDeque<Exchange>,
     /// What the numbers stand for that the AI gives for buttons and fields.
     names: HashMap<u64, String>,
+    /// Those that were told of with this order or since, as far as their names are known to the end: "link" and "Calendar".
+    now: HashMap<u64, (String, String)>,
     /// The app in which it has done or looked at something last.
     app: Option<String>,
 }
@@ -34,6 +38,7 @@ struct Exchange {
 
 impl Past {
     pub fn hear(&mut self, words: &str) {
+        self.now.clear();
         let words = words.split_once(PERHAPS).map_or(words, |(words, _)| words);
         // The numbers of the controls are old by the next order.
         let (words, elsewhere) = words.split_once(ELSEWHERE).unwrap_or((words, ""));
@@ -64,13 +69,59 @@ impl Past {
         }
         for control in controls {
             let mut parts = control.trim().splitn(3, ' ');
-            if let (Some(Ok(number)), Some(_), Some(name)) = (parts.next().map(str::parse), parts.next(), parts.next())
+            if let (Some(Ok(number)), Some(kind), Some(name)) =
+                (parts.next().map(str::parse), parts.next(), parts.next())
             {
                 // In quotes, and what follows them does not belong to it. In the AI's own lists there are none.
-                let name = name.strip_prefix('"').map_or(name, |name| name.split('"').next().unwrap_or(name));
+                let (name, is_whole) = match name.strip_prefix('"').map(|name| name.split_once('"')) {
+                    // A name can hold what stands between two of them, or quotes of its own.
+                    Some(Some((name, more))) => {
+                        let more = more.strip_prefix(", focused").unwrap_or(more);
+                        (name, more.is_empty() || more.starts_with('.'))
+                    }
+                    Some(None) => (&name[1..], false),
+                    None => (name, true),
+                };
                 self.names.insert(number, start(name, GIST));
+                if is_whole && name.chars().count() < CUT {
+                    self.now.insert(number, (kind.into(), name.into()));
+                } else {
+                    self.now.remove(&number);
+                }
             }
         }
+    }
+
+    /// Kind and name of what this step can mean by its number and its name, of all that was told of with this order. The connector
+    /// presses "Delete album" for "album" when nothing else is called so, and nobody here knows of that.
+    pub fn meant(&self, step: &Value) -> Vec<(&str, &str)> {
+        let (number, name) = (step["element"].as_u64(), step["name"].as_str().map(|name| name.trim().to_lowercase()));
+        let is_unread = number.is_none() && !step["element"].is_null() || name.is_none() && !step["name"].is_null();
+        if is_unread || number.is_none() && name.is_none() {
+            return Vec::new();
+        }
+        let is_it = |id: u64, called: &str| {
+            number.is_none_or(|number| number == id) && name.as_ref().is_none_or(|name| *name == called.to_lowercase())
+        };
+        self.now
+            .iter()
+            .filter(|(id, (_, called))| is_it(**id, called))
+            .map(|(_, (kind, called))| (&**kind, &**called))
+            .collect()
+    }
+
+    /// The same act with the name beside each number. The eye tells the AI of controls that the connector never hears of, and from a
+    /// rest that one presses none that has no name.
+    pub fn named(&self, act: &Value) -> Value {
+        let mut act = act.clone();
+        let steps = act.get_mut("actions").and_then(Value::as_array_mut).into_iter().flatten();
+        for step in steps.filter_map(Value::as_object_mut).filter(|step| !step.contains_key("name")) {
+            let name = step.get("element").and_then(Value::as_u64).and_then(|number| self.names.get(&number));
+            if let Some(name) = name.filter(|name| name.chars().count() < CUT) {
+                step.insert("name".into(), name.as_str().into());
+            }
+        }
+        act
     }
 
     pub fn say(&mut self, words: &str) {
@@ -188,7 +239,8 @@ fn done(tool: &str, input: &Value, names: &HashMap<u64, String>) -> Option<Strin
             format!("by a script{app}: {}", of("script"))
         }
         "mcp__eyeline__act" | "act" => {
-            let steps: Vec<_> = actions(input).iter().filter_map(|action| step(action, names)).collect();
+            let left = wants_rest(input).then(|| "what was left of the act before".to_owned());
+            let steps: Vec<_> = actions(input).iter().filter_map(|action| step(action, names)).chain(left).collect();
             steps.join(", ")
         }
         "mcp__eyeline__tell_me_when" | "tell_me_when" => tasks::watch(input),
@@ -202,6 +254,12 @@ fn done(tool: &str, input: &Value, names: &HashMap<u64, String>) -> Option<Strin
         _ => return None,
     })
     .filter(|what| !what.is_empty())
+}
+
+/// Those of a board or a table that it has filled with one step, as it has written them.
+fn rows(given: &Value) -> String {
+    let row = |row: &Value| row.as_str().map_or_else(|| row.to_string(), Into::into);
+    given.as_array().map_or_else(|| row(given), |all| all.iter().map(row).collect::<Vec<_>>().join(" / "))
 }
 
 fn step(action: &Value, names: &HashMap<u64, String>) -> Option<String> {
@@ -220,6 +278,9 @@ fn step(action: &Value, names: &HashMap<u64, String>) -> Option<String> {
     Some(match text(&action["type"]) {
         "click" if action["count"] == 2 => format!("double click{what}{app}"),
         "click" => format!("click{what}{app}"),
+        "type" if !action["rows"].is_null() => {
+            format!("fill cells with {:?}{app}", in_one_line(&start(&rows(&action["rows"]), TYPED)))
+        }
         "type" => format!("type {:?}{app}", in_one_line(&start(text(&action["text"]), TYPED))),
         "key" => {
             let held = list(&action["modifiers"]).iter().filter_map(Value::as_str);

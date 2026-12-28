@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::input::driver::Desktop;
+use crate::input::guard::Care;
 use crate::input::guard::tests::{EMPTY, NEW, NUMBER, OLD, change, entry, fill, game, key};
 use serde_json::{Value, json};
 use std::thread::{self, sleep};
@@ -161,4 +162,41 @@ fn the_text_that_was_typed_is_not_the_change_and_neither_is_a_list_that_was_only
     assert!((850..1400).contains(&took), "wherever the keyboard is, something was found: {took} ms");
     let took = waits(entry(EMPTY[0], "7"), &[(50, |now| shows(now, "........48")), (750, new)]);
     assert!((1300..1499).contains(&took), "the list is empty for a while: {took} ms");
+}
+
+/// The AI got a picture in which the page was still loading, and had to look once more, which took it five seconds.
+#[test]
+fn the_page_that_a_link_opens_is_there_when_the_steps_are_over() {
+    let takes = |role: &'static str, step: Value, care: Care| {
+        let game = game();
+        change(move |now| {
+            let mut link = now.parts[3].clone();
+            (link.facts.role, link.facts.label, link.facts.frame.x) = (role.into(), "Easy".into(), 160.0);
+            now.parts.push(link);
+        });
+        game.look();
+        change(|now| {
+            now.next = Some(Box::new(|_| {
+                thread::spawn(|| {
+                    change(empty);
+                    sleep(Duration::from_millis(700));
+                    change(new);
+                });
+            }));
+        });
+        let began = Instant::now();
+        assert_eq!(game.act_so(json!([step]), care).map_err(|e| e.message).unwrap().len(), 1);
+        began.elapsed().as_millis()
+    };
+    let (easy, loads) =
+        (json!({"type": "click", "name": "Easy", "app": "Games"}), Care { loads: true, ..Care::default() });
+    let took = takes("AXLink", easy.clone(), loads.clone());
+    assert!((1290..1900).contains(&took), "it is there, and rests: {took} ms");
+    let took = takes("AXButton", easy.clone(), loads.clone());
+    assert!(took < 600, "a button opens no page: {took} ms");
+    let took = takes("AXLink", easy, Care::default());
+    assert!(took < 600, "nobody looks at it: {took} ms");
+    let place = json!({"type": "click", "x": 85, "y": 9, "window": NUMBER, "app": "Games"});
+    let took = takes("AXLink", place, loads);
+    assert!((1290..1900).contains(&took), "it is given by its place: {took} ms");
 }

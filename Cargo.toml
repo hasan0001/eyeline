@@ -1,6 +1,6 @@
 [package]
 name = "eyeline"
-version = "0.4.1"
+version = "1.1.0"
 edition = "2024"
 description = "Lets any AI on this computer see the screen and, if allowed, use the mouse and keyboard"
 license = "MIT"
@@ -35,6 +35,10 @@ zbus = { version = "6.8", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# What the tiny model reckons with. macOS has the like built in.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gemm = { version = "0.19", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

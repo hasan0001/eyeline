@@ -10,16 +10,18 @@ struct Status: Equatable {
 }
 
 extension Status {
-    /// Nil while there is nothing to say. `isNews`: the microphone has just been switched, or the AI has just come.
-    @MainActor init?(_ state: BarState, isNews: Bool) {
+    /// Nil while there is nothing to say. `isNews`: the microphone has just been switched, or the AI has just come. `counts`: it also says
+    /// for how many seconds the AI has been thinking.
+    @MainActor init?(_ state: BarState, isNews: Bool, counts: Bool = true) {
         if state.problem != nil || (state.mode == .asking && !state.worksAlone) { return nil }
+        let seconds = counts && state.thinksFor > 0 ? " \(state.thinksFor) s" : ""
         if !state.doing.isEmpty {
-            self.init(text: state.doing, stops: true)
+            self.init(text: state.doing + seconds, stops: true)
             return
         }
         switch state.mode {
         case .waking: self.init(text: state.mind.isEmpty ? "Starting" : "Starting \(state.mind)")
-        case .thinking, .asking: self.init(text: "Thinking", stops: true)
+        case .thinking, .asking: self.init(text: "Thinking" + seconds, stops: true)
         case .speaking: self.init(text: "Speaking", stops: true)
         case .muted where isNews: self.init(text: "Muted")
         case .listening where isNews && state.isInCall: self.init(text: "In a call: say \u{201C}Eyeline\u{201D}")
@@ -41,7 +43,8 @@ extension Status {
         } else if state.mode == .muted || (!state.hears && state.mode != .waking) {
             "Microphone is off"
         } else {
-            Status(state, isNews: true)?.text ?? ""
+            // Nobody wants to hear each second.
+            Status(state, isNews: true, counts: false)?.text ?? ""
         }
         let tasks = state.tasks.isEmpty ? "" : state.tasks.count == 1 ? ", 1 task in the background" : ", \(state.tasks.count) tasks in the background"
         return now + (state.isAside ? ", listens only to its name" : "") + tasks + (state.worksAlone ? ", works without asking" : "")

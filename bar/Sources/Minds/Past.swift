@@ -13,6 +13,8 @@ struct Past {
     static let whole = 6000, brief = 3000
     /// Of a text that it has typed, and of a sentence in brief.
     private static let typed = 300, gist = 90
+    /// The eye tells no more letters of a name. One that is so long may go on, and say something else than it seems to.
+    private static let cut = 50
 
     private struct Exchange {
         var person: String
@@ -23,10 +25,13 @@ struct Past {
     private var all: [Exchange] = []
     /// What the numbers stand for that the AI gives for buttons and fields.
     private var names: [Int: String] = [:]
+    /// Those that were told of with this order or since, as far as their names are known to the end: "link" and "Calendar".
+    private var now: [Int: (kind: String, name: String)] = [:]
     /// The app in which it has done or looked at something last.
     private var app: String?
 
     mutating func hear(_ words: String) {
+        now = [:]
         // The bar's doubt about a sentence is no part of what they said.
         let words = words.firstRange(of: "\n(This does not sound like an order.").map { String(words[..<$0.lowerBound]) } ?? words
         // The numbers of the controls are old by the next order. Those in the app that they name come after the others, or alone.
@@ -52,9 +57,34 @@ struct Past {
             let parts = control.split(separator: " ", maxSplits: 2)
             guard parts.count == 3, let number = Int(parts[0]) else { continue }
             // In quotes, and what follows them does not belong to it. In the AI's own lists there are none.
-            let name = parts[2].hasPrefix("\"") ? parts[2].dropFirst().prefix { $0 != "\"" } : parts[2]
+            let isQuoted = parts[2].hasPrefix("\""), name = isQuoted ? parts[2].dropFirst().prefix { $0 != "\"" } : parts[2]
             names[number] = Self.start(String(name), Self.gist)
+            // A name can hold what stands between two of them, or quotes of its own.
+            var more = parts[2][name.endIndex...]
+            if more.hasPrefix("\", focused") { more = more.dropFirst("\", focused".count) } else { more = more.dropFirst() }
+            let isWhole = !isQuoted || name.endIndex < parts[2].endIndex && (more.isEmpty || more.hasPrefix("."))
+            now[number] = isWhole && name.count < Self.cut ? (String(parts[1]), String(name)) : nil
         }
+    }
+
+    /// Kind and name of what this step can mean by its number and its name, of all that was told of with this order. The connector
+    /// presses "Delete album" for "album" when nothing else is called so, and nobody here knows of that.
+    func meant(_ step: [String: Any]) -> [(kind: String, name: String)] {
+        let number = step["element"] as? Int, name = (step["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isRead = (step["element"] == nil || number != nil) && (step["name"] == nil || name != nil)
+        guard isRead, number != nil || name != nil else { return [] }
+        return now.filter { (number == nil || number == $0.key) && (name == nil || name == $0.value.name.lowercased()) }.map(\.value)
+    }
+
+    /// The same act with the name beside each number. The eye tells the AI of controls that the connector never hears of, and from a
+    /// rest that one presses none that has no name.
+    func named(_ act: [String: Any]) -> [String: Any] {
+        guard let steps = act["actions"] as? [[String: Any]] else { return act }
+        let named = steps.map { step in
+            guard step["name"] == nil, let number = step["element"] as? Int, let name = names[number], name.count < Self.cut else { return step }
+            return step.merging(["name": name]) { $1 }
+        }
+        return act.merging(["actions": named]) { $1 }
     }
 
     mutating func say(_ words: String) {
@@ -130,7 +160,8 @@ struct Past {
         switch tool {
         case "mcp__eyeline__act", "act":
             if input["script"] is String { return "by a script" + ((input["app"] as? String).map { " in " + $0 } ?? "") + ": " + of("script") }
-            return Work.actions(input).compactMap(step).joined(separator: ", ")
+            let left = Rest.wantsRest(input) ? ["what was left of the act before"] : []
+            return (Work.actions(input).compactMap(step) + left).joined(separator: ", ")
         case "mcp__eyeline__tell_me_when", "tell_me_when": return Work.watch(input)
         case "Bash": return "ran: " + of("command")
         case "Edit", "Write": return "wrote " + file()
@@ -143,6 +174,13 @@ struct Past {
         }
     }
 
+    /// Those of a board or a table that it has filled with one step, as it has written them.
+    private static func rows(_ given: Any) -> String {
+        let written = { (row: Any) in (try? JSONSerialization.data(withJSONObject: row, options: .fragmentsAllowed)) ?? Data() }
+        let row = { (row: Any) in row as? String ?? String(decoding: written(row), as: UTF8.self) }
+        return (given as? [Any]).map { $0.map(row).joined(separator: " / ") } ?? row(given)
+    }
+
     private func step(_ action: [String: Any]) -> String? {
         let app = (action["app"] as? String).map { " in " + $0 } ?? ""
         let what =
@@ -151,6 +189,8 @@ struct Past {
             } else if let x = action["x"] as? NSNumber, let y = action["y"] as? NSNumber { " at \(x), \(y)" } else { "" }
         switch action["type"] as? String {
         case "click": return (action["count"] as? Int == 2 ? "double click" : "click") + what + app
+        case "type" where action["rows"] != nil:
+            return "fill cells with \"\(Self.inOneLine(Self.start(Self.rows(action["rows"] as Any), Self.typed)))\"" + app
         case "type": return "type \"\(Self.inOneLine(Self.start(action["text"] as? String ?? "", Self.typed)))\"" + app
         case "key":
             let held = action["modifiers"] as? [String] ?? []

@@ -166,7 +166,7 @@ let errands = [Errand(id: "kim", name: "Write to Kim"), Errand(id: "k7", name: "
     let fixture = Fixture()
     func list() throws -> NSMenu { try #require(fixture.panel.menu().item(withTitle: "Usage")?.submenu) }
     fixture.state.usage.count(81)
-    #expect(try list().items.map(\.title) == ["Today: 81 orders", "In 7 days: 81 orders", "Claude has not told how full your plan is"])
+    #expect(try list().items.map(\.title) == ["Claude has not told how full your plan is", "Today: 81 orders", "In 7 days: 81 orders"])
     fixture.state.canSaveUsage = true
     #expect(try list().items.map(\.title).suffix(5) == ["", "Save usage by itself", "Always save usage", "Never save usage", Saving.meaning(for: fixture.state.mind)])
     #expect(try list().item(withTitle: "Save usage by itself")?.state == .on, "nobody has to find it")
@@ -177,6 +177,8 @@ let errands = [Errand(id: "kim", name: "Write to Kim"), Errand(id: "k7", name: "
     let again = try list()
     again.performActionForItem(at: again.indexOfItem(withTitle: "Never save usage"))
     #expect(fixture.log.calls == ["save always", "save never"])
+    _ = fixture.state.usage.learn([Window(hours: 168, used: 22.4, until: nil)], of: fixture.state.mind, .never, canSave: true)
+    #expect(fixture.panel.menu().item(withTitle: "Usage: 22 % this week") != nil, "nobody has to open it for that")
 }
 
 @MainActor @Test func openedAgainItHopsAndSaysHowItIs() async throws {

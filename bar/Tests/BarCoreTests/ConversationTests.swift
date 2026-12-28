@@ -87,6 +87,7 @@ import Testing
         bar.think(.saying("On it. "), .doing("Clicking"))
         await bar.hear(.words(text))
         #expect(bar.mind.interrupts == 1 && bar.voice.hushes == 1 && bar.state.doing.isEmpty, "not only when the sentence is over")
+        #expect(bar.mind.forgets == 1, "and nobody offers what was ready before")
         await bar.hear(.said(text))
         #expect(bar.mind.told.count == 1, "the AI does not get it as an order")
     }
@@ -127,6 +128,7 @@ import Testing
         #expect(bar.mind.told.count == 1)
         await bar.hear(.words("and show me"))
         #expect(bar.mind.interrupts == 1, "nothing has come of the first part yet")
+        #expect(bar.mind.forgets == 0, "what was ready is told with the whole of it")
         #expect(bar.state.heard == "Open the calendar, and show me")
         await bar.pause(after: "And show me tomorrow")
         await bar.hear(.said("And show me tomorrow."))
@@ -235,7 +237,7 @@ import Testing
 
         let other = await Bar()
         await other.hear(.said("Open the calendar."))
-        await other.hear(.words("Eyeline I'm talking"), .said("Eyeline, I'm talking to my friends, you do your job."))
+        await other.hear(.words("Eyeline I'm chatting"), .said("Eyeline, I'm chatting with a neighbour, keep doing your work."))
         #expect(other.state.isAside && other.mind.told.contains { $0.text == "Open the calendar." })
     }
 
@@ -259,6 +261,7 @@ import Testing
         #expect(bar.mind.handsWait == [true] && bar.mind.interrupts == 0)
         await bar.hear(.said("No, the second one first."))
         try? await Task.sleep(for: .milliseconds(30))
+        await bar.until { bar.mind.handsWait.count == 2 }
         #expect(bar.mind.told.count == 2 && bar.mind.handsWait == [true, false])
     }
 
@@ -575,6 +578,58 @@ import Testing
         bar.talk.retry()
         await bar.rest()
         #expect(bar.mind.told.count == 1 && bar.mind.starts == 3)
+    }
+
+    /// "It has stopped by itself. Try again." Whoever says that instead of pressing it means what they had ordered. A new start has never
+    /// heard of it, and would get two words without any sense.
+    @Test(arguments: [
+        ("Try again.", true), ("Can you please try it again?", true), ("Come on.", true), ("Make the list of the invoices!", true),
+        ("Are you still at it?", true), ("Open the letter.", false), ("What does the red card mean?", false),
+        ("Make the list again, but of the letters.", false),
+    ])
+    func whoeverSaysTryAgainGetsWhatHadFailed(said: String, isAgain: Bool) async {
+        let bar = await Bar(), order = "Make a list of the invoices."
+        await bar.hear(.said(order))
+        bar.think(.failed("It has stopped by itself. Try again."))
+        await bar.hear(.words(said), .said(said))
+        bar.think(.ready)
+        await bar.until { bar.mind.told.count == 2 }
+        #expect(bar.mind.told.map(\.text) == [order, isAgain ? order : said] && bar.state.problem == nil)
+    }
+
+    /// The page to sign in is open, and they are impatient.
+    @Test func whatWaitsForTheSignInIsNotForgottenForAComeOn() async {
+        let bar = await Bar(), order = "Make a list of the invoices."
+        await bar.hear(.said(order))
+        bar.think(.signedOut)
+        bar.talk.signIn()
+        await bar.hear(.words("Come on"), .said("Come on."))
+        #expect(bar.mind.told.count == 1 && bar.mind.starts == 1)
+        bar.mind.approve(true)
+        await bar.until { bar.mind.told.count == 2 }
+        #expect(bar.mind.told.map(\.text) == [order, order])
+    }
+
+    /// Its first step would wait for the end of a sentence that is long over, and "Clicking" would stand there until they speak once more.
+    @Test(arguments: [false, true]) func afterAFailureNoStepWaitsForTheSentenceThatWasSpokenThen(isEarly: Bool) async {
+        let bar = await Bar()
+        if isEarly {
+            // The AI has got it in the pause.
+            bar.mind.canHold = true
+            await bar.pause(after: "Open the letter")
+            #expect(bar.mind.isHolding)
+        } else {
+            await bar.hear(.said("Look up when the meeting begins."))
+            bar.think(.doing("Reading a web page"))
+            await bar.hear(.words("Open the letter"))
+            #expect(bar.mind.handsWait == [true])
+        }
+        bar.think(.failed("No connection."))
+        await bar.hear(.said("Open the letter."))
+        bar.think(.ready, .doing("Clicking"))
+        await bar.until { bar.mind.handsWait.last != true }
+        #expect(bar.mind.told.last?.text.hasPrefix("Open the letter.") == true)
+        #expect(bar.mind.handsWait.last != true && !bar.mind.isHolding)
     }
 
     @Test func anAIThatIsNotThereLeavesNothingThinking() async {

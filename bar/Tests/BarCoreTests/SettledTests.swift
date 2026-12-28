@@ -52,7 +52,7 @@ import Testing
         if !isSpeaking { bar.voice.onSilence?() }
         bar.ears.onFlow?(.begins)
         await bar.hear(.words("and what is"))
-        #expect(bar.mind.handsWait.isEmpty && bar.mind.interrupts == 0, "nothing waits, and nothing is taken back")
+        #expect(bar.mind.handsWait == [true] && bar.mind.interrupts == 0, "it could go on in the middle of their words, and nothing is taken back")
         #expect(bar.state.heard == "and what is")
         await bar.pause(after: "And what is new")
         await bar.hear(.said("And what is new?"))
@@ -85,6 +85,31 @@ import Testing
         #expect(bar.hands.lessons == ["Write hello to Kim. -> Done."])
     }
 
+    /// That sentence got no answer of the AI, which still looks at what it did before.
+    @Test func whatTheHandsDoDuringTheLastLookIsJoinedToNothing() async {
+        let bar = await settled()
+        bar.voice.onSilence?()
+        bar.hands.knows["Open the bills."] = Known(order: Order(steps: [#"{"type":"open"}"#], doing: "Opening Bills", done: "opened Bills"))
+        await bar.hear(.words("Open the bills"), .said("Open the bills."))
+        #expect(bar.hands.did.count == 1 && bar.mind.told.count == 1)
+        await bar.hear(.words("And what is new"), .said("And what is new?"))
+        await bar.until { bar.mind.told.count == 2 }
+        #expect(bar.mind.interrupts == 0 && bar.mind.told.last?.text.hasPrefix("And what is new?") == true)
+    }
+
+    /// "Done." has been said, and it finds that something is left. That waits until they have finished.
+    @Test func itsHandsWaitWhileTheySpeak() async {
+        let bar = await settled()
+        bar.voice.onSilence?()
+        await bar.hear(.words("and"))
+        bar.think(.doing("Clicking"))
+        await bar.hear(.words("and what is"))
+        #expect(bar.mind.handsWait == [true] && bar.mind.interrupts == 0)
+        await bar.hear(.said("And what is new?"))
+        await bar.until { bar.mind.handsWait.count == 2 }
+        #expect(bar.mind.handsWait == [true, false] && bar.mind.told.count == 2)
+    }
+
     @Test func aCorrectionMeanwhileComesAfterTheLesson() async {
         let bar = await settled()
         await bar.pause(after: "No, to Tom")
@@ -95,8 +120,22 @@ import Testing
     @Test func aStopEndsTheLastLookToo() async {
         let bar = await settled()
         bar.voice.onSilence?()
-        await bar.hear(.words("stop"), .said("Stop."))
-        #expect(bar.mind.interrupts == 1 && bar.hands.order.last == "halt talk" && bar.mind.told.count == 1)
+        await bar.hear(.words("stop"))
+        #expect(bar.mind.interrupts == 1 && bar.hands.order.last == "halt talk", "at the word, and not only when the sentence is over")
+        await bar.hear(.said("Stop."))
+        #expect(bar.mind.interrupts == 1 && bar.hands.order.filter { $0 == "halt talk" }.count == 1 && bar.mind.told.count == 1)
+    }
+
+    /// Nobody sees the last look, so then they mean what goes on in the background.
+    @Test func aStopIsForTheTasksWhenOnlyTheLastLookGoesOn() async {
+        let bar = await settled()
+        bar.voice.onSilence?()
+        bar.think(.background([Errand(id: "t", name: "Rendering")]))
+        await bar.hear(.words("stop"))
+        #expect(bar.mind.interrupts == 0 && bar.mind.handsWait == [true])
+        await bar.hear(.said("Stop."))
+        await bar.until { bar.mind.told.count == 2 }
+        #expect(bar.mind.stopped == ["t"] && bar.mind.told.last?.text.hasPrefix("Stop.") == true)
     }
 
     @Test func itWaitsWithTheRestOfTheDraft() async {

@@ -209,6 +209,45 @@ fn stops_and_lifts_arrive_in_their_order() {
     assert_eq!(bodies[3..], lift);
 }
 
+/// Right after one another, and nothing else gets between them.
+#[test]
+fn what_ends_the_old_work_lets_the_new_begin() {
+    let engine = FakeEngine::open(&[(200, r#"{"ok":true}"#)]);
+    let (mut hands, news) = engine.hands(System::Mac);
+    hands.break_off(3);
+    hands.halt(Halt::Talk);
+    assert_eq!(news.next(), News::Lifted { id: 3, done: true });
+    hands.lift(4);
+    assert_eq!(news.next(), News::Lifted { id: 4, done: true });
+    let bodies: Vec<Value> = engine.asked().into_iter().map(|asked| asked.body).collect();
+    let free = json!({"task": "", "off": true});
+    assert_eq!(bodies, [json!({"task": ""}), free.clone(), json!({"task": ""}), json!({"off": true}), free]);
+
+    let (mut hands, news) = FakeEngine::closed().hands(System::Mac);
+    hands.break_off(5);
+    assert_eq!(news.next(), News::Lifted { id: 5, done: true }, "nothing goes on where no engine is");
+    let silent = FakeEngine::open(&[(0, "")]);
+    let (mut hands, news) = silent.hands(System::Mac);
+    let start = Instant::now();
+    hands.break_off(6);
+    assert_eq!(news.next(), News::Lifted { id: 6, done: false });
+    assert!(start.elapsed() < ms(900), "one that says nothing is not waited for");
+}
+
+#[test]
+fn tells_that_they_speak() {
+    let engine = FakeEngine::open(&[(200, r#"{"ok":true}"#)]);
+    let (mut hands, _news) = engine.hands(System::Mac);
+    hands.they_speak();
+    let start = Instant::now();
+    while engine.asked().is_empty() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(ms(5));
+    }
+    let asked = engine.asked().remove(0);
+    assert_eq!(asked.line, "POST /changes/end");
+    assert!(asked.headers.contains("X-Eyeline-Session: bar") && asked.headers.contains("Authorization: Bearer t"));
+}
+
 #[test]
 fn a_lift_is_only_waited_for_where_an_engine_is() {
     let (mut hands, news) = FakeEngine::closed().hands(System::Mac);
@@ -303,6 +342,7 @@ fn asks_whether_the_engine_knows_an_order() {
     let (mut hands, news) = engine.hands(System::Mac);
     hands.order(3, "Open “Ads” and count", Some("com.apple.mail"), false);
     let known = Known {
+        again: false,
         steps: steps.as_array().unwrap().clone(),
         doing: text("Opening Ads"),
         done: text("opened the folder Ads"),
@@ -313,13 +353,22 @@ fn asks_whether_the_engine_knows_an_order() {
     assert_eq!(news.next(), News::Known { id: 3, known });
     let asked = &engine.asked()[0];
     assert_eq!(asked.line, "POST /order");
-    assert_eq!(asked.body, json!({"text": "Open “Ads” and count", "front": "com.apple.mail", "is_over": false}));
+    assert_eq!(
+        asked.body,
+        json!({"text": "Open “Ads” and count", "front": "com.apple.mail", "is_over": false, "presses": true})
+    );
     assert!(asked.headers.contains("Authorization: Bearer t\r\n") && asked.headers.contains("X-Eyeline-Session: bar"));
+
+    // What was pressed in the pause was right, and nobody has to read that.
+    engine.replies(&[(200, r#"{"steps":[{"type":"wait","ms":1}],"doing":"Done","done":"nothing more","rest":""}"#)]);
+    hands.order(4, "the ads", None, true);
+    let right = news.known();
+    assert_eq!((right.steps.len(), right.doing.as_str(), right.done.as_str()), (1, "", ""));
 
     engine.replies(&[(200, r#"{"more":true}"#), (200, "{}"), (200, "what"), (500, "{}")]);
     hands.order(4, "Open", None, true);
     assert!(news.known().more);
-    assert_eq!(engine.asked()[1].body, json!({"text": "Open", "front": null, "is_over": true}));
+    assert_eq!(engine.asked()[2].body, json!({"text": "Open", "front": null, "is_over": true, "presses": true}));
     for id in 5..8 {
         hands.order(id, "Open", None, true);
         let known = news.known();
@@ -401,7 +450,7 @@ fn what_is_learnt_and_what_was_wrong_arrive_before_the_next_question() {
     news.known();
     assert!(!hands.has_learnt());
     let asked: Vec<(String, Value)> = engine.asked().into_iter().map(|asked| (asked.line, asked.body)).collect();
-    let question = (text("POST /order"), json!({"text": "And now?", "front": null, "is_over": true}));
+    let question = (text("POST /order"), json!({"text": "And now?", "front": null, "is_over": true, "presses": true}));
     let expected = [
         (text("POST /order/wrong"), json!({})),
         (text("POST /order/learn"), json!({"text": "Open Ads", "reply": "Done."})),

@@ -48,6 +48,29 @@ func waitsLongerWhenMoreHasToCome(words: String, patience: Double) {
     #expect(isNear(person.waited(since: end), patience, within: 0.06))
 }
 
+/// A key, a chair or a breath after the last word: one piece that is loud, and nobody goes on.
+@Test(arguments: [("Open the second clip.", 0.6), ("The second one", 1.2)], [0.2, 0.4, 0.5])
+func aClickAfterTheLastWordDoesNotMakeThemWaitAgain(sentence: (words: String, patience: Double), click: Double) {
+    var person = Person()
+    person.hear(-60, for: 1)
+    person.speak(sentence.words)
+    let end = person.now
+    person.steps = []
+    person.hear(-60, for: click)
+    person.hear(-20, for: 0.05)
+    person.hear(-60, for: 3)
+    #expect(isNear(person.waited(since: end), sentence.patience, within: 0.06))
+    #expect(person.steps.map(\.step) == [.breath, .pause, .over])
+}
+
+@Test func whoeverGoesOnInTheLastMomentIsNotCutOff() {
+    var person = Person()
+    person.speak("Open the second clip.")
+    person.hear(-60, for: 0.55)
+    person.speak("Open the second clip and close it.", for: 0.1)
+    #expect(person.steps.map(\.step) == [.begin, .breath, .pause, .resume])
+}
+
 @Test func aPauseToThinkDoesNotEndTheTurn() {
     var person = Person()
     person.speak("Move the")
@@ -141,4 +164,32 @@ func waitsLongerWhenMoreHasToCome(words: String, patience: Double) {
         other.hear(-60, for: 1.6)
     }
     #expect(other.turn.pace == Pace(), "those were sentences of their own")
+}
+
+/// Somebody who thinks while they speak. Each sentence waited two seconds then, also one for which nothing could go wrong.
+@Test(arguments: [
+    ("I need you to open the garden page.", 1.02), ("The second garden is nicer.", 1.62), ("The second one, and delete the others.", 2.04),
+    ("Delete the album.", 2.04), ("I want to see the", 2.2),
+])
+func whoeverPausesLongWaitsOnlyWhereItMatters(words: String, patience: Double) {
+    var person = Person()
+    for _ in 0..<8 {
+        person.speak("Take the")
+        person.hear(-60, for: 2)
+    }
+    person.speak("Take the first garden.")
+    person.hear(-60, for: 4)
+    person.steps = []
+    person.speak(words)
+    let end = person.now
+    person.hear(-60, for: 4)
+    #expect(isNear(person.waited(since: end), patience, within: 0.06))
+}
+
+@Test func oneLongPauseAmongAFewSaysNothing() {
+    var pace = Pace()
+    for pause in [0.3, 1.9, 0.4, 0.5, 0.3, 0.4] { pace.goesOn(after: pause) }
+    #expect(pace.patience(1.2) == 1.2)
+    pace.goesOn(after: 1.9)
+    #expect(isNear(pace.patience(1.2), 2.04, within: 0.001))
 }

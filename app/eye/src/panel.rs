@@ -415,7 +415,7 @@ impl Panel {
             News::Again => self.come_forward(now),
             News::Eyes(news) => {
                 self.looking.hear(news, &self.around, now);
-                self.renew_cameras();
+                self.renew();
             }
             News::Around { id, things } => self.looking.saw(id, things, now),
             News::Escape => self.looking.escape(),
@@ -434,6 +434,7 @@ impl Panel {
         }
         self.captions.see(&state, now);
         self.state = state;
+        self.renew();
         self.motion.show(Orb::new(&self.state), loudness(self.state.level), now);
         self.settle(now);
         self.ask_click(now);
@@ -1104,11 +1105,19 @@ impl Panel {
         menu::entries(&self.state, choices, *captions, &self.providers, &self.looking.menu())
     }
 
-    /// It has been looked which cameras there are, and the menu is open.
-    fn renew_cameras(&mut self) {
-        let eyes = self.looking.menu();
+    /// It has been looked which cameras there are, or how full the week is, and the menu is open.
+    fn renew(&mut self) {
+        if self.menu.is_none() {
+            return;
+        }
+        let news =
+            [menu::cameras(&self.looking.menu()), menu::usage(&self.state, self.kept.choices.provider.as_deref())];
+        news.into_iter().for_each(|new| self.renew_entry(new));
+    }
+
+    fn renew_entry(&mut self, new: Entry) {
         let Some(menu) = &mut self.menu else { return };
-        let Some(index) = menu::renew_cameras(&mut menu.entries, &eyes) else { return };
+        let Some(index) = menu::renew(&mut menu.entries, new) else { return };
         menu.list.rows[index] = menu::Row::from(&menu.entries[index]);
         let (width, height) = menu.list.size();
         menu.rect = keep(Rect { width, height, ..menu.rect }, menu.seat.room());

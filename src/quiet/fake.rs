@@ -65,7 +65,10 @@ impl Node {
     }
 
     pub fn facts(&self) -> Result<Facts, Fault> {
-        let slow = with(|now| now.slow);
+        let slow = with(|now| {
+            now.asked += 1;
+            now.slow
+        });
         std::thread::sleep(slow);
         let part = self.part();
         if part.gone { Err(Fault::Gone) } else { Ok(part.facts) }

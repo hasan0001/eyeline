@@ -1,6 +1,6 @@
 //! What the eye can see and do on this computer by itself. Slow answers come back to the conversation as `News`.
 
-use crate::risky::{is_risky, sends};
+use parts::risky::{is_risky, sends};
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
@@ -78,10 +78,12 @@ pub struct Known {
     pub steps: Vec<Value>,
     /// "Opening Ads", for the eye to show.
     pub doing: String,
-    /// "opened the folder Ads", for the AI.
+    /// "opened the folder Ads", for the AI. Empty when nothing was left to do.
     pub done: String,
     /// The words at the end that these steps do not deal with.
     pub rest: String,
+    /// The engine is to be asked for them, as soon as these steps are done and it can see the next screen.
+    pub again: bool,
     /// What helped before with an order like this, in one line for the AI.
     pub hint: Option<String>,
 }
@@ -174,6 +176,9 @@ pub trait Hands {
     /// Whether the engine knows this order, for the app `front`. It does nothing yet. `is_over`: no more words come. The answer
     /// is `News::Known` with the same `id`, also when nobody knows.
     fn order(&mut self, id: u64, text: &str, front: Option<&str>, is_over: bool);
+    /// The first step of what they are still saying, if nothing that comes can change it. It does nothing yet. The answer is
+    /// `News::Known` as well, without steps when nothing is clear.
+    fn clear_step(&mut self, id: u64, text: &str, front: Option<&str>);
     /// The AI has carried out this order and said `reply` at the end, and nobody has objected. The engine may do it alone the
     /// next time.
     fn learn(&mut self, text: &str, reply: &str);
@@ -189,4 +194,9 @@ pub trait Hands {
     /// The person has said something new, so the hands may move again. A single task stays halted. The answer is `News::Lifted`
     /// with the same `id`.
     fn lift(&mut self, id: u64);
+    /// What the AI does for the sentence before ends at once, also in the middle of a long wait, and what comes next may move the
+    /// hands. The tasks in the background go on. It takes its turn among the halts and lifts, and the answer is that of a `lift`.
+    fn break_off(&mut self, id: u64);
+    /// The person has begun to speak to the eye, or still does. What only watches the screen for the AI ends with that.
+    fn they_speak(&mut self);
 }

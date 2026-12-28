@@ -47,10 +47,13 @@ pub struct Outside {
     pub pages: u32,
     pub pages_closed: u32,
     pub interrupts: u32,
+    pub forgets: u32,
     /// The small model does the talk.
     pub saves: bool,
     /// Whether its hands were told to wait, or to go on.
     pub hands_wait: Vec<bool>,
+    /// Whether what does no harm may go out before the end of the sentence.
+    pub lets_harmless: Vec<bool>,
     /// The tasks in the background that the AI was told to end.
     pub stopped: Vec<String>,
     pub releases: u32,
@@ -87,15 +90,21 @@ pub struct Outside {
     pub looks: u32,
     pub stays_ready: bool,
     pub times_ready: u32,
-    /// What the AI did, as the engine would tell it.
+    /// What the AI did, as the engine would tell it, how long it takes to tell that, and for which time it was asked last.
     pub used: Vec<Handled>,
+    pub using_takes: Duration,
+    pub used_within: Option<Duration>,
     /// Stops, lifts, what was done and what the AI was told, in their order.
     pub order: Vec<String>,
     pub lift_takes: Duration,
     pub lifts: bool,
+    /// When the engine was told that they speak.
+    pub speaks: Vec<Instant>,
 
     /// What the engine knows of an order, by its words and whether it is over, and how long it takes to say so.
     pub knows: fn(&str, bool) -> Known,
+    /// The first step of what they are still saying.
+    pub clear: fn(&str) -> Known,
     pub knowing_takes: Duration,
     /// What the engine was asked and told about orders: "order: open the ads", "over: open the ads", "learn: ... / Done.",
     /// "wrong" and "wrong all".
@@ -125,8 +134,10 @@ impl Outside {
             pages: 0,
             pages_closed: 0,
             interrupts: 0,
+            forgets: 0,
             saves: false,
             hands_wait: Vec::new(),
+            lets_harmless: Vec::new(),
             stopped: Vec::new(),
             releases: 0,
             mind_runs: false,
@@ -156,10 +167,14 @@ impl Outside {
             stays_ready: false,
             times_ready: 0,
             used: Vec::new(),
+            using_takes: ms(2),
+            used_within: None,
             order: Vec::new(),
             lift_takes: Duration::ZERO,
             lifts: true,
+            speaks: Vec::new(),
             knows: |_, _| Known::default(),
+            clear: |_| Known::default(),
             knowing_takes: Duration::ZERO,
             about_orders: Vec::new(),
             asked_in: Vec::new(),
@@ -260,12 +275,14 @@ impl Mind for FakeMind {
                 outside.is_holding = false;
                 outside.soon(takes, News::Thought(Thought::Done));
             }
+            Order::Forget => outside.forgets += 1,
             Order::Hold => {
                 outside.is_holding = outside.can_hold;
                 let holds = outside.can_hold;
                 outside.soon(takes, News::Thought(Thought::Holds(holds)));
             }
             Order::Wait => outside.hands_wait.push(true),
+            Order::Harmless(on) => outside.lets_harmless.push(on),
             Order::Release => {
                 if outside.hands_wait.last() == Some(&true) {
                     outside.hands_wait.push(false);
@@ -338,16 +355,23 @@ impl Hands for Fake {
         let (outcome, takes) = (outside.outcome.clone(), outside.act_takes);
         outside.soon(takes, News::Acted { id, outcome });
     }
-    fn handled(&mut self, id: u64, _: Duration) {
+    fn handled(&mut self, id: u64, within: Duration) {
         let mut outside = self.0.borrow_mut();
-        let done = outside.used.clone();
-        outside.soon(ms(2), News::Handled { id, done });
+        outside.used_within = Some(within);
+        let (done, takes) = (outside.used.clone(), outside.using_takes);
+        outside.soon(takes, News::Handled { id, done });
     }
     fn order(&mut self, id: u64, text: &str, front: Option<&str>, is_over: bool) {
         let mut outside = self.0.borrow_mut();
         outside.about_orders.push(format!("{}: {text}", if is_over { "over" } else { "order" }));
         outside.asked_in.push(front.map(String::from));
         let (known, takes) = ((outside.knows)(text, is_over), outside.knowing_takes);
+        outside.soon(takes, News::Known { id, known });
+    }
+    fn clear_step(&mut self, id: u64, text: &str, _: Option<&str>) {
+        let mut outside = self.0.borrow_mut();
+        outside.about_orders.push(format!("clear: {text}"));
+        let (known, takes) = ((outside.clear)(text), outside.knowing_takes);
         outside.soon(takes, News::Known { id, known });
     }
     fn learn(&mut self, text: &str, reply: &str) {
@@ -370,8 +394,22 @@ impl Hands for Fake {
         });
     }
     fn lift(&mut self, id: u64) {
+        self.lifts(id, "lift");
+    }
+    fn break_off(&mut self, id: u64) {
+        self.lifts(id, "break off");
+    }
+    fn they_speak(&mut self) {
         let mut outside = self.0.borrow_mut();
-        outside.order.push("lift".into());
+        let now = outside.now;
+        outside.speaks.push(now);
+    }
+}
+
+impl Fake {
+    fn lifts(&self, id: u64, what: &str) {
+        let mut outside = self.0.borrow_mut();
+        outside.order.push(what.into());
         let (takes, done) = (outside.lift_takes, outside.lifts);
         outside.soon(takes, News::Lifted { id, done });
     }

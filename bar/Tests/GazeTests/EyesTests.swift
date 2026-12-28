@@ -54,13 +54,13 @@ private func news(shut: Double, open: Double = 0.3, closed: Double? = 0.1, shutT
     #expect(news(shut: 0.8, closed: nil) == [.armed, .click], "also when closed eyes were not learnt")
 }
 
-/// At the lower edge of the screen their eyes were 0.091 to 0.118 open, usually 0.15, and shut 0.07. That may not click.
-@Test func theEyesOfTheFirstRealLessonBlinkOnlyWhenShut() {
-    var blink = Blink(open: 0.152, closed: 0.068), time = 0.0
+/// At the lower edge of the screen eyes are narrower: here 0.13 to 0.15 open, usually 0.2, and shut 0.1. That may not click.
+@Test func narrowEyesBlinkOnlyWhenShut() {
+    var blink = Blink(open: 0.2, closed: 0.1), time = 0.0
     func see(_ all: [Double]) -> [Blink.News] { all.compactMap { time += 1 / 30; return blink.see($0 / 1000, at: time) } }
-    let below = [118.0, 100, 106, 102, 114, 104, 104, 113, 109, 102, 113, 92, 91, 98, 98, 101, 99, 107, 116, 113, 107, 114]
-    #expect(see(below + below + below) == [])
-    #expect(see((0..<19).map { $0.isMultiple(of: 2) ? 61 : 76 } + [120, 130, 140]) == [.armed, .click])
+    let below = [150.0, 130, 140, 128, 145, 135]
+    #expect(see((0..<11).flatMap { _ in below }) == [])
+    #expect(see((0..<19).map { $0.isMultiple(of: 2) ? 90 : 110 } + [170, 180, 190]) == [.armed, .click])
 }
 
 @Test func whoLeavesDoesNotClick() {

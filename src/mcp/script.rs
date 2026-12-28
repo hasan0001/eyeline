@@ -4,23 +4,39 @@
 //! A script sees only what the AI has written into it, and what stands in the windows that it asks for. It has no files, no
 //! network and nothing else of this computer, so nobody has to be asked before it runs.
 
+use super::meant;
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::error::RuntimeLimitError;
 use boa_engine::object::builtins::JsPromise;
-use boa_engine::{Context, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source};
+use boa_engine::{
+    Context, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Script, Source,
+};
 use serde_json::Value;
 use std::cell::RefCell;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread;
+use std::task::{self, Poll, Waker};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 /// Whoever thinks for longer without a step has written a script that finds no end.
-const THINKS: Duration = Duration::from_secs(5);
+/// The hardest of the puzzles that people solve by hand take a simple search 4 s here, and one that was made against such a search
+/// 18 s. What was read wrong has no solution, and to find that out takes longest of all.
+const THINKS: Duration = Duration::from_secs(15);
+const NO_END: &str = "it found no end within 15 seconds. Check first that what you have read there adds up, then try the places \
+                      with the fewest choices first";
 const LOOPS: u64 = 50_000_000;
+/// After so many of its small steps it is asked whether anybody still waits for it, some hundred times in a second.
+const TURN: u32 = 1_000_000;
 const DEEP: usize = 4000;
+const LEFT_ALONE: &str = "nobody waits for it any more";
 const STACK: usize = 64 << 20;
 /// In letters: the most that goes back to the AI of what a script prints.
 const SAID: usize = 12_000;
+/// For so many seconds it looks on if it does not say how long.
+const WATCHES: f64 = 5.0;
 
 /// What a script can do besides thinking.
 pub trait World {
@@ -28,6 +44,8 @@ pub trait World {
     fn act(&mut self, steps: Vec<Value>) -> Result<(), No>;
     /// What stands in the window of this app, or in the one in front, once it has come to rest.
     fn read(&mut self, app: Option<&str>) -> Result<Value, No>;
+    /// Take these steps, look on for so many seconds, and tell what has changed.
+    fn watch(&mut self, seconds: f64, app: Option<&str>, steps: Vec<Value>) -> Result<Value, No>;
 }
 
 /// Why something was not done.
@@ -65,6 +83,7 @@ pub struct Done {
 enum Ask {
     Act(Vec<Value>),
     Read(Option<String>),
+    Watch(Value),
     Over(Result<Done, Broken>),
 }
 
@@ -79,31 +98,47 @@ thread_local! {
 /// On the global object, so that a script may use the same names for something of its own.
 const BEFORE: &str = r#"
 globalThis.eyeline = {steps: [], said: [], flush() { const steps = this.steps.splice(0); if (steps.length) ask("act", JSON.stringify(steps)) },
-    at: (x, y) => typeof x === "string" ? {name: x} : typeof x === "object" ? {element: x.id} : y === undefined ? {element: x} : {x, y}};
-globalThis.act = action => { eyeline.steps.push(action) };
-globalThis.click = (x, y, more) => typeof x === "number" && typeof y === "number" ? act({type: "click", x, y, ...more}) : act({type: "click", ...eyeline.at(x), ...y});
-globalThis.type = (x, y, text) => act(y === undefined ? {type: "type", text: String(x)} :
+    of: one => one.id !== undefined ? {element: one.id} : one.at === undefined ? one : {x: one.x, y: one.y, window: one.window},
+    at: (x, y) => typeof x === "string" ? {name: x} : Array.isArray(x) ? {x: x[0], y: x[1]} : typeof x === "object" ? eyeline.of(x) : y === undefined ? {element: x} : {x, y}};
+eyeline.grid = x => Array.isArray(x) && x.length !== 2;
+globalThis.act = action => { eyeline.steps.push(...[action].flat()) };
+globalThis.click = (x, y, more) => eyeline.grid(x) ? act({type: "click", grid: x, rows: y, ...more}) : typeof x === "number" && typeof y === "number" ? act({type: "click", x, y, ...more}) : act({type: "click", ...eyeline.at(x), ...y});
+globalThis.type = (x, y, text) => act(eyeline.grid(x) ? {type: "type", grid: x, rows: y, ...text} : y === undefined ? {type: "type", text: String(x)} :
     text === undefined ? {type: "type", ...eyeline.at(x), text: String(y)} : {type: "type", x, y, text: String(text)});
 globalThis.key = (key, ...modifiers) => act({type: "key", key: String(key), modifiers: modifiers.flat()});
 globalThis.wait = ms => act({type: "wait", ms});
 globalThis.read = app => { eyeline.flush(); return JSON.parse(ask("read", app)) };
+globalThis.watch = (seconds, app) => JSON.parse(ask("watch", JSON.stringify({seconds: +(seconds ?? NaN), app, steps: eyeline.steps.splice(0)})));
 globalThis.print = (...all) => { eyeline.said.push(all.map(one => typeof one === "string" ? one : JSON.stringify(one)).join(" ")) };
 globalThis.console = {log: print};
 "#;
 
 /// Run it, for `limit` at most.
 pub fn run(script: &str, limit: Duration, world: &mut dyn World) -> Result<Done, Broken> {
-    let began = Instant::now();
+    let is_over = Arc::new(AtomicBool::new(false));
+    let done = begin(script, is_over.clone()).and_then(|(_, line)| wait_for(line, limit, world));
+    // One that finds no end would else keep a core of this computer busy for as long as the connector runs.
+    is_over.store(true, SeqCst);
+    done
+}
+
+/// From the script, and back to it.
+type Ends = (Receiver<Ask>, Sender<Result<Value, No>>);
+
+fn begin(script: &str, is_over: Arc<AtomicBool>) -> Result<(JoinHandle<()>, Ends), Broken> {
     let (ask, asked) = mpsc::channel();
     let (answer, answers) = mpsc::channel();
     let script = script.to_owned();
-    // What runs too long is left to its limits. Nobody waits for it, and nobody answers it any more.
-    let mut over = None;
     let work = move || {
         WORLD.set(Some((ask.clone(), answers)));
-        drop(ask.send(Ask::Over(work_out(&script))));
+        drop(ask.send(Ask::Over(work_out(&script, &is_over))));
     };
-    thread::Builder::new().name("script".into()).stack_size(STACK).spawn(work).map_err(|e| e.to_string())?;
+    let thread = thread::Builder::new().name("script".into()).stack_size(STACK).spawn(work);
+    Ok((thread.map_err(|e| e.to_string())?, (asked, answer)))
+}
+
+fn wait_for((asked, answer): Ends, limit: Duration, world: &mut dyn World) -> Result<Done, Broken> {
+    let (began, mut over) = (Instant::now(), None);
     loop {
         let left = limit.saturating_sub(began.elapsed());
         let came = match asked.recv_timeout(left.min(THINKS)) {
@@ -111,8 +146,12 @@ pub fn run(script: &str, limit: Duration, world: &mut dyn World) -> Result<Done,
             Ok(Ask::Over(done)) => return done.map_err(|broken| Broken { why: over.unwrap_or(broken.why), ..broken }),
             Ok(Ask::Act(steps)) => world.act(steps).map(|()| Value::Null),
             Ok(Ask::Read(app)) => world.read(app.as_deref()),
+            Ok(Ask::Watch(what)) => {
+                let steps = what["steps"].as_array().cloned().unwrap_or_default();
+                world.watch(what["seconds"].as_f64().unwrap_or(WATCHES).max(1.0), what["app"].as_str(), steps)
+            }
             Err(RecvTimeoutError::Timeout) if left > THINKS => {
-                return Err("it found no end within 5 seconds".to_string().into());
+                return Err(NO_END.to_string().into());
             }
             Err(RecvTimeoutError::Timeout) => {
                 return Err("it took too long; do the rest in another call".to_string().into());
@@ -126,7 +165,19 @@ pub fn run(script: &str, limit: Duration, world: &mut dyn World) -> Result<Done,
     }
 }
 
-fn work_out(script: &str) -> Result<Done, Broken> {
+/// Run this code, as long as somebody waits for it.
+fn eval(context: &mut Context, code: &str, is_over: &AtomicBool) -> JsResult<JsValue> {
+    let script = Script::parse(Source::from_bytes(code), None, context)?;
+    let mut runs = pin!(script.evaluate_async_with_budget(context, TURN));
+    while !is_over.load(SeqCst) {
+        if let Poll::Ready(done) = runs.as_mut().poll(&mut task::Context::from_waker(Waker::noop())) {
+            return done;
+        }
+    }
+    Err(JsNativeError::error().with_message(LEFT_ALONE).into())
+}
+
+fn work_out(script: &str, is_over: &AtomicBool) -> Result<Done, Broken> {
     let mut context = Context::default();
     let limits = context.runtime_limits_mut();
     limits.set_loop_iteration_limit(LOOPS);
@@ -135,7 +186,7 @@ fn work_out(script: &str) -> Result<Done, Broken> {
     context.register_global_callable("ask".into(), 2, NativeFunction::from_fn_ptr(ask)).map_err(wrong)?;
     // Until everything that waits for something else has come to its end too.
     let mut run = |code: &str| {
-        let last = context.eval(Source::from_bytes(code)).map_err(wrong)?;
+        let last = eval(&mut context, code, is_over).map_err(wrong)?;
         context.run_jobs().map_err(wrong)?;
         let Some(promise) = last.as_object().and_then(|last| JsPromise::from_object(last.clone()).ok()) else {
             return Ok(last);
@@ -162,6 +213,10 @@ fn work_out(script: &str) -> Result<Done, Broken> {
     };
     let steps = words(&run("JSON.stringify(eyeline.steps)")?);
     let steps: Vec<Value> = serde_json::from_str(&steps).map_err(|e| e.to_string())?;
+    let steps = match meant::in_cells(steps) {
+        Ok(steps) => steps,
+        Err(why) => return Err(Broken { why, said: cut(said) }),
+    };
     if said.is_empty() && steps.is_empty() && !last.is_undefined() {
         said = last.as_string().map_or_else(|| last.display().to_string(), |_| words(&last));
     }
@@ -176,14 +231,22 @@ fn cut(mut said: String) -> String {
     said
 }
 
-/// `ask("act", steps as JSON)` and `ask("read", app)`, which answers with JSON.
+/// `ask("act", steps as JSON)`, and `ask("read", app)` and `ask("watch", all as JSON)`, which answer with JSON.
 fn ask(_: &JsValue, given: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (what, with) = (words(given.get_or_undefined(0)), given.get_or_undefined(1));
+    let wrong = |why: String| JsError::from(JsNativeError::error().with_message(why));
     let ask = match what.as_str() {
-        "act" => Ask::Act(serde_json::from_str(&words(with)).unwrap_or_default()),
+        "act" => Ask::Act(meant::in_cells(serde_json::from_str(&words(with)).unwrap_or_default()).map_err(wrong)?),
+        "watch" => {
+            let mut with: Value = serde_json::from_str(&words(with)).unwrap_or_default();
+            if let Some(steps) = with["steps"].as_array_mut() {
+                *steps = meant::in_cells(std::mem::take(steps)).map_err(wrong)?;
+            }
+            Ask::Watch(with)
+        }
         _ => Ask::Read(with.as_string().map(|_| words(with))),
     };
-    let gone = || Err(No::Over("nobody waits for it any more".into()));
+    let gone = || Err(No::Over(LEFT_ALONE.into()));
     let answer = WORLD.with_borrow(|world| match world {
         Some((asks, answers)) if asks.send(ask).is_ok() => answers.recv().unwrap_or_else(|_| gone()),
         _ => gone(),
@@ -236,6 +299,12 @@ mod tests {
                 json!({"app": app, "text": format!("Order {}: {} euros", self.open, self.open * 60), "elements": elements}),
             )
         }
+
+        fn watch(&mut self, seconds: f64, app: Option<&str>, steps: Vec<Value>) -> Result<Value, No> {
+            self.act(steps)?;
+            let at = |x: u64| json!({"at": 0.5, "x": x, "y": 20, "w": 9, "h": 9, "to": "white", "window": 7});
+            Ok(json!({"text": format!("{seconds} s of {app:?}"), "changes": [at(10), at(50)]}))
+        }
     }
 
     fn run(script: &str) -> Result<(Vec<Value>, String), String> {
@@ -252,6 +321,34 @@ mod tests {
         assert_eq!(done, Done { steps: vec![], said: "null".into() });
         let did: Vec<_> = orders.did.iter().map(|step| step["name"].as_str().unwrap_or("open")).collect();
         assert_eq!(did, ["open", "Approve", "open", "Approve", "open", "Hold"]);
+    }
+
+    /// A place out of a list of places, and several steps at once: `const pad = [[690, 228], [762, 228]]; click(pad[1])`.
+    #[test]
+    fn a_place_may_be_a_pair_and_steps_may_come_in_a_list() {
+        let click = |x: u64, y: u64| json!({"type": "click", "x": x, "y": y});
+        let steps = |script: &str| run(script).unwrap().0;
+        assert_eq!(steps("const pad = [[6, 2], [7, 3]]; for (const at of pad) click(at)"), [click(6, 2), click(7, 3)]);
+        assert_eq!(steps("type([6, 2], 8)"), [json!({"type": "type", "x": 6, "y": 2, "text": "8"})]);
+        let list = r#"act([{type: "click", x: 6, y: 2}, {type: "key", key: "8"}])"#;
+        assert_eq!(steps(list), [click(6, 2), json!({"type": "key", "key": "8"})]);
+        assert_eq!(steps("type([0, 0, 40, 20], ['.4'])"), [json!({"type": "type", "x": 30.0, "y": 10.0, "text": "4"})]);
+    }
+
+    #[test]
+    fn a_script_looks_on_after_its_steps_and_presses_what_has_changed() {
+        let mut orders = Orders::default();
+        let script = r#"click("Start"); const seen = watch(3, "Games"); print(seen.text);
+            for (const one of seen.changes) if (one.to === "white") click(one, {count: 2}); print(watch().text)"#;
+        let done = super::run(script, Duration::from_secs(30), &mut orders).unwrap();
+        assert_eq!((done.steps.len(), done.said.as_str()), (0, "3 s of Some(\"Games\")\n5 s of None"));
+        let click = |x: u64| json!({"type": "click", "x": x, "y": 20, "window": 7, "count": 2});
+        assert_eq!(orders.did, [json!({"type": "click", "name": "Start"}), click(10), click(50)]);
+        // A time in quotes is one too.
+        let all = "print(watch('12').text, watch(null).text, watch('soon').text)";
+        assert_eq!(run(all).unwrap().1, "12 s of None 5 s of None 5 s of None");
+        let refused = super::run("click('Forbidden'); watch(1)", Duration::from_secs(30), &mut orders);
+        assert!(refused.unwrap_err().why.contains("that is not there"));
     }
 
     #[test]
@@ -361,5 +458,46 @@ mod tests {
         let (steps, said) = run(script).unwrap();
         assert_eq!(said, "217569348658423791943718265869341572471256983325897614536984127794132856182675439");
         assert_eq!((steps.len(), &steps[0]), (43, &json!({"type": "type", "x": 225, "y": 103, "text": "7"})));
+    }
+
+    /// A board that was read wrong, for instance, with a search that calls itself.
+    #[test]
+    fn a_script_without_an_end_stops_when_nobody_waits_for_it_any_more() {
+        let endless = "const go = deep => { for (const one of [1, 2, 3]) if (deep < 60) go(deep + 1) }; go(0)";
+        let is_over = Arc::new(AtomicBool::new(false));
+        let (thread, line) = begin(endless, is_over.clone()).unwrap();
+        let why = wait_for(line, Duration::from_millis(300), &mut Orders::default()).unwrap_err().why;
+        assert!(why.starts_with("it took too long") && !thread.is_finished(), "{why}");
+        is_over.store(true, SeqCst);
+        let began = Instant::now();
+        while !thread.is_finished() {
+            assert!(began.elapsed() < Duration::from_secs(5), "it still runs");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// As it writes it now: the board once as it reads it, and one step for all cells that were open.
+    #[test]
+    fn a_board_is_read_once_and_filled_with_one_step() {
+        let script = r#"const board = ["21.5.934.", "..8...7.1", "....18265", "..93...72", "471...9..", ".2..9.6.4", ".3..8....", "79.132...", "..26754.."];
+            const g = board.map(row => [...row]), fits = (r, c, n) => { for (let i = 0; i < 9; i++)
+                if (g[r][i] == n || g[i][c] == n || g[r - r % 3 + (i / 3 | 0)][c - c % 3 + i % 3] == n) return false; return true };
+            const solve = () => { for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) if (g[r][c] == ".") {
+                for (const n of "123456789") if (fits(r, c, n)) { g[r][c] = n; if (solve()) return true } g[r][c] = "."; return false } return true };
+            if (solve()) type([60, 70, 654, 664], board.map((row, r) => [...row].map((one, c) => one == "." ? g[r][c] : "."))); else print("no solution")"#;
+        let (steps, said) = run(script).unwrap();
+        assert_eq!((steps.len(), said.as_str()), (43, ""));
+        assert_eq!(steps[0], json!({"type": "type", "x": 225.0, "y": 103.0, "text": "7"}));
+        assert_eq!(steps[42], json!({"type": "type", "x": 621.0, "y": 631.0, "text": "9"}));
+        let misread = script.replace("21.5.934.", "2165.934.");
+        assert_eq!(run(&misread).unwrap(), (vec![], "no solution".into()));
+        let why = run("type([0, 0, 90, 90], ['12', '3'])").unwrap_err();
+        assert!(why.contains("row 2 has 1, the first one 2"), "{why}");
+        // Between two looks too, and with what else belongs to each of them.
+        let mut orders = Orders::default();
+        let script = "try { type([0, 0, 90], ['12']); read() } catch (e) { print(e.message) } click([0, 0, 20, 10], ['.x'], {window: 7}); watch(1)";
+        let done = super::run(script, Duration::from_secs(30), &mut orders).unwrap();
+        assert!(done.said.starts_with("grid must be [left, top, right, bottom]"), "{}", done.said);
+        assert_eq!(orders.did, [json!({"type": "click", "x": 15.0, "y": 5.0, "window": 7})]);
     }
 }

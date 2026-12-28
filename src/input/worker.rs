@@ -6,7 +6,7 @@ use super::pause::Pause;
 use super::tasks::{Claims, NO_MOUSE};
 use super::{AT_WORK, PATIENCE, STILL};
 use super::{
-    ActError, Asker, BAR, Button, By, Care, Did, Do, How, Job, KEYS_SETTLE, Mode, Modifier, OFF, Outcome, PIECE_UNITS,
+    ActError, Asker, BAR, Button, By, Care, Did, Do, How, Job, KEYS_SETTLE, Mode, Modifier, Outcome, PIECE_UNITS,
     Place, STOPPED, Shared, Step, Task, WAIT_CHECK, Which, desktop, fail, is_bar, running,
 };
 use crate::apps::{App, BUTTONS, Hit, KEYS};
@@ -33,6 +33,8 @@ const BRIEFLY: Duration = Duration::from_millis(200);
 /// So long what a step names may take to appear: in a window that has just been opened, and after any other step.
 const OPENS: Duration = Duration::from_millis(3000);
 const FOLLOWS: Duration = Duration::from_millis(1200);
+/// So long the page that a link opens may take to be there, for whoever looks at it right after that.
+const PAGE_COMES: Duration = Duration::from_millis(2500);
 /// How apps call a document that nobody has named yet, and how long its window may take.
 const NEW: [&str; 10] = [
     "untitled",
@@ -150,24 +152,10 @@ impl Hands {
         }
     }
 
-    /// The owner ended everything: with the pause, with the switch, or by ending eyeline.
-    fn ended(&self) -> Result<(), ActError> {
-        if self.shared.ending.load(SeqCst) {
-            return fail(503, "eyeline is ending");
-        }
-        if self.owner.get().paused {
-            return fail(403, "eyeline is paused; its owner has to resume it");
-        }
-        if !self.shared.allowed(&self.owner) {
-            return fail(403, OFF);
-        }
-        Ok(())
-    }
-
     /// Nothing may move any more, not even back to where it was: the owner or the user has ended it all. A client that is
     /// gone is no reason, because somebody has to tidy up after it.
     fn is_over(&self) -> bool {
-        self.shared.is_halted(&self.asker) || self.ended().is_err()
+        self.shared.is_halted(&self.asker) || self.shared.ended(&self.owner).is_err()
     }
 
     fn cursor(&self) -> Result<(i32, i32), ActError> {
@@ -178,6 +166,12 @@ impl Hands {
     fn begin(&mut self) -> Result<(), ActError> {
         (self.put, self.counted, self.ours) = (self.cursor()?, desktop::presses(), [0; 2]);
         Ok(())
+    }
+
+    /// So long the owner's hands have to have been still. For what is pressed as it comes that is since the step began, and a step
+    /// that went on for longer needs no more than any other.
+    fn rest(&self, enough: Duration) -> Duration {
+        self.asker.care.catches.map_or(enough, |since| enough.min(since.elapsed()))
     }
 
     /// Whether the owner moved the mouse or pressed something since the agent last used them.
@@ -195,7 +189,7 @@ impl Hands {
             // The system cannot tell the agent's hands from the owner's, but these can.
             return Ok(!self.taken()?);
         }
-        let still = desktop::hands_off() >= enough;
+        let still = desktop::hands_off() >= self.rest(enough);
         if still {
             self.begin()?;
         }
@@ -237,7 +231,7 @@ impl Hands {
 impl Stops for Hands {
     fn check(&self) -> Result<(), ActError> {
         self.shared.wanted(&self.asker)?;
-        self.ended()
+        self.shared.ended(&self.owner)
     }
 
     fn still(&mut self) -> Result<(), ActError> {
@@ -260,8 +254,8 @@ impl Hands {
         if std::mem::take(&mut self.may_go_on) || self.are_still(enough)? {
             return Ok(());
         }
-        if self.asker.is_background() {
-            // It waits elsewhere, so that the others can go on.
+        if self.asker.is_background() || self.asker.care.catches.is_some() {
+            // It waits elsewhere, so that the others can go on, or it is too late after a wait.
             return Err(ActError { later: true, ..ActError::new(409, AT_WORK) });
         }
         self.shared.go_on.store(false, SeqCst);
@@ -373,11 +367,17 @@ struct Worker {
 }
 
 impl Worker {
-    /// The next job. Until it comes, the app that was used last is kept behind the owner's for a moment.
+    /// The next job. Until it comes, the app that was used last is kept behind the owner's for a moment. The pointer that was
+    /// needed for what comes one by one is put back when the last of it was pressed.
     fn next(&mut self, jobs: &mpsc::Receiver<Job>) -> Option<Job> {
-        while self.keep.is_some() {
+        while self.keep.is_some() || self.before.is_some() {
             match jobs.recv_timeout(LOOK_AGAIN) {
-                Err(mpsc::RecvTimeoutError::Timeout) => self.keep_back(),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.keep_back();
+                    if self.hands.shared.catching.load(SeqCst) == 0 {
+                        self.put_back(false);
+                    }
+                }
                 job => return job.ok(),
             }
         }
@@ -390,13 +390,23 @@ impl Worker {
             self.aimed = self.hands.claims.last(&asker);
         }
         (self.hands.asker, self.hands.waited) = (asker, Duration::ZERO);
+        self.quiet.hand.works_for(self.hands.asker.who());
         (self.pause, self.fresh) = (Pause::default(), None);
+        let catches = self.hands.asker.care.catches.is_some();
+        self.quiet.is_known = catches;
         let mut did = Vec::new();
         let shared = self.hands.shared.clone();
         let mut row = Row::new(steps, &self.hands.asker.session, &self.hands.asker.care, &shared.scenes);
-        let done = steps.iter().enumerate().try_for_each(|(i, step)| {
-            let waits = matches!(steps.get(i + 1), Some(Step { what: Do::Wait(_), .. }));
-            let is_kept = self.hands.asker.is_an_answer() && shared.record.is_on();
+        let done = steps.iter().enumerate().try_for_each(|(i, given)| {
+            let found = self.come(given)?;
+            let step = &found;
+            // With a key held a link opens elsewhere.
+            let is_click =
+                matches!(step.what, Do::Click { button: Button::Left, count: 1, .. }) && step.modifiers.is_empty();
+            let loads = is_click && self.hands.asker.care.loads && i + 1 == steps.len();
+            let waits = loads || matches!(steps.get(i + 1), Some(Step { what: Do::Wait(_), .. }));
+            // Nobody can do again what was pressed as it came.
+            let is_kept = self.hands.asker.is_an_answer() && shared.record.is_on() && !catches;
             let mut on;
             let outcome = loop {
                 let find = |at| self.quiet.window_meant(step, at, self.aimed.as_ref());
@@ -405,22 +415,27 @@ impl Worker {
                     self.pause = Pause::before(step, find(None));
                 }
                 self.quiet.called.take();
+                self.quiet.found.take();
                 self.quiet.leads = leads_to_text(&steps[i..]);
                 self.quiet.appears = appears_within(&steps[..i], self.hands.asker.care.before > 0);
                 self.hands.begins_anew.set(self.hands.asker.care.check);
-                on = if is_kept { self.quiet.about(step, self.aimed.as_ref()) } else { About::default() };
+                on = if is_kept || loads { self.quiet.about(step, self.aimed.as_ref()) } else { About::default() };
                 let outcome = self.step(step);
                 self.hands.goes_out();
-                if !matches!(&outcome, Err(e) if e.later) || self.hands.asker.is_background() {
+                if !matches!(&outcome, Err(e) if e.later) || self.hands.asker.is_background() || catches {
                     break outcome;
                 }
                 row.again();
             };
+            let named = self.quiet.called.take();
+            row.went_to(self.quiet.found.take(), named.as_ref().or(on.called.as_ref()));
+            let opens_page = loads && named.as_ref().or(on.called.as_ref()).is_some_and(|on| on.role == "link");
+            self.quiet.called.set(named);
             if self.hands.asker.is_an_answer() {
                 let named = self.note(step, outcome.is_ok());
                 if let (true, Ok(outcome)) = (is_kept, &outcome) {
                     shared.record.add(Seen {
-                        step: step.clone(),
+                        step: given.clone().found(None),
                         app: self.aimed.as_ref().map_or_else(String::new, |app| app.name.clone()),
                         is_quiet: outcome.by == By::Background,
                         on: named.or(on.called),
@@ -433,16 +448,22 @@ impl Worker {
             let has_worked = row.after(i, &|| self.hands.check())?;
             // Whoever wants to tell the owner has to know whether the last step was seen to work.
             let is_last = steps[i + 1..].iter().all(|step| matches!(step.what, Do::Wait(_)));
-            if has_worked && is_last && self.hands.asker.care.tells {
-                did[i].result = How::Done;
+            if is_last && self.hands.asker.care.tells && (has_worked || row.claims()) {
+                // What nobody can take back is believed only if it was seen, whatever its control says of itself.
+                did[i].result = if has_worked { How::Done } else { How::Sent };
+            }
+            if opens_page {
+                self.step(&Step { what: Do::Wait(PAGE_COMES), ..step.clone() })?;
             }
             Ok::<(), ActError>(())
         });
-        if done.is_err() && self.hands.asker.is_an_answer() {
+        if done.as_ref().is_err_and(|e| !e.comes) && self.hands.asker.is_an_answer() {
             shared.record.spoil();
         }
         row.end();
-        self.put_back(matches!(steps.last(), Some(Step { what: Do::Move(_), .. })) && done.is_ok());
+        if !catches {
+            self.put_back(matches!(steps.last(), Some(Step { what: Do::Move(_), .. })) && done.is_ok());
+        }
         self.quiet.rest();
         match done {
             Ok(()) => Ok(did),
@@ -454,12 +475,24 @@ impl Worker {
         }
     }
 
+    /// The step with the number of what it names, if that may still have to come. It is not waited for here, because the worker is
+    /// there for everybody: then this ends with an error that says so.
+    fn come(&self, step: &Step) -> Result<Step, ActError> {
+        if step.within().is_none() {
+            return Ok(step.clone());
+        }
+        self.hands.check()?;
+        let check = |_| self.hands.check();
+        Ok(quiet::comes(&self.quiet.elements, step, None, check)?.0)
+    }
+
     /// For the eye, which learns from what its AI does. Gives what the step named, if it did.
     fn note(&self, step: &Step, worked: bool) -> Option<Called> {
         let mut deed = Deed { modifiers: step.modifiers.clone(), worked, ..Deed::default() };
         let named = self.quiet.called.take();
         deed.doing = match &step.what {
             Do::Wait(_) => return None,
+            Do::Catch { .. } => Doing::Click,
             Do::Click { button, count, .. } => {
                 let is_plain = *button == Button::Left && *count == 1 && step.modifiers.is_empty();
                 deed.on = named.clone().filter(|_| is_plain);
@@ -520,7 +553,7 @@ impl Worker {
                 self.hands.goes_out();
                 let typed = self.step(&part(Do::Type { into: None, text: text.clone() }))?;
                 let by = if clicked.by == By::Mouse { By::Mouse } else { typed.by };
-                return Ok(Outcome { by, result: if clicked.result == How::Sent { How::Sent } else { typed.result } });
+                return Ok(Outcome::of(by, if clicked.result == How::Sent { How::Sent } else { typed.result }));
             }
             // Only the real mouse can hover.
             Do::Move(_) if mode != Mode::Background => {}
@@ -543,7 +576,7 @@ impl Worker {
             }
         }
         self.with_mouse(step)?;
-        Ok(Outcome { by: By::Mouse, result: How::Sent })
+        Ok(Outcome::of(By::Mouse, How::Sent))
     }
 
     /// Without `front`, the app opens behind the ones that are there.
@@ -783,7 +816,7 @@ impl Worker {
                     Ok(done?)
                 })
             }
-            Do::Wait(_) | Do::OpenApp { .. } | Do::Open { .. } => Ok(()),
+            Do::Catch { .. } | Do::Wait(_) | Do::OpenApp { .. } | Do::Open { .. } => Ok(()),
         }
     }
 
@@ -980,7 +1013,7 @@ impl Worker {
 }
 
 fn background(result: How) -> Result<Outcome, ActError> {
-    Ok(Outcome { by: By::Background, result })
+    Ok(Outcome::of(By::Background, result))
 }
 
 fn internal(e: String) -> ActError {

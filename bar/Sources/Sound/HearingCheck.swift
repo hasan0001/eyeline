@@ -3,10 +3,10 @@ import BarCore
 
 /// Plays recordings to the ears as if somebody spoke them now, and prints what they make of them and how long it takes from
 /// the end of the last word. It opens no microphone and plays nothing aloud. "apple" as the first word takes the ear of macOS,
-/// "anybody" listens to all voices, not only to its owner's.
+/// "anybody" listens to all voices, not only to its owner's, and "words" prints the words with their time as they come.
 @MainActor public func checkHearing(_ files: [String], names: [String]) async throws {
     let isApple = files.first == "apple", ear = isApple ? nil : OwnEar.find(names: names)
-    let isAnybody = files.contains("anybody"), owner = Owner.find(learns: false)
+    let isAnybody = files.contains("anybody"), tellsWords = files.contains("words"), owner = Owner.find(learns: false)
     let start = ContinuousClock.now
     print(owner == nil ? "it knows nobody's voice" : isAnybody ? "it listens to anybody" : "it listens to its owner")
     if let ear {
@@ -16,17 +16,19 @@ import BarCore
     } else {
         print("with the ear of macOS")
     }
-    for file in files where file != "apple" && file != "anybody" {
+    for file in files where !["apple", "anybody", "words"].contains(file) {
         let tape = Recording(), listener = Listener(microphone: tape, names: names, ear: ear, owner: isAnybody ? nil : owner)
         let sound = try AVAudioFile(forReading: URL(filePath: file))
         let buffer = AVAudioPCMBuffer(pcmFormat: sound.processingFormat, frameCapacity: AVAudioFrameCount(sound.length))!
         try sound.read(into: buffer)
         let samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+        let begins = ContinuousClock.now
         var said: [String] = [], lastWord = ContinuousClock.now, known = Duration.zero, over = Duration.zero
         listener.onHeard = {
             switch $0 {
             case .level(let level): if level > 0 { lastWord = .now }
-            case .words, .knowsOwner: break
+            case .words(let words): if tellsWords { print("WORDS\t\(Int((.now - begins) / .milliseconds(1)))\t\(words)") }
+            case .knowsOwner: break
             case .said(let words), .guess(let words): (over, said) = (.now - lastWord, said + [words])
             case .failed(let reason): said.append("FAILED: \(reason)")
             }

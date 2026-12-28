@@ -6,7 +6,7 @@ use crate::hands::{Handled, Thing, Things};
 use crate::likeness::{is_spelling, plain};
 use crate::reactions::Sentence;
 use crate::reflexes::words::{SECRETS, TAILS, VERBS, lead_in};
-use crate::risky::is_risky;
+use parts::risky::is_risky;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -342,7 +342,20 @@ pub fn is_vault(app: &str) -> bool {
     VAULTS.iter().any(|vault| app.to_lowercase().contains(vault))
 }
 
-const VAULTS: &[&str] = &["password", "keychain", "bitwarden", "lastpass", "dashlane", "keepass"];
+/// The same as in `src/mcp/tools.rs`.
+#[rustfmt::skip]
+const VAULTS: &[&str] = &[
+    "bitwarden", "lastpass", "dashlane", "keepass", "enpass", "nordpass", "proton pass", "protonpass", "roboform", "seahorse", "kwallet",
+    // The two of a Mac are called differently in every language, as their bundles say. First Passwords, and with it 1Password.
+    "passw", "passord", "contrase", "mots de passe", "senhas", "palavras‑passe", "wachtwoorden", "lösenord", "adgangskoder", "salasanat",
+    "hasła", "hesla", "heslá", "gesla", "lozinke", "jelszavak", "parole", "parolalar", "mật khẩu", "kata sandi", "kata laluan",
+    "пароли", "паролі", "συνθηματικά", "סיסמאות", "كلمات السر", "पासवर्ड", "รหัสผ่าน", "パスワード", "암호", "密码", "密碼",
+    // Then Keychain Access.
+    "keychain", "schlüsselbund", "trousseau", "llaveros", "clauers", "portachiavi", "porta‑chaves", "às chaves", "sleutelhanger",
+    "nyckelhanterare", "nøkkelring", "nøglering", "avainnippu", "pęku kluczy", "klíčenka", "kľúčenka", "verig ključev",
+    "privjesku ključeva", "kulcskarika", "portchei", "anahtar zinciri", "chuỗi khóa", "rantai kunci", "связка ключей", "ключар",
+    "κλειδοθήκη", "צרור המפתחות", "سلسلة المفاتيح", "कीचेन", "พวงกุญแจ", "キーチェーン", "키체인", "钥匙串", "鑰匙圈",
+];
 #[rustfmt::skip]
 const WITH_COMMAND: &[&str] = &[
     "f", "l", "n", "t", "o", "r", "b", "i", "u", "p", "k", "j", "g", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "=", "+",

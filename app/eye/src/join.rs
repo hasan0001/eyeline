@@ -237,6 +237,7 @@ impl Room {
                 self.choices.saving = saving;
                 To::Saving(self.saving())
             }
+            Act::Reckon => To::Saving(self.saving()),
             Act::Aside(on) => To::Aside(on),
             Act::HearsAnybody(on) => {
                 self.choices.hears_anybody = on;
@@ -402,9 +403,11 @@ fn shown(state: &BarState) -> State {
         heard: state.heard.clone(),
         reply: state.reply.clone(),
         doing: state.doing.clone(),
+        thinks_for: state.thinks_for,
         question: state.question.as_ref().map(|asked| Question { id: asked.id.clone(), text: asked.text.clone() }),
         works_alone: state.works_alone,
         usage: state.usage.clone(),
+        week: state.week.clone(),
         saving: state.saving,
         is_aside: state.is_aside,
         is_in_call: state.is_in_call,
@@ -843,6 +846,24 @@ mod tests {
         eye.joined.act(Act::ToggleMicrophone);
         eye.until(|state| state.hears);
         assert_eq!(eye.world.count("ears open"), 2);
+    }
+
+    /// Whoever opens the menu in the morning saw how full a week was that had ended in the night.
+    #[test]
+    fn what_stands_under_usage_is_reckoned_anew_for_the_menu() {
+        let eye = Eye::with("claude");
+        eye.world.wait_for("Start");
+        eye.world.think(0, Thought::Ready);
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let end = now() + 3;
+        eye.world.think(0, Thought::Plan(vec![parts::Window { hours: 168, used: 95.0, until: Some(end) }]));
+        eye.until(|state| state.week == "95 % this week");
+        while now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        eye.joined.act(Act::Reckon);
+        let state = eye.until(|state| state.week.is_empty());
+        assert_eq!(state.usage[0], "claude has not told how full your plan is");
     }
 
     #[test]

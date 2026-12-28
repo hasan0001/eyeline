@@ -10,7 +10,7 @@ import Testing
 
     @Test func saysHowManyOrdersThereWereAndHowFullThePlanIs() {
         var usage = Usage()
-        #expect(usage.lines("Claude", now: noon) == ["Today: 0 orders", "In 7 days: 0 orders", "Claude has not told how full your plan is"])
+        #expect(usage.lines("Claude", now: noon) == ["Claude has not told how full your plan is", "Today: 0 orders", "In 7 days: 0 orders"])
         usage.count(9, now: noon.addingTimeInterval(-8 * 86400))
         usage.count(1, now: noon.addingTimeInterval(-86400))
         usage.count(51, now: noon)
@@ -18,11 +18,66 @@ import Testing
         _ = usage.learn([Window(hours: 5, used: 62.4, until: after(hours: 3)), Window(hours: 168, used: 48, until: after(hours: 50))],
             of: "Claude", .never, canSave: true, now: noon)
         #expect(usage.lines("Claude", now: noon) == [
+            "Your Claude plan, with everything that uses it:", "This week: 48 % used, until Friday 2:00 PM", "These 5 hours: 62 % used, until 3:00 PM",
             "Today: 81 orders, 30 of them without Claude", "In 7 days: 82 orders, 30 of them without Claude",
-            "Your Claude plan, with everything that uses it:", "These 5 hours: 62 % used, until 3:00 PM", "This week: 48 % used, until Friday 2:00 PM",
         ])
-        #expect(usage.lines("Claude", now: noon.addingTimeInterval(4 * 3600)).last?.hasPrefix("This week") == true, "the five hours are over")
-        #expect(usage.lines("ChatGPT", now: noon).last == "ChatGPT has not told how full your plan is")
+        #expect(usage.lines("Claude", now: noon.addingTimeInterval(4 * 3600)).count == 4, "the five hours are over")
+        #expect(usage.lines("ChatGPT", now: noon).first == "ChatGPT has not told how full your plan is")
+        #expect(usage.glance("Claude", now: noon) == "48 % this week" && usage.glance("ChatGPT", now: noon) == "")
+    }
+
+    @Test func saysHowMuchOfTheWeekWasEyelineItself() {
+        var usage = Usage()
+        _ = usage.learn([Window(hours: 168, used: 22.4, until: after(hours: 50))], of: "Antigravity", .automatic, canSave: false, now: noon)
+        #expect(usage.lines("Antigravity", now: noon).count == 4, "nothing where it is not known")
+        #expect(usage.learn(Share(today: 0.4, week: 3.2), of: "Antigravity", .automatic, canSave: false, now: noon) == nil)
+        #expect(usage.lines("Antigravity", now: noon)[1..<4] == [
+            "This week: 22 % used, until Friday 2:00 PM", "Only Eyeline, today: less than 1 % of a week", "Only Eyeline, in 7 days: about 3 % of a week",
+        ])
+        #expect(!usage.lines("Antigravity", now: noon.addingTimeInterval(86400)).contains { $0.hasPrefix("Only Eyeline") }, "of yesterday")
+        _ = usage.learn(nil as Share?, of: "Antigravity", .automatic, canSave: false, now: noon)
+        #expect(usage.lines("Antigravity", now: noon).count == 4)
+    }
+
+    /// It said 62 percent, and in the menu stood 63.
+    @Test func aHalfPercentIsRoundedUpEverywhere() {
+        var usage = Usage()
+        let said = usage.learn([Window(hours: 168, used: 22.5, until: after(hours: 50)), Window(hours: 5, used: 62.5, until: after(hours: 3))],
+            of: "Claude", .never, canSave: false, now: noon)
+        #expect(said?.contains(" is 63 percent used") == true, "\(said ?? "")")
+        #expect(usage.learn(Share(today: 2.5, week: 4.5), of: "Claude", .never, canSave: false, now: noon) == nil)
+        let lines = usage.lines("Claude", now: noon)
+        for words in ["week: 23 %", "hours: 63 %", "today: about 3 %", "days: about 5 %"] { #expect(lines.contains { $0.contains(words) }, "\(lines)") }
+        #expect(usage.glance("Claude", now: noon) == "23 % this week")
+        #expect(usage.learn(Share(today: 2.5, week: 12.5), of: "Claude", .never, canSave: false, now: noon)?.contains("about 13 percent") == true)
+    }
+
+    /// Its program is started anew with another account, and of that plan nobody knows how much a week holds. Then it tells nothing.
+    @Test func whatEyelineHasUsedOfAnotherPlanIsNotShown() {
+        var usage = Usage()
+        func learn(_ name: String) { _ = usage.learn(Account(name: name, isSmall: false), of: "Antigravity", .automatic, canSave: false) }
+        func isShown() -> Bool { usage.lines("Antigravity", now: noon).contains { $0.hasPrefix("Only Eyeline") } }
+        learn("Google AI Pro")
+        _ = usage.learn(Share(today: 1, week: 3), of: "Antigravity", .automatic, canSave: false, now: noon)
+        learn("Google AI Pro")
+        #expect(isShown(), "the same as before")
+        learn("Google AI Ultra")
+        #expect(!isShown())
+    }
+
+    @Test func saysOnceInSevenDaysThatEyelineItselfHasUsedMuch() throws {
+        var usage = Usage()
+        _ = usage.learn(Account(name: "Google AI Pro", isSmall: false), of: "Antigravity", .automatic, canSave: true)
+        func much(_ week: Double, _ saving: Saving = .automatic, canSave: Bool = true, days: Double = 0) -> String? {
+            usage.learn(Share(today: 1, week: week), of: "Antigravity", saving, canSave: canSave, now: noon.addingTimeInterval(days * 86400))
+        }
+        #expect(much(10) == nil)
+        #expect(much(11.3) == "In the last 7 days I have used about 11 percent of a week of Google AI Pro, so if you want me to use less, choose Always save usage in my menu, under Usage.")
+        #expect(!usage.saves("Antigravity", .automatic, now: noon), "it never does that by itself")
+        usage = try JSONDecoder().decode(Usage.self, from: JSONEncoder().encode(usage))
+        #expect(much(14, days: 6) == nil, "also after a new start")
+        #expect(much(14, .always, days: 7)?.hasSuffix("Google AI Pro, and I am saving usage already.") == true)
+        #expect(much(12, canSave: false, days: 15)?.hasSuffix("percent of a week of Google AI Pro.") == true, "there is nothing to save with")
     }
 
     @Test func saysOnceForEachWindowThatItIsHalfUsedAndNearlyFull() {
@@ -104,6 +159,16 @@ import Testing
         #expect(bar.mind.savesUsage)
     }
 
+    @Test func saysInAQuietMomentThatItHasUsedMuch() async {
+        let bar = await Bar()
+        await bar.hear(.said("What is this?"))
+        bar.think(.saying("The sea. "), .share(Share(today: 2, week: 12)), .done)
+        #expect(bar.voice.said == ["The sea."], "not into an answer")
+        bar.voice.onSilence?()
+        #expect(bar.voice.said.count == 2 && bar.voice.said[1].hasPrefix("In the last 7 days I have used about 12 percent"), "\(bar.voice.said)")
+        #expect(!bar.mind.savesUsage)
+    }
+
     @Test func savesFromTheFirstWordOnWithASmallPlan() async {
         let bar = await Bar()
         bar.think(.account(Account(name: "Claude Pro", isSmall: true)))
@@ -174,8 +239,20 @@ import Testing
         for text in ["Thank you.", "Okay, great.", "Nice!"] { await bar.hear(.said(text)) }
         #expect(bar.mind.told.count == 1 && !bar.state.isUnsure)
         // But to a question they are an answer.
-        await talk(bar, "Write to Sam.", "Shall I say that we are late?")
+        await talk(bar, "Write to Sam.", "Shall I say that we are late? He is there already.")
         await talk(bar, "Okay, good.")
+    }
+
+    /// The AI has worked for minutes, and nothing else was said meanwhile.
+    @Test(arguments: [("Actually, open my mail.", false), ("Actually, she never came back.", true)])
+    func anOrderIsNotDoubtedForASecondThoughtBeforeIt(said: String, isDoubted: Bool) async {
+        let bar = await small()
+        bar.talk.staysNear = .zero
+        await bar.hear(.said("Play the game."))
+        bar.think(.doing("Clicking"))
+        await bar.hear(.said(said))
+        await bar.until { bar.mind.told.count == 2 }
+        #expect(bar.mind.told.last?.text.contains("does not sound like an order") == isDoubted)
     }
 
     /// Somebody talks with it, and says something now and then that needs no answer.
@@ -222,6 +299,23 @@ import Testing
         for text in Self.film { await chat(bar, text) }
         await bar.hear(.said("Stop."))
         #expect(bar.mind.told.last?.text == "Stop.\n(All that went on in the background has just been stopped.)", "\(bar.mind.told.last?.text ?? "")")
+    }
+
+    /// They have stopped it while it only thought. That does not say that the order was for somebody else.
+    @Test func whoeverStopsAnOrderIsNoFilm() async {
+        let bar = await small()
+        for order in ["Open the letter.", "Close the window.", "Look up the train.", "Write to Kim."] {
+            await bar.hear(.words(order), .said(order))
+            await bar.hear(.words("Stop"), .said("Stop."))
+            #expect(!bar.state.isUnsure, "\(order)")
+        }
+        let told = bar.mind.told.count
+        await bar.hear(.words("Hello"), .said("Hello?"))
+        #expect(bar.voice.said.last == "I'm here." && bar.mind.told.count == told)
+        bar.voice.onSilence?()
+        await chat(bar, "He never came back.")
+        await chat(bar, "What did you eat yesterday?")
+        #expect(bar.mind.told.count == told + 2, "it still hears more than orders")
     }
 
     @Test func afterAnOrderNobodyIsDoubtedForAWhile() async {

@@ -1,0 +1,2472 @@
+# What people say while the AI works. The Rust and the Swift eye read this file in their tests.
+# An order, perhaps with what the AI does now. Behind it "+" drives on, "?" asks about the work, and "-" is something new.
+Play the memory game and finish the first level.
++ hurry up
++ come on come on come on
++ come on man this is taking forever
++ can you go faster please
++ go go go
++ let's go let's go
++ why are you so slow today
++ why is this so slow
++ why does it take you so long to think
++ what is taking you so long man
++ you are so slow
++ you're way too slow
++ too slow, come on
++ it's taking too long
++ this takes ages
++ this is taking like an hour
++ I'm still waiting here
++ I've been waiting for ten minutes
++ I don't have all day
++ we don't have time for this
++ I don't have time
++ the time is running out
++ time is running, come on
++ quick quick quick
++ quickly please
++ finish the game
++ just finish the game already
++ can you just finish it
++ can you finish it already please
++ could you could you hurry up please
++ please finish the level
++ finish the level instead of thinking so much
++ stop thinking and do it
++ stop thinking so much
++ don't think so long
++ don't think that much just play
++ less thinking
++ enough thinking come on
++ you are thinking too much
++ you think for a whole minute
++ why are you still thinking
++ why do you keep thinking
++ just do it
++ do it now
++ do it already
++ get it done
++ get on with it
++ keep going
++ keep going keep going you're almost there
++ don't stop
++ don't stop now, keep going
++ go on
++ continue please
++ carry on
++ okay go on, go on
++ three left come on
++ only two more to go, hurry
++ almost done, come on
++ you're almost there, go
++ nearly finished, come on buddy
++ just one more minute, hurry up
++ finish it within twenty seconds
++ I need this now
++ I need it fast
++ can you be a bit faster
++ a little faster please
++ a bit quicker man
++ move it
++ speed up
++ speed it up a little
++ okay okay hurry
++ eyeline come on
++ bro come on it's been five minutes
++ oh my god come on
++ seriously, hurry up
++ um can you uh hurry up a bit
++ harry up please
++ hurry app
++ come one, faster
++ what are you waiting for
++ take your time
++ no rush
++ no hurry, take your time
++ there's no rush
++ play the game
++ I said play the game
++ play the memory game, come on
+? how long will it take
+? how long is it gonna take
+? how much longer do you need
+? how much time do you need
+? how many minutes do you need
+? how long do I have to wait
+? how long are you going to think
+? what are you doing
+? what are you doing right now
+? what the hell are you doing
+? okay so what are you doing now
+? what is happening
+? what's going on there
+? what are you up to
+? what are you working on
+? are you working
+? are you still working on it
+? are you even working
+? are you doing something
+? are you doing anything
+? are you still there
+? are you stuck
+? are you stuck or something
+? did you get stuck
+? did you freeze
+? are you frozen
+? did you fall asleep
+? are you asleep
+? are you thinking
+? are you still thinking
+? is it done
+? is it done yet
+? are you done
+? are you done with it
+? are you finished yet
+? did you finish
+? did you finish it
+? have you finished
+? is it finished now
+? is it ready
+? almost done
+? are you almost done
+? are you nearly finished
+? how far are you
+? how far along are you
+? where are you at
+? how is it going
+? how's it going over there
+? is it still going
+- is it still running
+? is it working
+? is that still working
+? when will you be done
+? when will it be ready
+? when are you done
+? when do you finish
+? any progress
+? any news
+? anything happening
+? hello are you there
+? hello is anybody there
+? can you hear me
+? do you hear me
+? why is nothing happening
+? nothing is happening
+? I see nothing happening
+- no
+- no no no
+- no not that one
+- not that one, the blue one
+- the blue one
+- the other one
+- wrong one
+- that's wrong
+- that's not right
+- you're doing it wrong
+- that's not what I said
+- that's not what I meant
+- this is not the game I meant
+- what are you doing, that's the wrong card
+- come on, not that one
+- come on, the left one
+- come on the second one
+- hurry up and close it
+- hurry up and then open my mail
+- finish the game and close the window
+- finish the letter
+- finish the second level
+- finish the next one
+- finish it later
+- do it later
+- do it again
+- do the next one
+- do that
+- do this first
+- try again
+- try the other one
+- start again
+- start over
+- start a new game
+- play the other game
+- play another one
+- play it again
+- play this one
+- play some music
+- slower
+- slow down
+- not so fast
+- you're too fast
+- go back
+- go to the next one
+- go left
+- go to the menu
+- click faster
+- click it
+- click the red one
+- press space
+- wait
+- wait a second
+- hold on
+- stop
+- stop it
+- stop the game
+- pause the game
+- quit the game
+- close the game
+- never mind
+- forget it
+- forget the game
+- leave it
+- let it be
+- let me do it
+- I'll do it myself
+- give me the mouse
+- don't do it
+- don't finish it
+- don't click there
+- don't touch that
+- why did you stop
+- why did you click that
+- why did you do that
+- what does that mean
+- what is the score
+- what time is it
+- how much time is left on the clock
+- how many points do I have
+- how long is the film
+- how long does the train take
+- how do you do that
+- is this the right one
+- is that right
+- are you sure
+- can you do it with the keyboard
+- use the keyboard
+- finish the game without clicking
+- finish it with the keyboard
+- think harder
+- think about the corners first
+- look at the corner
+- two to the left
+- two more
+- one more
+- one more time
+- one more game
+- open my mail
+- open the settings
+- turn it up
+- make it bigger
+- make the window bigger
+- the time is wrong
+- change the time
+- set a timer for ten minutes
+- remind me in ten minutes
+- it's on the right
+- right there
+- over here
+- up
+- now the next level
+- now the second level
+- and then the next level
+- also turn the sound off
+- without sound
+- as I said, the blue ones
+- instead do the crossword
+- let's do the crossword
+- actually let's stop here
+- that's enough
+- enough
+- cancel
+- undo that
+- skip this level
+- skip it
+- it's your turn
+- it's my turn
+- I want to play
+- I want to see it
+- tell me the score
+- tell me when you're done
+- write me when it is done
+- call me when it's finished
+- when you're done, close the window
+- when it's done open my mail
+- what's next
+- what do you think
+- did you win
+- did we lose
+- game over
+- we lost
+- I won
+- it's gone
+- it didn't work
+- it does not work
+- it's not working
+- nothing works
+- this is boring
+- this sucks
+- good job
+- he is so slow
+- she takes forever in the bathroom
+- my brother is coming in ten minutes
+- I have to go in five minutes
+- dinner is ready
+- where are you going
+- how are you
+- are you coming tonight
+- are you hungry
+- did you eat
+- did you finish your homework
+- the kids are still waiting outside
+- how long are you staying
+- is the coffee ready
+Write an email to Kim that the train is late.
++ hurry up with the email
++ write the email
++ just write it
++ finish the email please
++ finish the mail
++ why does it take so long to write an email
++ how can an email take so long
++ it's just an email come on
+? is the email done
+? is the email ready
+? did you write the email
+? how long does an email take
+- send it
+- send it now
+- come on send it
+- finish the email and send it
+- hurry up and send it
+- write it to Tom
+- write it shorter
+- make it shorter
+- write another email
+- say that I am sorry
+- say hurry up
+- tell her to hurry up
+- tell him I'm still waiting
+- and that I'm still waiting
+- the train is not late
+- the bus
+- it is Tim, not Kim
+- with a C
+- delete the email
+- is Kim there
+- read it to me
+- did she answer
+- finish the call
+- faster trains please
+Now I need to appen the weather page. | Opening a page
++ I need you to open the weather
++ okay open the weather page
++ open the weather, weather page
++ just open it
+? did you open it
+? is it open
+- open the weather for tomorrow
+- open the weather in London
+- open the mail
+- open that
+- click the weather
+- close the weather page
+- open it in Safari
+- open the weather page in a new tab
+Rename all the photos on my desktop by date.
++ rename the photos
++ come on rename them
++ it's just some photos man
++ finish the photos
+? are the photos done
+? are all the photos renamed
+- how many photos are left
+- rename them by name
+- rename only the last ones
+- not the photos on my desktop
+- delete the photos
+- rename the folder too
+- put them in a folder
+- the photos from last year
+Scroll slowly through the long article.
+- faster
+- a bit faster
+- keep going
+- keep going a little
+- go on
+- speed up
+- too slow
+- don't stop
++ come on
+? are you stuck
+Order a pizza and stop before you pay.
+- finish the order
+- complete the order
+- do it
+- pay it
+- yes do it
+- go ahead
++ hurry up
++ I'm hungry come on
+Click the button when I say now.
+- now
+- now now now
+- go
+- go go go
+- do it now
+Open the letter.
++ come on open it
++ open the letter already
++ the letter, hurry
+- open the second letter
+- come on open the second letter
+- hurry up, the second letter
+- the letter from Tom
+- print it
+Fill in the crossword and tell me when it is full.
++ ugh come on already
++ okay now hurry it up
++ we haven't got all day
++ I haven't got all night you know
++ could you please speed this up
++ this is so slow oh my god
++ why's it so slow
++ man you're slow
++ you are slower than my grandma
++ god this takes forever
++ it's been like five minutes already
++ how long can it take to fill in a crossword
++ just fill it in
++ just fill in the crossword will you
++ can you stop thinking and just fill it in
++ no more thinking please
++ quit thinking just do it
++ you've been thinking for ages
++ you've been thinking for like two minutes
++ why do you have to think so long
++ don't overthink it
++ stop overthinking it
++ get it over with
++ get moving
++ come on come on you got this
++ you can do it come on
++ nice keep going
++ good keep going
++ great, go on
++ yes yes continue
++ yeah keep it up
++ perfect carry on
++ wow okay go go
++ four more, come on, four more
++ just three words left, let's go
++ only a couple left hurry hurry
++ you're so close, finish it
++ finish it up now
++ finish that crossword
++ let's finish this
++ let's get this done
++ can we get this done today please
++ I want this done now
++ I need that crossword done
++ hurry please I'm late
++ hurry up I need to go
++ I'm waiting for you
++ still waiting man
++ you're making me wait
++ don't keep me waiting
++ ok faster faster
++ much faster please
++ can you do it quicker
++ do it a bit faster please
++ hurry the hell up
++ hurry up already jeez
++ hurryup
++ curry up please
++ comon
++ c'mon
++ come on lazy
++ wake up come on
++ are you kidding me, hurry up
++ no pressure
++ it's okay take your time
++ all good keep going
++ don't give up
++ don't stop please
+? how long is this going to take
+? how long will this take you
+? how long more
+? how long you need
+- how much is left
+- how many are left
+? what's the hold up
+? what's wrong are you stuck
+? are you okay
+? you okay
+? you stuck
+? you still there
+? you done
+? you done yet
+? are we done
+? are we done yet
+? are we there yet
+? is that all done now
+? is the crossword done
+? is the crossword finished yet
+? have you filled it in
+? did you fill in the crossword
+? did you even start
+? did you start yet
+? have you started
+? are you even listening
+? are you listening to me
+? do you even hear me
+? hello can you hear me
+? hello hello hello
+? eyeline are you there
+? eyeline what are you doing
+? so what's happening now
+? what's happening over there
+- what's it doing
+- what is it doing now
+- what are you thinking about
+? why aren't you doing anything
+- why is it not moving
+- why nothing happens
+- it's not doing anything
+? are you loading
+- is it loading
+- is it frozen
+- did it crash
+- did it freeze or something
+? is everything okay
+? how are we doing
+? how are you doing with it
+? how are things going
+? how's the crossword coming along
+? how is the crossword going
+- where are we
+- where are you now
+? any update
+? any updates yet
+? status
+? status report please
+? progress
+? tell me how long it takes
+? tell me what you're doing
+? do you need more time
+? when is it done
+? when's it done
+? when will it be finished
+? will it take long
+? does it take much longer
+? is it gonna take long
+? can you tell me how long this is gonna take
+? are you nearly there
+? are you almost through
+- no the other crossword
+- not this crossword the big one
+- come on that's the wrong word
+- come on that's not a word
+- come on try the next one
+- hurry up and print it
+- hurry up with my email too
+- finish the first row only
+- finish the first row first
+- finish it and print it
+- finish it then close it
+- fill in the next one
+- fill in my name
+- fill it in with a pen
+- fill in the form
+- fill in the last word
+- fill in the red ones
+- do it with the hints
+- do it without the hints
+- do it differently
+- do it properly
+- do it right
+- do it again but slower
+- do the other one
+- do the easy one
+- do the first row
+- do all of them
+- keep it open
+- keep the window open
+- keep that
+- keep going until the third row
+- keep going and then do the next one
+- go on to the next one
+- go on YouTube
+- go on the website
+- go ahead and close it
+- go to sleep
+- go away
+- go up
+- go home
+- continue with the next one
+- continue tomorrow
+- continue in the other tab
+- continue the film
+- take a break
+- take a screenshot
+- take the second one
+- take it back
+- take that away
+- take it slow
+- slowly please
+- a bit slower
+- be careful
+- careful
+- watch out
+- look
+- look at this
+- look here
+- check it again
+- check your work
+- think again
+- think about it
+- think about it again
+- what do you think about it
+- don't think, ask me
+- ask me first
+- ask me before you finish
+- let me see it
+- let me see
+- show me
+- show me what you have
+- show me the time
+- how much time do we have left on the clock
+- how much is it
+- how much does it cost
+- how many words are there
+- how many people are there
+- how long is the crossword
+- how long is it open
+- how long until dinner
+- how far is it to the airport
+- how is the weather
+- how are your kids
+- what is this
+- what is that
+- what is that word
+- what's the word
+- what's the answer
+- what's happening tomorrow
+- what are you doing tonight
+- what are we doing tonight
+- what are you doing here mom
+- what are you doing after work
+- are you there yet mom, call me
+- are you done with your homework
+- are you working tomorrow
+- are you ready to order
+- is it raining
+- is it cold
+- is it working on Windows too
+- is it done right
+- is it right
+- is it wrong
+- is it Monday
+- is the door open
+- is dinner ready
+- is it ready to print
+- when does it start
+- when does the shop close
+- when is the meeting
+- when will you be home
+- when will the train be here
+- it takes ten minutes to get there
+- it takes two people
+- it took us forever to park
+- it takes long to cook rice
+- that took long, now do the next one
+- this one takes too long, skip it
+- too long
+- it's too long
+- it's too long, make it shorter
+- it's too small
+- it's too loud
+- it's too hard
+- that was fast
+- so fast
+- faster than the other one
+- faster internet would be nice
+- the faster one
+- quick question
+- quick look at the mail
+- quickly open my mail
+- can you quickly check the mail
+- hurry over here kids
+- hurry, open the door
+- come here
+- come back
+- come on in
+- come on over
+- come on Friday
+- come on up
+- come on let's eat
+- come on guys dinner
+- come on, close it
+- come on open my mail
+- let's go home
+- let's go to the next one
+- let's go shopping
+- let's go outside
+- let's see
+- let's do it later
+- let's do something else
+- let's not
+- wait for me
+- wait for it to load
+- wait until it's done
+- waiting for the bus
+- I'm waiting for the bus
+- I'm waiting for an email from Tom
+- I've been waiting for this film for years
+- I don't have time now, later
+- I have no time tomorrow
+- we have no time for dinner
+- time's up
+- time is up
+- what's the time
+- one minute
+- one moment
+- one second please
+- give me a minute
+- just a minute
+- just a second
+- in a minute
+- not now
+- now this one
+- now that one
+- now the next
+- next
+- next one
+- again
+- more
+- more please
+- a little more
+- a bit more to the left
+- two left
+- two more left
+- left
+- to the left
+- the one on the left
+- done
+- I'm done
+- I'm done with this
+- I'm finished
+- we're done here
+- we're done for today
+- it's done
+- it's done, stop
+- it's ready
+- almost
+- almost, one letter is wrong
+- you missed one
+- you forgot one
+- you made a mistake
+- that one is wrong
+- the third one is wrong
+- this doesn't fit
+- that doesn't look right
+- nothing there
+- nothing
+- something is wrong
+- something else
+- anything else
+- anything you want
+- do whatever you want
+- do what you want
+- do nothing
+- do your homework
+- do the dishes
+- do you like it
+- do you know him
+- do you want coffee
+- do I need to log in
+- can I do it
+- can I help
+- can we stop
+- can we do it later
+- can we play now
+- can you see it
+- can you read it to me
+- can you do another one
+- can you do this one too
+- could you get me a coffee
+- get it
+- get that one
+- get out
+- get up
+- get me the time
+- get rid of it
+- get back
+- have you eaten
+- have you seen this
+- have you seen my keys
+- have you done this one
+- did you see that
+- did you do it yourself
+- did you finish the milk
+- did it work
+- did he finish
+- work on the other one
+- work on my mail
+- why
+- why not
+- why this one
+- why is it red
+- why is this wrong
+- why is he so slow
+- why does the video take so long to load
+- he takes forever
+- they are so slow today
+- the internet is so slow
+- this computer is so slow
+- the page is so slow, reload it
+- never
+- okay then the other one
+- yes but not that one
+- yes the second one
+- yeah no
+- please don't
+- please no
+- please open it in a new window
+- please stop
+- please wait
+- start
+- start now
+- start with the bottom row
+- start typing
+- type faster
+- type it
+- write it down
+- read it
+- save it
+- save it now
+- send it already
+- post it now
+- delete it
+- buy it now
+- print it
+- close it
+- close it now
+- quit it
+- quit
+- turn it off
+- put it back
+- put that away
+- move it up
+- move on to the next one
+- skip the thinking part and open the next one
+- instead of that do the second one
+- instead of the crossword do the sudoku
+- without the hints please
+- with hints
+- for me it is fine
+- for Tom
+- to the top
+- in the other window
+- on the other screen
+- up there
+- down there
+- over there
+- there
+- here
+- this
+- that
+- these
+- it
+- you
+- you there with the hat
++ you do it
+- you know what
+- your turn
+- my turn
+- all of them
+- all right then the next
+- all the words are wrong
+- the last one
+- the crossword is wrong
+- the crossword from yesterday
+- a new crossword
+- open the crossword
+- close the crossword
+- tell me when it's done
+- tell me a joke
+- tell me more
+- tell me the word
+Book a table for four at the Italian place on Friday.
++ any day now
++ come on this isn't hard
++ okay come on let's go let's go
++ I'm getting old here
++ hurry up will you
++ would you please hurry
++ can we speed this up a bit
++ can we hurry this up
++ it's been a while now
++ it's been a minute
++ we've been waiting for so long
++ how can this take so long
++ why is this taking forever
++ why's it taking so long
++ what takes so long
++ what's taking forever
++ this is taking way too long
++ takes too long man
++ way too long come on
++ you're taking your sweet time
++ you need so much time
++ you take ages for everything
++ too much thinking
++ all this thinking
++ thinking thinking thinking come on
++ please stop thinking and act
++ stop thinking just book it
++ just book the table
++ book it already
++ book the damn table
++ I told you to book a table
++ yes book it, hurry
++ less talking more doing
++ get a move on
++ step on it
++ pick up the pace
++ let's move
++ go already
++ go go go go
++ okay keep going please
++ yep continue
++ mhm go on
++ go on then
++ carry on then
++ don't stop now
++ almost there keep going
++ nearly there
++ you're nearly done, come on
++ finish what you started
++ finish up please
++ finish this please
++ can you finish this already
++ can you please just finish
++ I need it done by now
++ I want it done quick
++ quick please quick
++ fast fast
++ fast please
++ faster man
++ could you be any slower
++ a bit more speed please
++ no need to rush
++ relax take your time
++ I'm in no hurry
++ jesus christ come on
++ oh come on
++ hey hurry
++ yo hurry up
++ hurry up hurry up hurry up
+? how long do you think it'll take
+? how long still
+? so how much longer
+? how long does that usually take
+? how much time do you still need
+? how many more minutes
+? is this gonna take much longer
+? will this take a while
+? when will it be done
+? when are you gonna be done
+? are you gonna be long
+? what are you even doing
+? what are you doing there
+? what are you doing over there
+? what's going on
+? what is going on here
+? what's taking you
+? what's the status
+? what's the progress
+- what is it doing
+? what is eyeline doing
+? are you doing it
+? are you doing it now
+? are you on it
+? are you still on it
+? are you still busy
+? are you at it
+? are you even there
+? are you with me
+? are you alive
+? are you dead
+? are you broken
+? are you frozen or what
+? did you hear me
+? did you understand me
+? did you get that
+? did you book it
+? did you book it yet
+? have you booked it
+? is it booked
+? is the table booked
+? is it booked yet
+? is the table ready
+- did it work
+- does it work
+? is it working now
+? are you finished
+? you finished
+? you finished yet
+? finished yet
+? ready yet
+? you ready
+- done
+- all done
+? are you done now
+? is everything done
+- is it over
+- is it still loading
+? how's it looking
+? how is it coming along
+? how far did you get
+? how far did you come
+? hello anyone there
+? hello eyeline
+? hey are you there
+? eyeline can you hear me
+- a table for five
+- for five people
+- not for four, for five
+- not Friday
+- on Saturday
+- no Saturday
+- Saturday instead
+- Friday at eight
+- at eight
+- at eight o'clock please
+- come on Saturday not Friday
+- come on, at the other place
+- hurry up they close at nine
+- hurry up and call them
+- book the other one
+- book a table for two
+- book a hotel
+- book it for Saturday
+- book it for five
+- book it at eight
+- book it under my name
+- book a flight too
+- just call them
+- just look it up
+- just write them
+- just leave it
+- just ask them
+- do it on Saturday
+- do it for five people
+- do it by phone
+- do it next week
+- do it tomorrow
+- do it for Tom
+- do it with my other account
+- finish the booking
+- finish with my card
+- finish the email first
+- finish and close it
+- go with the first one
+- go for the first one
+- go to their page
+- go on the map
+- go in
+- continue with my email
+- continue without me
+- continue as guest
+- continue to payment
+- keep it for later
+- keep the first one
+- keep looking for a better one
+- keep an eye on it
+- don't book it
+- don't book it yet
+- don't do that
+- don't pay
+- don't give them my number
+- don't stop at the first one
+- stop looking there
+- without paying
+- with outside seats
+- outside please
+- inside
+- near the window
+- a quiet table
+- quickly check the menu
+- quickly call mom
+- what do they have
+- what do they cost
+- what's on the menu
+- what are you going to order
+- what are you going to eat
+- what are you doing on Friday
+- what's going on on Friday
+- what's happening on Friday
+- how long are they open
+- how long is the walk
+- how long does it take to walk there
+- how long do we have the table
+- how much time do we have there
+- how many tables are there
+- how many people can sit there
+- how many minutes to walk
+- how far is it
+- how far is it from here
+- when do they open
+- when are they open
+- when is it open
+- when are you coming
+- when are you free
+- when will it rain
+- is it far
+- is it good
+- is it expensive
+- is it open on Friday
+- is it still open
+- is it already full
+- is the place good
+- is the place still there
+- is the food ready
+- are you vegan
+- are you coming with us
+- are you there on Friday
+- are you done eating
+- are you ready kids
+- are they still working there
+- did you lock the door
+- did you see the menu
+- did you call them
+- did they answer
+- have you been there
+- have they finished building it
+- any good reviews
+- any news from mom
+- anybody there I know
+- nothing for me
+- nothing fancy
+- it takes twenty minutes by car
+- it takes too long to walk there
+- it takes long to get a table there
+- it has to be Friday
+- it has to be quick, we have a train
+- the service is so slow there
+- they are really slow
+- the waiter took ages
+- too expensive
+- too far
+- too many people
+- so many people
+- I'm waiting outside
+- I'm waiting at the door
+- I'm still waiting for the menu
+- I'm late for dinner on Friday
+- I'm tired let's stop
+- I need it for five
+- I need it on Saturday
+- I need it to be quiet
+- I want it outside
+- I want the table outside
+- I want a table by the window
+- I want four chairs
+- I need to go to the bank
+- I have to go to work
+- I have to wait for Tom
+- we need more chairs
+- we have time on Saturday
+- there's no time on Friday
+- there is no table left
+- two tables
+- two more people
+- two more chairs
+- three more, so seven
+- five of us
+- four adults and a kid
+- there are four of us
+- all of us
+- all day Friday
+- Friday night
+- Friday morning
+- for the whole day
+- for two hours
+- in ten minutes
+- in an hour
+- one hour later
+- a little later
+- a bit earlier
+- later
+- earlier
+- sooner
+- as soon as possible on Saturday
+- today
+- tonight
+- tomorrow
+- right
+- right side
+- on the right
+- okay but outside
+- okay but not Friday
+- good but outside
+- great, now call mom
+- good, and now the hotel
+- nice place
+- perfect, print it
+- thanks, now the hotel
+- yes, outside
+- yes, the first one
+- yeah the second one
+- well the second one
+- actually Saturday
+- oh wait Saturday
+- sorry Saturday
+- I meant Saturday
+- I said Saturday
+- I said for five
+- I told you Saturday
+- let me call them
+- let me talk to them
+- let's go there
+- let's go there on Friday
+- let's go with the first one
+- let's go Friday
+- let's eat at home
+- let them know we are late
+- tell them we are late
+- tell them to hurry
+- tell them I'm waiting
+- tell me what they have
+- tell me how long they are open
+- tell me how much it costs
+- show me the place
+- show me how long it takes to walk
+- write that down
+- think of something better
+- try the other place
+- try it again
+- and a table for Tom
+- and send it to Tom
+- and then tell Tom
+- also for Saturday
+- then the other place
+- wake up Tom
+- wake me up in ten minutes
+- you can do it on Saturday
+- you can stop now
+- you can go now
+- you can close it now
+- you can close it
+- you got it wrong
+- you got the wrong day
+- you think it's good
+- you need my number
+- you need to log in first
+- you have to click there
+- you have to scroll down
+- you have to press the button
+- you are on the wrong page
+- you're on the wrong page
+- you're done, close it
+- you're done
+- you were faster yesterday, what happened
+- press the big button
+- it's there
+- it's right there
+- it's the one on top
+- it's loading
+- it's already open
+- it's open
+- it's stuck
+- it's finished
+- it's enough
+- that's it
+- that's all
+- that's the one
+- that's done
+- that's too slow, use the phone
+- everything is wrong
+- everything else
+- someone is at the door
+- the phone is ringing
+- mom is calling
+Sort my downloads into folders and empty the old ones.
++ okay can you hurry
++ hurry up dude I'm late
++ come on it's just some files
++ why is it always so slow
++ this is painfully slow
++ stop dreaming and work
++ do your job
++ you've had enough time
++ what's taking so damn long
++ how much time do you waste
++ just sort them
++ just sort my downloads
++ sort the downloads already
++ stop wasting time
++ stop wasting my time
++ you're wasting my time
++ don't waste time
++ keep on going
++ keep working
++ work faster
++ work work work
++ yes yes yes go
+- go ahead don't wait
+- don't wait
++ no need to think
++ you don't need to think about it
++ no thinking just do it
++ think faster please
++ finish it finish it
++ come on finish it
++ finish the folders
++ half done, keep going
++ you're halfway there come on
++ last one, come on
++ ten more, hurry
++ I can't wait all day
++ I can't wait any longer
++ I have a meeting in five minutes hurry
++ it needs to be done now
++ this has to be done today
++ make it quick
++ make it fast please
++ be fast
++ at this speed we'll be here tomorrow
++ faster than that please
+? how's it looking
+? how long do we have to wait
+? how long are you gonna take
+? how long now
+? what are you doing now
+? what's up with you
+- what's it doing now
+? why did nothing happen
+? are you doing something right now
+? are you still at it
+? are you ready yet
+? are you done sorting
+? are you still sorting
+? did you sort them
+? did you sort the downloads
+? are my downloads sorted
+? is it sorted
+? did you finish already
+? is it almost done
+? is it nearly finished
+? will you be done soon
+? will it be done soon
+? when do you think you'll be done
+? still there
+? you alive
+? hey you still working on that
+? what are you busy with
+? nothing's happening
+? are you there or what
+? so is it done
+- sort them by date
+- sort them by size please
+- sort my photos
+- sort my mail
+- sort the old ones first
+- not the old ones
+- keep the old ones
+- keep the folders
+- keep them all
+- just the pictures
+- just the last week
+- only the pictures
+- only the big ones
+- don't empty the old ones
+- don't delete anything
+- don't move the videos
+- empty the trash
+- empty the old ones first
+- put them on the desktop
+- put them back
+- open the folder
+- open the downloads
+- open downloads
+- show me the downloads
+- show me what you moved
+- name the folders after the month
+- name it work
+- call it work
+- call it done
+- make a folder for videos
+- make it one folder
+- make it work
+- work on the desktop next
+- finish with the desktop
+- finish the desktop too
+- finish the old ones later
+- do it on the desktop too
+- do it for the desktop
+- do the desktop
+- do it once a week
+- do it every day
+- go through my mail too
+- go one folder up
+- go up one
+- go on with the desktop
+- continue with the desktop
+- take the pictures out
+- take out the videos
+- come on, the videos too
+- come on, leave the videos
+- hurry up with the mail
+- hurry, close it, mom is coming
+- quick, hide it
+- quick, close the window
+- faster ones first
+- the fast way
+- that folder is wrong
+- that's the wrong folder
+- that's my folder
+- that was mine
+- where did you put them
+- where are my downloads
+- where is the old one
+- what did you delete
+- what did you do
+- what have you done
+- what's in there
+- what is in the folder
+- what happened
+- what happened to my files
+- what's this folder
+- what's the biggest one
+- which ones are done
+- which one is it
+- who made this
+- why are they gone
+- why is it empty
+- why is it red
+- why did it close
+- how many are there
+- how many files are there
+- how big is it
+- how do I open it
+- how did you do that
+- how old are they
+- is it safe
+- is it gone
+- is it in the trash
+? is it empty
+- is that everything
+- is that mine
+- is there more
+- are they gone
+- are they safe
+- are there any videos
+- are there more
+- are you deleting them
+- are you moving my files
+- are you allowed to do that
+- can I have them back
+- can you undo it
+- can you put them back
+- can you sort my mail
+- can you sort them by name
+- can you open one
+- can you wait
+- could you wait a bit
+- do you have the list
+- do you see the pdf
+- do they have names
+- did I say delete
+- did you delete it
+- did you move the pdf
+- have you got the pdf
+- have you moved it
+- I need the pdf
+- I need the old one
+- I need them now, open the folder
+- I want them back
+- I want it back
+- I want one folder
+- I have one more
+- I have more on the desktop
+- I am at the airport
+- I am going to bed
+- I'm on the phone
+- I'm coming
+- I'm hungry
+- I'm tired
+- I'm bored
+- I like it
+- I don't like it
+- I don't want that
+- I don't need that
+- I don't know
+- I think it's wrong
+- I think that's all
+- I think you missed one
+- it's one of the old ones
+- it's a lot of files
+- it's a mess
+- it's my job
+- it's time for lunch
+- it's time to go
+- it's late
+- it's five o'clock
+- it's been moved
+- it's been a good day
+- it took all day yesterday
+- they take long to load
+- that takes a password
+- this needs a password
+- you need a password
+- you need to be careful
+- you have the wrong folder
+- you have to ask me
+- you have two hours
+- we have two hours
+- we have time
+- there's time
+- there are two left
+- there's one left on the desktop
+- one left
+- two left, the red ones
+- one more folder
+- two more folders please
+- three folders
+- five minutes
+- in five minutes
+- for five minutes
+- wait five minutes
+- after five minutes
+- next week
+- last week
+- last one
+- old ones
+- new ones
+- all the old ones
+- all of it
+- all right stop
+- okay stop now
+- okay leave it like that
+- okay that's fine
+- okay what about the desktop
+- so what about the videos
+- and the videos
+- and what about mine
+- and now the desktop
+- now empty the trash
+- now do the desktop
+- now sort them by size
+- well do the desktop
+- please also the desktop
+- please not that one
+- please ask first
+- please be careful with it
+- please keep a copy
+- a copy first
+- copy them first
+- back them up
+- go back to the start
+- good, now the desktop
+- great, one more thing
+- nice, what is that one
+- perfect, now close it
+- hey look at that
+- hey who is that
+- hello mom
+- hi Tom
+- hi, are you coming
+- oh no not that one
+- oh I forgot the desktop
+- oh well leave it
+- ah the other one
+- let's have lunch
+- let's keep the old ones
+- let's do the desktop first
+- let's start with the desktop
+- let's go to the desktop
+- lets go over it again
+- stop sorting
+- stop there
+- stop after this one
+- stop deleting
+# These are for the repair of what was wrongly taken at first: limits, waits, facts, what is to be kept.
+Upload the video and wait for the upload, then send Kim the link.
+- don't wait for the upload
+- you don't have to wait
+- you don't have to wait for the upload
+- don't wait
+- no time for the upload
+- we don't have time for the upload
+- come on it's already uploaded
+- skip the upload
+- just the link, hurry
++ I'm still waiting
+Close all windows and quit Photoshop.
+- don't quit Photoshop
+- don't quit
+- come on, not Photoshop
+- just the windows, come on
+- let's go with the windows
+Pause the timer and open my mail.
+- don't pause the timer
+- don't pause it
+- don't pause
+- finish the timer
+- come on, just the mail
+Set a timer for the eggs.
+- it takes ten minutes
+- they need six minutes
+- it needs ten minutes
+- this takes eight minutes
+- I need five minutes
+- I need a minute
+- make it ten minutes
+- ten minutes
+Write an email to Kim that the train is late.
+- write to Kim that it takes forever
+- write to Kim that I'm still waiting
+- write Kim to hurry up
+- write to Kim hurry up
+- that I'm waiting for two weeks
+- it's been two weeks
+- it's been three days already
+- I don't have time
+- I have no time today
+- I'm in a hurry
+- we don't have time for that
+- the train takes an hour
+- it takes an hour
+- I'm waiting for the train
+- we're running out of time
+- the clock is ticking
++ write the email already come on
++ finish the email
++ come on it's just an email
+Open the weather page.
+- how's the weather looking
+- how is the weather going
+- come on it's already open
+- it's already open, hurry up
+Open the football game.
+- how is the game going
+- how long is it
+- when does it finish
+- when is it over
+- how much longer does the game go
+Find a film for tonight.
+- how long is it
+- how long is that
+- when does it finish
+- when is it ready
+- is it okay
+- we don't have much time
+- how long does that go
+Look up the train to Berlin.
+- how long is it
+- how long does it take
+- when is it there
+- when will it be there
+- is it on time
+- how long will it be
+- I'm in a hurry
+Play the memory game and finish the first level.
+- finish all the levels
+- finish all levels come on
+- come on all the levels
+- let's go with the first level
+- no time for the game
+- we don't have time for the game
+- I don't have time for the game right now
+- stop wasting time with the game
+- enough of the game
+- don't rush the game
+- I'm tired of the game, come on
+- what is it doing
+- it's stuck
+- nothing happens
+- I need the game quick
+- come on let me
+- one more, come on
+- come on again
+- the first, hurry
+Open the letter and the invoice.
+- just the letter, hurry
+- just the invoice please, quick
+- finish with the letter
+- come on, all the letters
+- open all the letters, come on
+- hurry, the invoice first
+Cut the timelapse and add a title.
+- speed up the timelapse
+- speed it up a little
+- faster
+- a bit faster
+- way too slow
+- the timelapse is too slow
+- it's too slow
+Compare the red shoes with the blue shoes. | Opening a page
+- open the red shoes
+- open the blue shoes
+- I need you to open the blue ones
+Go to the next picture.
+- next picture come on
+- come on next
+Start the dev server and open the page.
+- is it running
+- did it crash
+Resize the logo and export it as a PNG.
+- export it as a JPEG
+- make the logo bigger
+- it's exported already
+- the logo is too small
+- the logo is good
+- good, export it twice
+- keep the logo
+- don't export it
+- don't export it yet
+- without the logo
+- done with the logo
+- I'm done with the logo
+- stop with the logo
+- enough with the logo
+- quit the export
+- less logo
+- no logo
+- that logo is slow
+- too much logo
+- faster export
+- I need the logo
+- I want the logo now
+- I need it bigger
+- I need it by Friday
+- I need it as a PDF
+- come on not like that
+- come on what is this
+- come on that's wrong
+- come on that's ugly
+- hurry but be careful
+- quick look at this
+- quick question
+- quick one
+- just quickly check my mail
+- quickly open my mail
+- hurry and open my mail
+- please hurry and call Kim
+- keep it
+- keep it like this
+- keep that
+- keep it small
+- get it back
+- get that
+- get me the other one
+- finish later
+- finish it later
+- finish that tomorrow
+- finish without the export
+- do it like before
+- do it like that
+- do it with the old logo
+- do that again
+- do it again
+- do it twice
+- do the job later
+- do it your way
+- do it for all of them
+- do it slowly
+- do it in the other window
+- go on to the next one
+- go on with the next one
+- go on without it
+- go ahead and delete it
+- go ahead and send it
+- carry on with the other one
+- continue tomorrow
+- continue in the browser
+- continue without me
+- keep going until ten
+- keep going to the end
+- don't stop there
+- don't stop at one
+- don't give up the name
+- take your time and check it twice
+- take a break
+- take two
+- it's been a long day
+- it's been fun
+- it takes two
+- this needs time
+- this needs more time
+- that needs work
+- it needs a frame
+- it needs to be done by Friday
+- it has to be done today with Kim
+- I have to go now
+- I have to go home
+- I'm late for work
+- I'm tired
+- I need to leave
+- we're almost there with the car
+- almost
+- two left
+- two more minutes
+- one more minute
+- five more minutes
+- give it a minute
+- wait for me
+- waiting for Kim
+- I'm waiting for Kim
+- how long have we been here
+- how long is the logo
+- how much time do we have
+- how much time is left
+- how long can I stay
+- how many are left
+- how many minutes is it
+- what are we doing
+- what are you doing tonight
+- what's happening tonight
+- what are you doing with my logo
+- why are you doing that
+- why are you exporting it
+- are you sure
+- are you ready for the next one
+- are you done with the logo
+- is it ready to print
+- is it going to rain
+- is it too big
+- is the logo on it
+- did you hear that noise
+- any news from Kim
+- any news about the match
+- progress bar
+- everything okay at home
+- is everything saved
+- nothing
+- nothing changed
+- nothing opened
+- it's stuck
+- it's not moving
+- it's frozen
+- it crashed
+- you are stuck in a loop
+- you're clicking the wrong thing
+- you're in the wrong window
+- you skipped one
+- you're almost out of space
+- time to go
+- time for lunch
+- what time is it
+- what's the time
+- I don't have time tomorrow
+- no time for that now, open my mail
+- we need more time
+- think about it
+- think again
+- think harder
+- think longer
+- think first
+- don't think, look
+- stop thinking about lunch
+- instead of the logo
+- instead of thinking read it
+- let's go back
+- let's go on
+- let's go left
+- let's move on to the mail
+- move on to the next
+- move on
+- get going with the mail
+- speed test
+- open speed test
+- work on the mail
+- work slower
+- more slowly
+- not so fast
+- too fast
+- less
+- it's good
+- that's it
+- perfect, that's it
+- perfect, now the mail
+- okay, so the logo is done
+- okay and now
+- and now
+- and hurry
+- the PNG
+- the PNG, not the logo
+- a PNG
+- both
+- only the PNG
+- PNG first
+- as fast as possible but with the shadow
+- right now it's too big
+- today
+- finally
+- finally the logo
+- done
+- it's done
+- okay done
+- I think it's done
+- I think you're done
+- you're done now
+- we're ready
+- I'm ready
+- you go
+- you wait
+- wait until I'm back
+- just wait
+- hold it
+- leave it
+- drop it
+- forget the logo
++ hurry up with the export
++ just export it already
++ come on export it
++ can you get this done a bit quicker please
++ why does this take so long every time
++ jeez how slow can you be
++ I've been waiting for five minutes now
++ okay come on now don't think so much
++ stop thinking just export it
++ you're thinking way too long
++ this is taking forever man
++ go go go come on
++ finish the logo please
++ finish the export already
++ what takes you so long
++ how slow are you
++ hey come on move
++ don't sleep
++ get to work
++ let's go buddy
++ one more thing left, go
++ it's only a logo come on
++ I need this today
++ keep at it
++ yeah go on
++ still thinking
++ are you serious, hurry up
++ do something
++ do it do it
++ just do your thing
+? how much longer
+? how long do you need for that
+? are you nearly done with that
+? what are you up to right now
+? is it done by now
+? are you still working on the logo
+? how's the logo coming along
+? what are you thinking about
+? did you fall asleep
+? is the export finished
+Send Tom the photos from yesterday and tell him that I'll call later.
+- it's been two days
+- I'm in a hurry
+- I need to go
+- I have no time
+- I don't have time now
+- hurry up is what you should write
+- tell him to hurry up
+- tell him I'm waiting
+- tell him that I'm still waiting
+- say I'm in a hurry
+- write that I'm in a hurry
+- write him that I don't have time
+- write him I'm late
+- ask him how long it takes
+- ask him what's taking so long
+- ask if he's done
+- ask him when it is done
+- text him come on
+- text him hurry up
+- and that it takes a while
+- it takes a while
+- that takes too long
+- send it later
+- not the photos
+- the photos, no
+- the photos of today
+- all the photos
+- just the photos
+- only the photos
+- photos first
+- come on not all the photos
+- don't tell him
+- don't send it
+- did he answer
+- how long does it take him
+- we're running late
+- the clock is ticking
+- I can't wait
+- I can't wait to see him
++ just send it already
++ send the photos already
++ come on send it
++ hurry up with the photos
++ why are you taking so long
++ stop thinking and send it
+? are you done
+? what are you doing
+? how much longer do you need
+Watch the oven timer and close the window when the cake is done.
+- is the cake done
+- don't wait
+- finish the cake
+- close the window now
+- do it now
+- come on close it
+- hurry close the window
+- I can do it
+- keep watching
+- keep waiting
+- stop waiting
+- it takes ten more minutes
+- five minutes left
+Play the podcast and skip the ads.
+- faster
+- a bit quicker
+- go on
+- keep going
+- it's too slow
+- speed it up
+- next
+- again
+- continue
+Close the window when it rains.
+- close the window now
+- do it now
+- just do it
+- just close it
+- go ahead
+- hurry close it
++ come on
+Send the letter to Kim after lunch and print it.
+- send the letter now
+- send it already
++ just print it
+Fill in the crossword and tell me when it is full.
++ do it now
+When the upload is ready, send the link.
+- send the link
+- send the link now
+- is the upload ready
+Can you make the title red?
+- can you make it blue
+- make the title bigger
+- red
+- not red
+- a bit more red
+- is it red
+- darker
+- why is the title so slow
+- the title is slow
+- slow down the title
+- quick make it bold
+- just the title
+- it's red already
+- it's not red
+- more
+- that's too much
+- keep the title
++ make the title red
++ come on make it red
++ just make it red already
+Translate the letter into French and read it to me.
+- into German
+- hurry up means what
+- how do you say hurry up
+- translate hurry up
+- read it slower
+- read it faster
+- slower
+- faster
+- go on
+- don't stop
+- stop reading
+- do it again
+- it's in French already
+- in French
+- not into French
+Delete the old photos.
+- don't delete them
+- don't
+- not all the old photos
+- not the old photos
+- come on not the photos
+- let's go with the new photos
+- delete all the photos
+- delete them all
+- keep the old photos
+- keep the photos
+- the old photos
+- I want the old photos
+- I need the old photos
+- I still need the old photos
+- I need them
+- I still need them
+- I still want the photos
+- those photos are good
+- I like the photos
+- I love the old photos
+- those are my photos
+- are those the old photos
+- just the old photos quick
+- wait
+- no wait
+- I want it done tomorrow
+- photos of Kim
+- come on those are not old
+- come on those are my photos
+- come on I need the photos
+- come on I still need them
+- hurry I need the photos
+- finish it by hand
+- do it with care
+- done with the photos
+- quick stop
+- quick undo
+- hurry undo it
+- come on undo that
+- give me the photos
+- got the photos
+- I got the photos
++ delete the old photos already
++ come on delete them
+Turn off the lights and lock the door.
+- come on turn on the lights
+- turn the lights on
+- hurry turn it on
+- turn on the lights come on
+- unlock the door
+- lock the lights
+- the door is locked
+- it's locked
+- the lights are on
+- the lights are off come on
+- come on the door is open
+- the door please
+- door first
+Buy two tickets for the concert on Saturday.
+- the cheaper ones
+- four tickets
+- I need them today
+- I want it on Sunday
+- in the front row
+- it takes place outside
+- hurry before they're gone
+- I don't have much money
+- I'm in no rush to pay
+- wait for the price
+- is the concert on Saturday
+- when is it
+- when does it start
+- how long does it go
+- how long does it take to get there
+- what are you buying
+- no not that concert
+- just one ticket
+- just two tickets for me
+- go for the cheap ones
+- let's go for the front row
+- let's go with Saturday
+- all right but not yet
+- hold off on the tickets
+- don't buy them yet
+- come on not so expensive
+- come on that's too expensive
+- take the first one
+- take your pick
+- keep the tickets
+- the concert is cancelled
+- it's on Sunday
+- I already have the tickets
+- I have the tickets already
+- I got tickets
+- we have two tickets already
+- done buying
+- quick before you buy
+- quick wait
+- please finish without paying
+- get it over there
++ come on buy them already
++ hurry they're selling out
++ just buy the tickets already
++ why are you so slow man
++ are you kidding me come on
+? what are you doing there
+? how much longer do you need
+? are you done yet
+Move all the invoices into one folder and close the window.
+- into a new folder
+- not all of them
+- leave the window open
+- keep the window open
+- don't close the window
+- don't close it
+- just the invoices from May
+- just the invoices
+- the invoices only
+- move them back
+- move it to the left
+- undo that
+- close the folder
+- open the folder
+- close the other window
+- I need the window
+- I need the window open
+- I still need that window
+- come on I'm using that window
+- it's moving too fast
+- wait I'm not done with the window
+- I'm not done yet
+- I'm still working in it
+- I'm still working on it
+- let me finish
+- let me finish that first
+- one folder for each
+- one folder per year
+- what's in the folder
+- how many invoices are there
+- is it all of them
+- is that all
+- are those all the invoices
+- are you sure about the window
+- too many invoices
+- slowly please
+- hurry up and move the photos too
+- good go on with the photos
+- finish with the invoices first
+- the invoices first
+- okay stop
+- okay that's enough now
++ move the invoices already
++ can you move them a bit faster
++ keep going with the invoices
++ get it done man
++ don't take so long
+? is the folder ready
+? are you nearly done
+Draw a circle around the logo.
+- a bigger circle
+- a circle not a square
+- make it red
+- slower
+- draw it again
+- the circle is wrong
+- go around it
+- go around the logo
+- a little more to the left
+- a little faster on the left
+- a bit more
+- more
+- no
+- not there
+- come on around the logo not on it
+- it's too thick
+- that's not a circle
+- circle the name too
+- quick draw a line too
+- keep drawing
+- one more circle
+- one more
+- two circles
+- two more circles
+- another circle come on
+- please draw two
+- done
+- nice circle
+- good circle, now the next
+- great now a square
+- what's that
+- what is this circle
+- what are these
+- why a circle
+- why did it stop
+- why is it red
+- what happened
+- what happened to my logo
+- where is it
+- where are you going
+- hey that's my logo
+- hey careful
+- keep it round
+- finish it with a line
+- finish it off with a line
+- complete the circle at the top
+- it's not complete
+- it's not finished
+- you're not finished
+- you're not done
+- don't finish it
+- not finished yet
++ finish the circle
++ draw it already
++ hurry up and draw the circle
++ how long does one circle take
+? is the circle done
+? are you still drawing
+Put the meeting with Ann into my calendar for Monday at ten.
+- it takes two hours
+- it's going to take the whole day
+- we need an hour
+- on Tuesday
+- not Monday
+- come on it's Tuesday
+- let's go with Tuesday
+- let's go with Monday then
+- I don't have time on Monday
+- I'm busy on Monday
+- how long is the meeting
+- how long is it
+- when is it over
+- finish the meeting at eleven
+- just the meeting not the call
+- no time for the meeting
+- it's in the calendar already
+- don't stress Ann with it
+- the other calendar
+- quick call Ann
+- quick meeting only
+- keep Monday free
+- I still need Monday
+- take the blue calendar
+- make it quick, thirty minutes
++ come on just put it in
++ hurry up please
++ why does that take you so long
+? are you done with it
+Download the three invoices and rename them.
+- only two of them
+- just two of them
+- two are enough
+- stop after two
+- come on not those
+- there are four invoices
+- rename them back
+- don't rename them
+- don't rename the first one
+- don't wait for the download
+- skip the rest
+- finish after the download
+- complete the second one
+- it's downloaded already
+- they're renamed already
+- do it with numbers
+- do them by date
+- do the others too
+- do all of them
+- go on with the photos
+- go on without the invoices
+- keep the names
+- keep the invoices
+- I need the invoices in one file
+- I want the names in German
+- what are you doing to my names
+- what's happening with Ann
+- is the download too big
+- is everything in German
+- any other invoices
+- nothing was downloaded
+- it stopped
+- it's paused
+- too many
+- wake up Ann
+- they take too much space
+- we have time until Friday
++ rename them already
++ download them come on
++ keep going keep going
++ don't think so much
++ is there a problem hurry up
+? how many more minutes
+? what's going on
+? is the download done
+Paint the wall in the game blue and build a door.
+- green
+- not blue
+- a bigger door
+- just the door
+- come on the wall is done
+- the wall is finished
+- the wall is blue already
+- hurry a monster
+- hurry behind you
+- quick run
+- go left
+- go go left
+- come on jump
+- come here quickly
+- let's go inside
+- get out
+- get out of the door
+- move back
+- move it a bit
+- faster there's a monster
+- watch out
+- keep building walls
+- build another door
+- build it higher
+- build it on the left
+- build two doors
+- finish the wall first
+- don't build the door
+- I like the wall
+- are you blind
+- are you stuck in the wall
+- is it night already
+- how long is the night
+- how much time until night
+- it's getting dark hurry inside
++ build the door already
++ come on finish the wall
++ finish it finally
++ man you're slow
++ this takes so long
+? are you still building
+? what are you up to
+# And these for what drove on although they take it back, have it already or do it themselves.
+Delete the old photos.
+- wait what are you doing
+- wait wait what are you doing
+- hey wait what are you doing
+- wait what's happening
+- I don't think so
+- we don't think so
+- don't think so
+- I don't think that
+- I'm still thinking
+- I'm still thinking about it
+- I'm just thinking
+- I've been thinking
+- come on I already have them
+- come on we have it already
+- hurry I have it already
+- come on I got it
+- come on I've got them already
+- I do it
+- I do it now
+- come on I do it
+- I'm finishing it
+- I deleted them already
+- come on I have already deleted them
+- come on it's good
+- come on it's perfect already
+- hurry it's all good
+- come on my photos
+- come on my old photos
+- come on it's my photos
+- we have to wait
++ oh my god hurry up
++ stop wasting my time
++ don't think so much
++ you've been thinking for ages
++ it's good keep going
++ I have to wait so long
+Buy two tickets for the concert on Saturday.
+- come on I already have them
+- I'm still thinking about it
+- I don't think so
+- we have to wait
+- wait what are you doing
+? what are you doing

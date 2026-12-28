@@ -36,6 +36,51 @@ private func wait(_ milliseconds: Int) async { try? await Task.sleep(for: .milli
         #expect(bar.mind.told.last?.text.contains("done for me without you: opened the folder /Users/me/Bills") == true)
     }
 
+    /// "Open Slack and click on design": the second step is on another screen, and needs no AI either.
+    @Test func theNextStepIsAskedOfTheEngineWhenTheFirstIsDone() async {
+        let bar = await bar(), text = bills + " and click on May and add it up", rest = "click on May and add it up"
+        var first = known(rest: rest)
+        first.order?.asksAgain = true
+        bar.hands.knowsAtTheEnd[text] = first
+        bar.hands.knowsAtTheEnd[rest] = known([find], rest: "add it up")
+        await bar.hear(.said(text))
+        await wait(60)
+        #expect(bar.hands.asked == [text + ", over", rest + ", over"] && bar.hands.did == [.steps([open]), .steps([find])])
+        #expect(bar.mind.told.count == 1 && bar.mind.told[0].text.contains("add it up"), "only what takes thought is for the AI")
+    }
+
+    /// The ear always tells of a pause before a sentence is over.
+    @Test func theFirstPauseTakesNothingFromAWholeOrder() async {
+        let bar = await bar(), texts = [bills + " and click on May", "click on May"]
+        bar.hands.knows[texts[0]] = Known(isMore: true)
+        var first = known(rest: texts[1])
+        first.order?.asksAgain = true
+        (bar.hands.knowsAtTheEnd[texts[0]], bar.hands.knowsAtTheEnd[texts[1]]) = (first, known([find]))
+        await bar.pause(after: texts[0])
+        #expect(bar.hands.did.isEmpty && bar.mind.told.isEmpty)
+        await bar.hear(.said(texts[0]))
+        await wait(60)
+        #expect(bar.hands.asked == [texts[0], texts[0] + ", over", texts[1] + ", over"] && bar.hands.did == [.steps([open]), .steps([find])])
+        #expect(bar.mind.told.isEmpty && !bar.mind.isHolding && bar.state.mode == .listening)
+    }
+
+    /// Each step takes a while on the screen, and the AI does not begin meanwhile.
+    @Test func aWholeOrderNeedsNoAIHoweverLongItsStepsTake() async {
+        let bar = await bar(), texts = [bills + " and click on May and close it", "click on May and close it", "close it"]
+        for (text, rest) in zip(texts, texts.dropFirst() + [""]) {
+            var step = known(rest: rest)
+            step.order?.asksAgain = !rest.isEmpty
+            bar.hands.knowsAtTheEnd[text] = step
+        }
+        bar.hands.delay = .milliseconds(450)
+        bar.hands.answerDelay = .milliseconds(100)
+        await bar.hear(.said(texts[0]))
+        for _ in 0..<60 where bar.hands.did.count < 3 { await wait(50) }
+        await wait(500)
+        #expect(bar.hands.asked == texts.map { $0 + ", over" } && bar.hands.did.count == 3)
+        #expect(bar.mind.told.isEmpty && bar.state.mode == .listening && bar.state.usage.today("Claude") == "Today: 1 order, 1 of them without Claude")
+    }
+
     @Test func whatCouldGoOnWaitsForTheEndAndTheAIIsNotAsked() async {
         let bar = await bar()
         bar.hands.knows[bills] = Known(isMore: true)
@@ -81,10 +126,10 @@ private func wait(_ milliseconds: Int) async { try? await Task.sleep(for: .milli
 
     @Test func theAIDoesNotWaitForASlowAnswer() async {
         let bar = await bar()
-        bar.hands.answerDelay = .milliseconds(400)
+        bar.hands.answerDelay = .milliseconds(620)
         await bar.pause(after: bills)
         #expect(bar.mind.told.isEmpty, "nearly always the engine has answered by then")
-        await wait(150)
+        await wait(370)
         #expect(bar.mind.told.count == 1 && bar.mind.isHolding)
         await wait(350)
         await bar.hear(.said(bills))
@@ -93,10 +138,10 @@ private func wait(_ milliseconds: Int) async { try? await Task.sleep(for: .milli
 
     @Test func aLateAnswerTakesTheSentenceBackFromTheAI() async {
         let bar = await bar()
-        bar.hands.answerDelay = .milliseconds(200)
+        bar.hands.answerDelay = .milliseconds(420)
         bar.hands.knows[bills] = known()
         await bar.pause(after: bills)
-        await wait(120)
+        await wait(340)
         #expect(bar.mind.told.count == 1 && bar.hands.did.isEmpty)
         bar.think(.saying("Opening it. "))
         await wait(120)
@@ -108,10 +153,10 @@ private func wait(_ milliseconds: Int) async { try? await Task.sleep(for: .milli
     /// The sentence is over before the engine has answered. The hands and the voice of the AI wait for that.
     @Test(arguments: [true, false]) func theEndOfTheSentenceDoesNotDecideBeforeTheEngine(isKnown: Bool) async {
         let bar = await bar()
-        bar.hands.answerDelay = .milliseconds(300)
+        bar.hands.answerDelay = .milliseconds(520)
         if isKnown { bar.hands.knows[bills] = known() }
         await bar.pause(after: bills)
-        await wait(120)
+        await wait(340)
         bar.think(.saying("Opening it. "))
         await bar.hear(.said(bills))
         #expect(bar.mind.told.count == 1 && bar.mind.releases == 0 && bar.voice.said.isEmpty && bar.state.mode == .thinking)
@@ -125,15 +170,15 @@ private func wait(_ milliseconds: Int) async { try? await Task.sleep(for: .milli
     @Test func aLateMoreIsAskedAgainAtTheEndWhileTheAIThinks() async {
         for isKnown in [true, false] {
             let bar = await bar()
-            bar.hands.answerDelay = .milliseconds(120)
+            bar.hands.answerDelay = .milliseconds(340)
             bar.hands.knows[bills] = Known(isMore: true)
             bar.hands.knowsAtTheEnd[bills] = isKnown ? known() : Known()
             await bar.pause(after: bills)
-            await wait(200)
+            await wait(420)
             #expect(bar.mind.told.count == 1 && bar.mind.interrupts == 0)
             await bar.hear(.said(bills))
             #expect(bar.mind.releases == 0)
-            await wait(200)
+            await wait(420)
             #expect(bar.hands.did.count == (isKnown ? 1 : 0) && bar.mind.releases == (isKnown ? 0 : 1))
             #expect(bar.mind.told.count == 1 && bar.mind.interrupts == (isKnown ? 1 : 0))
         }
@@ -142,11 +187,11 @@ private func wait(_ milliseconds: Int) async { try? await Task.sleep(for: .milli
     /// Without a pause before the end nobody has been asked yet.
     @Test(arguments: [true, false]) func theAIBeginsMeanwhileAlsoAtTheEnd(isKnown: Bool) async {
         let bar = await bar()
-        bar.hands.answerDelay = .milliseconds(300)
+        bar.hands.answerDelay = .milliseconds(520)
         if isKnown { bar.hands.knows[bills] = known() }
         await bar.hear(.words(bills), .said(bills))
         #expect(bar.mind.told.isEmpty && bar.state.mode == .thinking)
-        await wait(150)
+        await wait(370)
         #expect(bar.mind.told.count == 1 && bar.mind.isHolding && bar.state.mode == .thinking)
         await wait(250)
         #expect(bar.hands.did.count == (isKnown ? 1 : 0) && bar.mind.releases == (isKnown ? 0 : 1) && bar.mind.told.count == 1)
@@ -155,29 +200,75 @@ private func wait(_ milliseconds: Int) async { try? await Task.sleep(for: .milli
         #expect(bar.voice.said == (isKnown ? [] : ["Done."]))
     }
 
+    /// "Make a new note and find the letter from Kim": the engine takes `takes` for each of its answers, does the first step and leaves the rest.
+    private func note(_ takes: Int) async -> Bar {
+        let bar = await bar(), said = "Make a new note and find the letter from Kim."
+        bar.hands.answerDelay = .milliseconds(takes)
+        let click = Order(steps: [#"{"element":7,"type":"click"}"#], doing: "Clicking New note", done: "clicked “New note”", rest: "and find the letter from Kim.", asksAgain: true)
+        bar.hands.knowsAtTheEnd[said] = Known(order: click)
+        await bar.hear(.words("Make a new note and find the letter from Kim"), .said(said))
+        return bar
+    }
+    private static let isDone = "(Already done of this: clicked “New note”.)"
+
+    /// Else it makes a second one. And what it knows already it is not told again.
+    @Test(arguments: [(50, 1), (200, 1), (450, 2)]) func theAIHearsWhatASlowEngineHasDoneMeanwhile(_ takes: Int, _ told: Int) async {
+        let bar = await note(takes)
+        await wait(3 * takes + 200)
+        #expect(bar.hands.did.count == 1 && bar.hands.asked.count == 2)
+        #expect(bar.mind.told.count == told && bar.mind.interrupts == told - 1 && bar.mind.told.last?.text.hasSuffix(Self.isDone) == true)
+        #expect(!bar.mind.isHolding && bar.state.mode == .thinking)
+        bar.think(.saying("There it is. "), .done)
+        #expect(bar.voice.said == ["There it is."] && bar.state.mode == .speaking)
+    }
+
+    @Test func theAIHearsWhatWentWrongWithASlowEngine() async {
+        let bar = await bar(), said = bills + " and write to Kim."
+        bar.hands.answerDelay = .milliseconds(450)
+        var first = known(rest: "and write to Kim.")
+        first.order?.asksAgain = true
+        (bar.hands.knowsAtTheEnd[said], bar.hands.outcome) = (first, .failed("it is not there"))
+        await bar.hear(.words(said), .said(said))
+        await wait(1400)
+        #expect(bar.mind.told.last?.text.contains("Opening Bills did not work: it is not there") == true)
+        #expect(!bar.mind.isHolding && bar.state.mode == .thinking)
+    }
+
+    /// Before the engine has said that it does not know the rest.
+    @Test(arguments: [("Come on.", "Kim.\n"), ("And tell him that I come.", "Kim, and tell him that I come.")])
+    func theAIHearsItAlsoWhenTheySpeakAgain(_ next: String, _ end: String) async {
+        let bar = await note(450)
+        await wait(600)
+        #expect(bar.hands.did.count == 1 && bar.mind.told.count == 1)
+        await bar.hear(.words(String(next.dropLast())), .said(next))
+        await wait(1200)
+        #expect(bar.mind.told.last?.text.hasPrefix("Make a new note and find the letter from " + end) == true)
+        #expect(bar.mind.told.last?.text.hasSuffix(Self.isDone) == true && bar.hands.did.count == 1 && !bar.mind.isHolding)
+    }
+
     @Test func whoeverSpeaksAgainWhileTheEngineIsAskedLosesNothing() async {
         let bar = await bar()
-        bar.hands.answerDelay = .milliseconds(300)
+        bar.hands.answerDelay = .milliseconds(520)
         bar.hands.knows[bills] = known()
         await bar.pause(after: bills)
-        await wait(120)
+        await wait(340)
         await bar.hear(.said(bills))
         // Soon after it, and nothing has come of it yet: it belongs to the same sentence.
         await bar.hear(.words("and the second"))
-        await wait(300)
+        await wait(520)
         #expect(bar.hands.did.isEmpty, "they still speak")
         bar.hands.answerDelay = .zero
         await bar.hear(.said("And the second one from Tom."))
         #expect(bar.hands.did.isEmpty && bar.mind.told.last?.text == bills + ", and the second one from Tom.")
 
         let typing = await self.bar()
-        typing.hands.answerDelay = .milliseconds(300)
+        typing.hands.answerDelay = .milliseconds(520)
         typing.hands.knows[bills] = known()
         await typing.pause(after: bills)
-        await wait(120)
+        await wait(340)
         await typing.hear(.said(bills))
         typing.talk.send("What is this?")
-        await wait(500)
+        await wait(720)
         #expect(typing.mind.told.map(\.text) == [bills, "What is this?"] && typing.hands.did.isEmpty, "the AI has it, and nobody else")
     }
 
@@ -304,6 +395,274 @@ private func wait(_ milliseconds: Int) async { try? await Task.sleep(for: .milli
         await bar.pause(after: bills + " and look for cats")
         await bar.hear(.said(bills + " and look for cats."))
         #expect(bar.hands.did == [.steps([open]), .steps([find])] && bar.hands.asked == [bills, "and look for cats"] && bar.mind.told.isEmpty)
+    }
+
+    // MARK: What is pressed in the first pause
+
+    // The engine gives the name back and is asked about it again at the end, since the ear hears the whole sentence once more then.
+    private static func press(_ name: String, rest: String = "") -> Known {
+        let step = #"{"name":"\#(name)","type":"click"}"#
+        return Known(order: Order(steps: [step], doing: "Clicking \(name)", done: "clicked “\(name)”", rest: rest, asksAgain: !rest.isEmpty))
+    }
+    /// The press was right. The bar would take an answer without a step for none.
+    private static func nothing(rest: String = "") -> Known {
+        Known(order: Order(steps: [#"{"ms":1,"type":"wait"}"#], doing: "", done: "", rest: rest, asksAgain: !rest.isEmpty))
+    }
+    private func did(_ all: Known...) -> [Deed] { all.map { .steps($0.order?.steps ?? []) } }
+
+    /// "Open the settings", and that is done before they have finished.
+    private func pressed() async -> Bar {
+        let bar = await bar()
+        // As `src/orders/early.rs` answers.
+        bar.hands.knows["Open the settings"] = Self.press("Settings", rest: "the settings")
+        for all in ["the settings", "the settings.", "the settings, please.", "settings.", "the settings page.", "can you open the settings."] {
+            (bar.hands.knows[all], bar.hands.knowsAtTheEnd[all]) = (Known(isMore: true), Self.nothing())
+        }
+        await bar.pause(after: "Open the settings")
+        #expect(bar.hands.did == did(Self.press("Settings")) && bar.mind.told.isEmpty)
+        #expect(bar.hands.asked == ["Open the settings", "the settings"])
+        return bar
+    }
+
+    @Test(arguments: [
+        "Open the settings.", "Open the settings, please.", "Open settings.", "Open the settings page.", "Okay, can you open the settings.",
+    ]) func itIsPressedOnce(said: String) async {
+        let bar = await pressed()
+        await bar.hear(.words(said), .said(said))
+        await wait(60)
+        #expect(bar.hands.did == did(Self.press("Settings"), Self.nothing()) && bar.hands.asked.count == 3 && bar.mind.told.isEmpty)
+        #expect(bar.state.mode == .listening)
+        await bar.hear(.said("What is new?"))
+        #expect(bar.mind.told.map(\.text) == ["What is new?\n(Since your last answer, done for me without you: clicked “Settings”.)"])
+    }
+
+    /// Nobody has to read that it was the right one, and nothing goes wrong where nothing is done.
+    @Test(arguments: [Outcome.done(byMouse: false), .failed("busy"), .refused("Eyeline is paused.")])
+    func theCheckAfterAPressIsNeitherShownNorTold(outcome: Outcome) async {
+        let bar = await pressed()
+        #expect(bar.state.doing == "Clicking Settings")
+        (bar.hands.outcome, bar.hands.delay) = (outcome, .milliseconds(100))
+        await bar.hear(.said("Open the settings."))
+        #expect(bar.hands.did.count == 2 && bar.state.doing == "Clicking Settings")
+        await wait(700)
+        #expect(bar.state.doing == "" && bar.voice.said.isEmpty && bar.mind.told.isEmpty)
+        await bar.hear(.said("What is new?"))
+        await bar.until { !bar.mind.told.isEmpty }
+        #expect(bar.mind.told.first?.text.hasSuffix("without you: clicked “Settings”.)") == true)
+    }
+
+    /// "Close" was heard as "open" in the pause. The name alone would tell nobody. The engine knows it, or the AI has to do it.
+    @Test(arguments: [true, false]) func anotherOrderAtTheEndIsASentenceOfItsOwn(isKnown: Bool) async {
+        let bar = await pressed()
+        if isKnown { bar.hands.knowsAtTheEnd["Close the settings."] = known() }
+        await bar.hear(.said("Close the settings."))
+        await wait(60)
+        #expect(bar.hands.asked.dropFirst(2) == ["Close the settings., over"], "all of it, and not only the name")
+        #expect(bar.hands.did.count == (isKnown ? 2 : 1) && bar.mind.told.count == (isKnown ? 0 : 1))
+        if isKnown { await bar.hear(.said("What is new?")) }
+        await bar.until { !bar.mind.told.isEmpty }
+        let told = bar.mind.told.first?.text ?? ""
+        #expect(told.contains("done for me without you: clicked “Settings”") && !told.contains("Already done"))
+    }
+
+    @Test func soItIsWhileThePressIsUnderWayAndForWhatTheBarDoesByItself() async {
+        var bar = await bar()
+        bar.hands.knows["Open the settings"] = Self.press("Settings", rest: "the settings")
+        bar.hands.delay = .milliseconds(300)
+        await bar.pause(after: "Open the settings")
+        await bar.hear(.said("Don't open the settings."))
+        await bar.until { !bar.mind.told.isEmpty }
+        #expect(bar.hands.did.count == 1)
+        #expect(bar.mind.told.map(\.text) == ["Don't open the settings.\n(Since your last answer, done for me without you: clicked “Settings”.)"])
+        bar = await self.bar()
+        await bar.pause(after: "Open Notes")
+        await bar.hear(.said("Close Notes."))
+        await bar.until { !bar.mind.told.isEmpty }
+        #expect(bar.hands.did == [.openApp("Notes")])
+        #expect(bar.mind.told.map(\.text) == ["Close Notes.\n(Since your last answer, done for me without you: opened the app Notes.)"])
+    }
+
+    /// So it is with what went wrong, whether that is known before the end or after it.
+    @Test(arguments: [0, 300]) func whatWentWrongForTheWordsBeforeIsToldToo(takes: Int) async {
+        let bar = await bar()
+        (bar.hands.outcome, bar.hands.delay) = (.failed("it is not there"), .milliseconds(takes))
+        await bar.pause(after: "Open Notes")
+        await bar.hear(.said("Close Notes."))
+        await bar.until { bar.mind.told.last?.text.hasPrefix("Close") == true }
+        let told = "Close Notes.\n(Since your last answer, done for me without you: Opening Notes did not work: it is not there.)"
+        #expect(bar.mind.told.last?.text == told)
+    }
+
+    /// The step before it is still under way when they turn out to have said something else.
+    @Test func whatWaitsForTheWordsBeforeIsNotBegunAnyMore() async {
+        let bar = await bar()
+        bar.hands.delay = .milliseconds(300)
+        await bar.pause(after: "Open Notes and open Slack")
+        #expect(bar.hands.did == [.openApp("Notes")])
+        await bar.hear(.said("Close Notes and open Slack."))
+        await bar.until { !bar.mind.told.isEmpty }
+        await wait(100)
+        #expect(bar.hands.did == [.openApp("Notes")] && bar.mind.told.count == 1, "all of it is for the AI")
+    }
+
+    /// The same thing in other words is not done twice, and "play" and "pause" are one key.
+    @Test(arguments: ["Show the settings.", "Go to the settings.", "Okay, click on the settings.", "Opened the settings.", "Settings."])
+    func otherWordsForTheSameOrderAreNoOtherOrder(said: String) async {
+        let bar = await pressed()
+        await bar.hear(.said(said))
+        await wait(40)
+        #expect(!bar.hands.asked.contains(said + ", over"))
+        let other = await self.bar()
+        await other.pause(after: "Play")
+        await other.hear(.said("Pause."))
+        #expect(other.hands.did.count == 1 && other.mind.told.isEmpty)
+    }
+
+    // MARK: A learnt order can wait for its button, for up to 20 seconds
+
+    /// The eye itself waits for the button.
+    private func skipping(for time: Duration = .seconds(2)) async -> Bar {
+        let bar = await bar()
+        let step = #"{"app":"Helium","name":"Skip","type":"click","within":20}"#
+        bar.hands.knows["Skip the ad"] = Known(order: Order(steps: [step], doing: "Skip the ad", done: "clicked \"Skip\""))
+        bar.hands.delay = time
+        await bar.pause(after: "Skip the ad")
+        await bar.hear(.said("Skip the ad."))
+        #expect(bar.hands.did.count == 1 && bar.mind.told.isEmpty)
+        bar.hands.delay = .zero
+        return bar
+    }
+
+    /// The AI has asked something before, and does not know what the eye is at.
+    @Test func aYesIsForTheAIWhileTheEyeWaitsForAButton() async {
+        let bar = await bar()
+        bar.hands.knows["Skip the ad"] = Known(order: Order(steps: [#"{"name":"Skip","type":"click","within":20}"#], doing: "Skip the ad", done: "clicked"))
+        await bar.hear(.said("Write a letter to Kim."))
+        await bar.until { bar.mind.told.count == 1 }
+        bar.think(.saying("It is written. Shall I send it? "), .done)
+        bar.voice.onSilence?()
+        bar.hands.delay = .milliseconds(600)
+        await bar.pause(after: "Skip the ad")
+        await bar.hear(.said("Skip the ad."))
+        await bar.hear(.words("Yes"), .said("Yes, please."))
+        await bar.until { bar.mind.told.count == 2 }
+        #expect(bar.mind.told.last?.text.hasPrefix("Yes, please.") == true)
+    }
+
+    /// The eye does the next one, or the AI.
+    @Test(arguments: [("Scroll down.", true), ("Write to Kim.", false)]) func aLongWaitOfItsOwnEndsForTheNextOrder(said: String, isOwn: Bool) async {
+        let bar = await skipping()
+        await bar.pause(after: said)
+        await bar.hear(.said(said))
+        await wait(100)
+        #expect(bar.hands.did.count == (isOwn ? 2 : 1) && bar.mind.told.count == (isOwn ? 0 : 1))
+        #expect(!bar.hands.lessons.contains("wrong"), "what was learnt was right")
+        if isOwn { await bar.hear(.said("What is new?")) }
+        await bar.until { !bar.mind.told.isEmpty }
+        #expect(bar.mind.told.count == 1, "nor does the AI begin with it")
+        #expect(bar.mind.told.first?.text.contains("“Skip the ad” was not done yet when I said something else") == true)
+    }
+
+    @Test func whoeverOnlyHurriesItDoesNotEndIt() async {
+        let bar = await skipping(for: .milliseconds(400))
+        await bar.hear(.words("come on"), .said("Come on!"))
+        #expect(bar.voice.said == ["Still on it."])
+        await wait(500)
+        #expect(bar.mind.interrupts == 0 && bar.mind.told.isEmpty)
+        await bar.hear(.said("What is new?"))
+        await bar.until { !bar.mind.told.isEmpty }
+        #expect(bar.mind.told.first?.text.contains("clicked \"Skip\"") == true)
+    }
+
+    /// The voice was silent only as long as they spoke, however long the bar takes to do it.
+    @Test func anAnswerGoesOnWhileTheBarDoesSomethingItself() async {
+        let bar = await bar()
+        bar.hands.knows["Skip the ad"] = known()
+        await bar.hear(.said("Open the letter."))
+        await bar.until { !bar.mind.told.isEmpty }
+        bar.think(.saying("The letter is open. "), .done)
+        bar.hands.delay = .milliseconds(600)
+        await bar.hear(.words("Skip the ad"))
+        #expect(bar.voice.isPaused)
+        await bar.pause(after: "Skip the ad")
+        await bar.hear(.said("Skip the ad."))
+        #expect(bar.hands.did.count == 1 && !bar.voice.isPaused && bar.voice.hushes == 0)
+    }
+
+    /// What it does for this very sentence has nothing to do with a wait, though they have said the same a while ago.
+    @Test func theSameOrderOnceMoreIsDoneOnceMore() async {
+        let bar = await bar()
+        bar.talk.repeatsAfter = .zero
+        await bar.pause(after: "Open Notes")
+        await bar.hear(.said("Open Notes."))
+        // The app takes its time to come up.
+        bar.hands.delay = .milliseconds(300)
+        await bar.pause(after: "Open Notes")
+        await bar.hear(.said("Open Notes."))
+        await wait(400)
+        #expect(bar.hands.did.count == 2 && bar.voice.said.isEmpty)
+    }
+
+    @Test func whoeverWaitsWithItHearsThatItIsAtIt() async {
+        let bar = await bar()
+        bar.talk.stillAfter = .milliseconds(300)
+        bar.hands.knows["Skip the ad"] = known()
+        bar.hands.delay = .milliseconds(500)
+        await bar.pause(after: "Skip the ad")
+        await bar.hear(.said("Skip the ad."))
+        await wait(100)
+        #expect(bar.voice.said.isEmpty)
+        await wait(300)
+        #expect(bar.voice.said == ["Still on it."])
+    }
+
+    /// The ear hears the whole sentence once more when it is over, and sometimes better.
+    @Test func anotherWordAtTheEndIsNotLost() async {
+        var bar = await pressed()
+        bar.hands.knowsAtTheEnd["the sightings."] = Self.press("Sightings")
+        await bar.hear(.words("Open the settings"), .said("Open the sightings."))
+        await wait(60)
+        #expect(bar.hands.did == did(Self.press("Settings"), Self.press("Sightings")) && bar.mind.told.isEmpty)
+        bar = await pressed()
+        await bar.hear(.words("Open the settings"), .said("Open the seedlings."))
+        await wait(60)
+        #expect(bar.hands.did.count == 1)
+        #expect(bar.mind.told.map(\.text) == ["Open the seedlings.\n(Already done of this: clicked “Settings”.)"])
+    }
+
+    @Test func whatTheyMeantInsteadIsToldToTheAIWithWhatIsDone() async {
+        let said = "Open the settings of the printer"
+        for pauses in [true, false] {
+            let bar = await pressed()
+            if pauses { await bar.pause(after: said) }
+            await bar.hear(.words(said), .said(said))
+            #expect(bar.hands.did.count == 1 && bar.hands.asked.dropFirst(2) == ["the settings of the printer" + (pauses ? "" : ", over")])
+            #expect(bar.mind.told.map(\.text) == [said + "\n(Already done of this: clicked “Settings”.)"], "once, and all of it")
+        }
+    }
+
+    @Test func whatTheyAddIsDoneAfterIt() async {
+        var bar = await pressed(), said = "Open the settings and look for cats"
+        bar.hands.knowsAtTheEnd["the settings and look for cats"] = known([find])
+        bar.hands.knows["the settings and look for cats"] = Known(isMore: true)
+        await bar.pause(after: said)
+        await bar.hear(.said(said))
+        #expect(bar.hands.did == did(Self.press("Settings"), known([find])) && bar.mind.told.isEmpty)
+        // The engine gives back what only the bar knows.
+        (bar, said) = (await pressed(), "Open the settings and scroll down")
+        bar.hands.knows["the settings and scroll down"] = Self.nothing(rest: "and scroll down")
+        await bar.pause(after: said)
+        await bar.hear(.said(said))
+        #expect(bar.hands.did == did(Self.press("Settings"), Self.nothing()) + [.scroll(10)] && bar.mind.told.isEmpty)
+    }
+
+    /// Nobody can take back what is on paper, or what was recorded.
+    @Test(arguments: ["Print", "Start recording"]) func whatPrintsOrRecordsIsNotPressedByItself(name: String) async {
+        let bar = await bar()
+        bar.hands.things = Things(app: "Mail", elements: [Thing(id: 1, role: "button", label: name, x: 5, y: 5, w: 40, h: 20)])
+        await bar.pause(after: "Click \(name.lowercased())")
+        await bar.hear(.said("Click \(name.lowercased())."))
+        #expect(bar.hands.did.isEmpty && bar.mind.told.count == 1)
     }
 
     // MARK: When it goes wrong
@@ -456,6 +815,7 @@ private func wait(_ milliseconds: Int) async { try? await Task.sleep(for: .milli
     init(seed: UInt64) {
         chance = Chance(state: seed &* 0x9E37_79B9_7F4A_7C15 | 1)
         talk = Conversation(ears: ears, voice: voice, mind: self, screen: screen, hands: self, name: "Claude")
+        (talk.lacksNothing, talk.couldBeAll) = (.milliseconds(20), .milliseconds(30))
         talk.begin()
         onThought?(.ready)
     }
@@ -472,13 +832,30 @@ private func wait(_ milliseconds: Int) async { try? await Task.sleep(for: .milli
         return true
     }
     func release() {
-        isHolding = false
+        (isHolding, letsHarmless) = (false, false)
         byAI += held
         held = []
     }
+    /// All that it does here does no harm. It is done in a pause, and once.
+    private var letsHarmless = false
+    func letHarmlessOut(_ on: Bool) {
+        letsHarmless = on && isHolding
+        letOut()
+    }
+    private func letOut() {
+        guard letsHarmless, !held.isEmpty else { return }
+        if let speaks, held.contains(where: { $0.contains(speaks) }) { wrongs.append("\(held) before they have finished") }
+        byAI += held
+        held = []
+        onThought?(.wentOut)
+    }
+    func letHandsWait(_ on: Bool) {
+        guard on else { return release() }
+        (isHolding, letsHarmless) = (true, false)
+    }
     func interrupt() {
         work?.cancel()
-        (work, held, isHolding) = (nil, [], false)
+        (work, held, isHolding, letsHarmless) = (nil, [], false, false)
         onThought?(.done)
     }
     func tell(_ message: Message) {
@@ -492,6 +869,7 @@ private func wait(_ milliseconds: Int) async { try? await Task.sleep(for: .milli
             guard !Task.isCancelled else { return }
             onThought?(.doing("Clicking"))
             if isHolding { held.append(message.text) } else { byAI.append(message.text) }
+            letOut()
             while isHolding { try? await Task.sleep(for: .milliseconds(2)) }
             guard !Task.isCancelled else { return }
             onThought?(.saying("Done."))

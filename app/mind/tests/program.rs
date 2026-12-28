@@ -289,7 +289,7 @@ fn one_word_signs_in_and_then_it_starts() {
 fn one_word_signs_in_to_what_is_googles_too() {
     let home = Home::new();
     let folder = home.install(".local/bin/agy", AGENT_SIGNED_OUT);
-    let set = "What is set in Antigravity";
+    let set = "Gemini Helium, the quickest";
     assert_eq!(home.models("antigravity"), pairs(&[("", set)]), "nobody is signed in, and no page opens for that");
     assert!(!folder.join("page").exists());
 
@@ -306,8 +306,31 @@ fn one_word_signs_in_to_what_is_googles_too() {
     assert_eq!(home.models("antigravity"), pairs(&theirs));
     let words = fs::read_to_string(folder.join("words")).unwrap();
     // It is also asked how much of the plan is used, which opens no page either.
-    let known = ["acp ", "acp --agent=eyeline ", "usage --json "];
-    assert!(words.lines().all(|line| known.contains(&line)), "{words}");
+    let folder = format!("acp --gemini-dir={} ", home.0.join(".eyeline/google").display());
+    let known = [folder.clone(), format!("{folder}--agent=eyeline "), "usage --json ".into()];
+    assert!(words.lines().all(|line| known.iter().any(|one| one == line)), "{words}");
+}
+
+/// Antigravity keeps a list of what each conversation was about, and a log of each start. When the eye is closed nothing of it stays.
+#[test]
+fn nothing_that_was_said_stays_on_the_disk_when_the_eye_is_closed() {
+    let script = r#"
+for word in "$@"; do case $word in --gemini-dir=*) its=${word#--gemini-dir=}/antigravity-cli ;; esac; done
+[ "$its" ] && mkdir -p "$its/log" && echo "Write to Kim that I am ill" > "$its/conversation_summaries.db" && echo started > "$its/log/one.log"
+"#;
+    let home = Home::new();
+    let folder = home.install(".local/bin/agy", &(script.to_owned() + AGENT_SIGNED_OUT));
+    fs::write(folder.join("page"), "").unwrap();
+    let mut antigravity = Conversation::with(&home, "antigravity", &[]);
+    antigravity.order(&Order::Start);
+    assert_eq!([antigravity.thought(), antigravity.thought()], [Thought::Account(None), Thought::Ready]);
+    let its = home.0.join(".eyeline/google/antigravity-cli");
+    assert!(its.join("conversation_summaries.db").exists());
+    antigravity.input = None;
+    assert!(antigravity.program.wait().unwrap().success());
+    let left: Vec<_> =
+        ["conversation_summaries.db", "log"].into_iter().filter(|name| its.join(name).exists()).collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// Since June 2026 Gemini is only for companies.

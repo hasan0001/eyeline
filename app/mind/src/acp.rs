@@ -3,20 +3,25 @@
 use crate::Setup;
 use crate::accounts;
 use crate::agents::{self, Agent, Talks};
+use crate::brake::Brake;
 use crate::briefing::{Briefing, Hands, QUIET};
 use crate::child::{Child, Ends, Once};
+use crate::early::does_no_harm;
 use crate::find::{Places, Program};
 use crate::kept::Kept;
 use crate::login::Login;
 use crate::memory::Memory;
 use crate::past::Past;
-use crate::running::{Adapter, Event};
+use crate::rest::{self, Rest};
+use crate::running::{Adapter, Event, HEARS_WITHIN, STARTS_WITHIN};
+use crate::sight::Sight;
+use crate::spent::{Spent, Tokens};
 use crate::system::{self, System};
 use crate::watch::{self, Watches};
-use crate::words::{self, list, shortened, text};
-use parts::{Order, Tell, Thought, Window};
+use crate::words::{self, NOTHING, list, shortened, text};
+use parts::{Order, Share, THINKING, Tell, Thought, Window};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -24,10 +29,12 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Some look for updates first, or start a server.
-const START: Duration = Duration::from_secs(60);
-/// After that, one that does not stop is ended.
-const STOP: Duration = Duration::from_secs(10);
+/// So long a message waits for the model and for how much it thinks. Antigravity has taken some milliseconds.
+const SETS: Duration = Duration::from_secs(1);
+/// A message that was out for so long has been read, also if it was taken back then. Antigravity puts it into the conversation within 0.07
+/// seconds, and kept all that were out for 0.22. What is told a second time is read twice with every step from then on.
+const KEEPS: Duration = Duration::from_millis(200);
+const READ: Duration = if cfg!(test) { Duration::ZERO } else { KEEPS };
 
 /// How much every model of Antigravity thinks. Somebody waits for it, and the large one was no better with more.
 pub(crate) const LITTLE: &str = "low";
@@ -41,6 +48,8 @@ const SPOKE: &str = "(The user says this while you were working, and it has stop
     what you were doing until it is finished, unless they want something else now. Do not say that you go on.)";
 /// Eyeline's tools for the AI.
 const TOOLS: [&str; 6] = ["look", "elements", "watch", "wait_for_change", "tell_me_when", "act"];
+/// These change nothing.
+const LOOKS: [&str; 4] = ["look", "elements", "watch", "wait_for_change"];
 /// How Antigravity names the tool through which it uses those that it has not loaded yet.
 const PROXY: &str = "call_mcp_tool";
 /// How it names the one that shows the person a question with several answers.
@@ -74,6 +83,9 @@ struct Message {
 struct Prompt {
     fate: Fate,
     is_note: bool,
+    since: Instant,
+    /// The person has only gone on speaking, and nobody has said stop.
+    is_broken_off: bool,
 }
 
 /// What becomes of an answer.
@@ -82,7 +94,7 @@ enum Fate {
     Wanted,
     /// The person has said something else, and the work goes on after that.
     Replaced,
-    /// The person has stopped it.
+    /// The person has stopped it, or it took too many steps.
     Stopped,
 }
 
@@ -95,12 +107,16 @@ struct Call {
     /// What the person has read about it.
     doing: String,
     is_over: bool,
+    /// In which step it has begun.
+    step: usize,
 }
 
 struct Question {
     request: Value,
     yes: Value,
     no: Value,
+    /// What `act` was given.
+    act: Option<Value>,
 }
 
 pub(crate) struct Acp {
@@ -129,8 +145,21 @@ pub(crate) struct Acp {
     is_plain: bool,
     /// What it was told first, until something comes back.
     first: Vec<Message>,
+    /// Something has come back in this conversation, so it can speak.
+    has_answered: bool,
+    /// What to set yet, one after the other: Antigravity works on two at once, and one undoes the other.
+    settings: VecDeque<(&'static str, String)>,
+    /// So long a message waits for them.
+    sets_until: Option<Instant>,
 
     past: Past,
+    rest: Rest,
+    spent: Spent,
+    brake: Brake,
+    /// It says when it has asked its AI.
+    tells_requests: bool,
+    /// Its steps, counted. The next one begins with the first call after one is over.
+    step: usize,
     /// How long the conversation was with its first message, and how long it is now, in tokens.
     length: Option<(u64, u64)>,
     /// With what a conversation is opened.
@@ -140,6 +169,8 @@ pub(crate) struct Acp {
     spare: Option<Value>,
     /// The conversation is new, and the next message has to tell what was before.
     is_new: bool,
+    /// They have broken off what it was at, and may want it to go on with that. Then it still needs what it has seen.
+    is_in_the_middle: bool,
 
     /// Who talks: as the person has chosen it, and now.
     chosen: Talks,
@@ -150,6 +181,9 @@ pub(crate) struct Acp {
     asks_limits: Option<Once>,
     limits_at: Option<Instant>,
     plan: Vec<Window>,
+    /// What the plan is called, and how much of it was Eyeline, as it was told last.
+    plan_name: String,
+    share: Option<Share>,
 
     prompt: Option<Prompt>,
     /// Said, and not yet told to it.
@@ -159,8 +193,18 @@ pub(crate) struct Acp {
     ready: Vec<String>,
     calls: HashMap<String, Call>,
     questions: HashMap<String, Question>,
+    sight: Sight,
+    /// What they have ordered is done, and they have been told so. It only looks whether all is well.
+    is_settled: bool,
+    /// What it says then, as long as it could become `NOTHING`.
+    muttered: String,
     /// Which message it is speaking, and whether something has separated it from what is said next.
     speaking: Option<(Option<String>, bool)>,
+    /// They read what a step does that may be over by now.
+    shows_step: bool,
+    /// What it has told of its thoughts since its last step, and what they read of that.
+    thought: String,
+    thinks: String,
 
     /// It has asked before it used the mouse and keyboard, so they can wait for the end of a sentence.
     asks_first: bool,
@@ -168,6 +212,8 @@ pub(crate) struct Acp {
     acts_unasked: bool,
     /// The person may not have finished their sentence. The yes to what would touch the world waits in `waiting`.
     is_holding: bool,
+    /// They are silent and lack no word: what does no harm goes out all the same.
+    lets_harmless: bool,
     waiting: Vec<Question>,
 }
 
@@ -181,6 +227,11 @@ impl Acp {
         program: Option<Program>,
     ) -> Acp {
         let watches = Watches::new(queue.clone(), setup.eyeline.clone(), setup.folder.join("watch"));
+        // Of the others nobody has looked up whether what was read again is a part of what was read.
+        let counted = (agent.id == "antigravity").then_some("antigravity");
+        let mut briefing = Briefing::new(Memory::new(setup.memory.clone()));
+        // With such an AI each step costs the same, however small, so only a whole job is worth a note.
+        briefing.saves = agent.small.is_some();
         Acp {
             login: Login::new(queue.clone()),
             kept: program
@@ -192,7 +243,9 @@ impl Acp {
             places,
             agent,
             program,
-            briefing: Briefing::new(Memory::new(setup.memory.clone())),
+            briefing,
+            spent: Spent::new(&setup.memory, counted),
+            rest: Rest::new(&setup.folder),
             setup,
             child: None,
             asked: HashMap::new(),
@@ -204,18 +257,27 @@ impl Acp {
             instructions: None,
             is_plain: false,
             first: Vec::new(),
+            has_answered: false,
+            settings: VecDeque::new(),
+            sets_until: None,
             past: Past::default(),
+            brake: Brake::default(),
+            tells_requests: false,
+            step: 0,
             length: None,
             opens: Value::Null,
             prepares: false,
             spare: None,
             is_new: false,
+            is_in_the_middle: false,
             chosen: Talks::default(),
             talks: Talks::default(),
             saves: false,
             asks_limits: None,
             limits_at: None,
             plan: Vec::new(),
+            plan_name: String::new(),
+            share: None,
             prompt: None,
             next: Vec::new(),
             watches,
@@ -223,9 +285,16 @@ impl Acp {
             calls: HashMap::new(),
             questions: HashMap::new(),
             speaking: None,
+            shows_step: false,
+            thought: String::new(),
+            thinks: String::new(),
+            sight: Sight::default(),
+            is_settled: false,
+            muttered: String::new(),
             asks_first: false,
             acts_unasked: false,
             is_holding: false,
+            lets_harmless: false,
             waiting: Vec::new(),
         }
     }
@@ -258,7 +327,10 @@ impl Acp {
         }
         let mut folder = fs::create_dir_all(&self.setup.folder);
         if self.agent.asks_by_rules {
-            folder = folder.and_then(|()| agents::write_antigravity_rules(&self.setup.folder));
+            folder = folder
+                .and_then(|()| agents::write_antigravity_rules(&self.setup.folder, agents::helper().as_deref()))
+                // Tests have no home of their own.
+                .and_then(|()| if cfg!(test) { Ok(()) } else { agents::prepare_google_folder(&system::home()) });
             if !self.is_plain {
                 command.arg(agents::ANTIGRAVITY_AS);
             }
@@ -267,7 +339,7 @@ impl Acp {
             Ok(child) => self.child = Some(child),
             Err(why) => return self.think(Thought::Failed(format!("{name} could not be started. {why}"))),
         }
-        self.limit = Some(Instant::now() + START);
+        self.limit = Some(Instant::now() + STARTS_WITHIN);
         self.ask("initialize", hello(), Asked::Initialize);
     }
 
@@ -285,13 +357,29 @@ impl Acp {
     }
 
     fn tell(&mut self, said: String, picture: Option<String>) {
+        self.brake.heard();
+        self.rest.hears(picture.is_some());
         let mut text = if self.is_ready { self.briefing.words(&said) } else { said.clone() };
         text += &self.watches.list();
-        if self.withdraw(Fate::Replaced) {
+        let was_settled = std::mem::take(&mut self.is_settled);
+        if was_settled {
+            self.is_in_the_middle = false;
+            self.count_steps();
+            // The answer before is over for them.
+            self.past.ended();
+            self.briefing.ended(true, self.ready.is_empty() && self.watches.tasks().next().is_none());
+        }
+        if self.withdraw(Fate::Replaced) && !was_settled {
             text = format!("{SPOKE}\n\n{text}");
+            self.is_in_the_middle = true;
         }
         self.next.push(Message { said, text, picture });
         self.tell_next();
+    }
+
+    /// Eyeline knows this one well enough to spare it steps.
+    fn is_slow(&self) -> bool {
+        self.agent.long.is_some()
     }
 
     /// Tells it all that waits, when it can hear it.
@@ -299,10 +387,30 @@ impl Acp {
         if !self.is_ready || self.prompt.is_some() || (self.next.is_empty() && self.ready.is_empty()) {
             return;
         }
-        let messages = std::mem::take(&mut self.next);
-        // Whoever is to go on with something still needs what it has seen.
-        if !messages.is_empty() && !messages.iter().any(|message| message.text.starts_with(SPOKE)) {
+        let mut messages = std::mem::take(&mut self.next);
+        if !messages.is_empty() && !self.is_in_the_middle {
             self.change_over();
+        }
+        if self.sets_until.is_some() {
+            messages.append(&mut self.next);
+            self.next = messages;
+            return;
+        }
+        // Here each step takes the AI some seconds, and a picture almost one of them. Only now is it certain which conversation hears it.
+        if self.is_slow() {
+            for message in &mut messages {
+                let (seen, note) = self.sight.with_answers(&message.said, message.picture.as_deref());
+                message.picture = seen;
+                message.text += note;
+                message.text += &self.briefing.memory.fitting(words::theirs(&message.said)).unwrap_or_default();
+            }
+        }
+        // Once, however much they have said meanwhile.
+        if let Some(first) = messages.first_mut() {
+            first.text.insert_str(0, &(self.rest.before() + self.brake.before()));
+        } else if let Some(first) = self.ready.first_mut() {
+            first.insert_str(0, self.brake.before_news());
+            self.brake.lets_go();
         }
         let mut parts: Vec<_> = self.instructions.iter().map(|words| said(words)).collect();
         parts.extend(std::mem::take(&mut self.ready).iter().map(|words| said(words)));
@@ -316,19 +424,29 @@ impl Acp {
             }
             parts.push(said(&message.text));
         }
-        if self.instructions.is_some() && self.agent.asks_by_rules && !self.is_plain {
+        if !self.has_answered && self.agent.asks_by_rules && !self.is_plain {
             self.first = messages;
         }
         self.send_prompt(parts, false);
     }
 
     fn send_prompt(&mut self, parts: Vec<Value>, is_note: bool) {
-        self.prompt = Some(Prompt { fate: Fate::Wanted, is_note });
-        self.speaking = None;
+        self.prompt = Some(Prompt { fate: Fate::Wanted, is_note, since: Instant::now(), is_broken_off: false });
+        self.spent.model.clone_from(&self.talks.model);
+        self.spent.is_note = is_note;
+        let letters = parts.iter().map(|part| text(&part["text"]).len()).sum();
+        self.spent.adds(letters, parts.iter().filter(|part| part["type"] == "image").count());
+        self.spent.goes_out();
+        (self.speaking, self.shows_step) = (None, false);
+        self.thinks_anew();
         self.ask("session/prompt", json!({"sessionId": self.session, "prompt": parts}), Asked::Prompt);
     }
 
     fn answer(&mut self, id: &str, allow: bool) {
+        // The eye says yes by itself to whoever wants no questions.
+        if !self.briefing.works_alone {
+            self.brake.answered();
+        }
         if let Some(question) = self.questions.remove(id) {
             self.reply(question.request, if allow { question.yes } else { question.no });
         }
@@ -336,12 +454,15 @@ impl Acp {
 
     fn interrupt(&mut self) {
         self.briefing.rests = None;
-        self.is_holding = false;
-        self.next.clear();
+        (self.is_holding, self.lets_harmless) = (false, false);
+        let last = std::mem::take(&mut self.next).into_iter().filter_map(|message| message.picture).next_back();
+        last.into_iter().for_each(|picture| self.sight.is_held_back(picture));
         self.first.clear();
-        let is_theirs = self.works_for_them();
-        self.withdraw(Fate::Stopped);
-        if is_theirs {
+        let (is_theirs, is_no) = (self.works_for_them(), self.brake.interrupted());
+        self.is_in_the_middle = (self.withdraw(Fate::Stopped) || self.is_in_the_middle) && !self.is_settled;
+        // Also when nothing was left to withdraw.
+        self.rest.is_interrupted(&[]);
+        if is_theirs || is_no {
             self.past.cut();
         }
         self.think(Thought::Done);
@@ -356,13 +477,28 @@ impl Acp {
         }
         let Some(prompt) = &mut self.prompt else { return false };
         let before = std::mem::replace(&mut prompt.fate, fate);
-        let is_note = prompt.is_note;
+        let (is_note, was_read) = (prompt.is_note, prompt.since.elapsed() >= READ);
+        prompt.is_broken_off = !is_note && before == Fate::Wanted && fate == Fate::Replaced;
+        let is_broken_off = prompt.is_broken_off;
         if before != Fate::Wanted {
             return false;
         }
         self.send(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session}}));
-        self.limit = Some(Instant::now() + STOP);
-        for question in std::mem::take(&mut self.waiting) {
+        self.limit = Some(Instant::now() + HEARS_WITHIN);
+        if self.agent.keeps && was_read {
+            // It has read the message all the same, and reads it again with every step.
+            (self.instructions, self.is_new) = (None, false);
+        }
+        let waiting = std::mem::take(&mut self.waiting);
+        let acts: Vec<_> =
+            waiting.iter().filter_map(|question| question.act.as_ref()).map(|act| self.past.named(act)).collect();
+        // It was ready, and only waited for the end of what they are saying. Whoever says stop wants nothing of it.
+        if is_broken_off {
+            self.rest.keep(&acts);
+        } else {
+            self.rest.is_interrupted(&acts);
+        }
+        for question in waiting {
             self.reply(question.request, cancelled());
         }
         for (id, question) in std::mem::take(&mut self.questions) {
@@ -373,23 +509,44 @@ impl Acp {
     }
 
     fn hold(&mut self) {
-        let is_quiet = self.is_ready && self.prompt.is_none();
+        // What waits for a new conversation to be ready is as good as told.
+        let is_quiet = self.is_ready && self.next.is_empty() && (self.prompt.is_none() || self.is_settled);
         // While it saves, nothing goes out before the sentence is over: half a sentence costs as much as a whole one.
         let can_wait = is_quiet && self.asks_first && !self.acts_unasked && !self.saves;
         self.is_holding |= can_wait;
+        self.lets_harmless = false;
         self.think(Thought::Holds(can_wait));
     }
 
     fn release(&mut self) {
-        self.is_holding = false;
+        (self.is_holding, self.lets_harmless) = (false, false);
         for question in std::mem::take(&mut self.waiting) {
-            self.reply(question.request, question.yes);
+            self.carry_out(question);
         }
     }
 
     /// For what the person is not asked. It goes on at once, or when they have finished their sentence.
     fn go_on(&mut self, question: Question) {
-        if self.is_holding { self.waiting.push(question) } else { self.reply(question.request, question.yes) }
+        if !self.is_holding {
+            return self.carry_out(question);
+        }
+        self.waiting.push(question);
+        self.let_harmless();
+    }
+
+    /// They are silent and lack no word, so what does no harm need not wait. One after the other, as the AI has written them.
+    fn let_harmless(&mut self) {
+        let is_harmless = |question: &Question| question.act.as_ref().is_some_and(|act| does_no_harm(act, &self.past));
+        let count = if self.lets_harmless { self.waiting.iter().take_while(|one| is_harmless(one)).count() } else { 0 };
+        for question in self.waiting.drain(..count).collect::<Vec<_>>() {
+            self.carry_out(question);
+            self.think(Thought::WentOut);
+        }
+    }
+
+    fn carry_out(&mut self, question: Question) {
+        question.act.iter().for_each(|act| self.rest.goes_out(act));
+        self.reply(question.request, question.yes);
     }
 
     // To the program
@@ -416,21 +573,24 @@ impl Acp {
         match asked {
             Asked::Initialize => self.open_session(reply),
             Asked::Session => self.set_up(reply),
-            Asked::Setting(_) | Asked::Model => self.check_ready(),
+            Asked::Setting(_) | Asked::Model => self.set_next(),
             Asked::Anew => {
                 self.begun(reply);
                 (self.prepares, self.spare) = (false, Some(reply.clone()));
             }
             Asked::Close => self.tidy(),
             Asked::Prompt if self.is_mute(reply) => self.start_plain(),
-            Asked::Prompt => self.finish(text(&reply["stopReason"]) != "cancelled", None),
+            Asked::Prompt => {
+                self.spent.has_taken(tokens(&reply["usage"]));
+                self.finish(text(&reply["stopReason"]) != "cancelled", None);
+            }
         }
     }
 
     /// Antigravity answers nothing, and says that all is well, when the agent that Eyeline has written for it has a tool that it does
     /// not know. Its next version may call one of them something else.
     fn is_mute(&self, reply: &Value) -> bool {
-        !self.first.is_empty() && self.instructions.is_some() && self.is_wanted() && reply["usage"].is_null()
+        !self.first.is_empty() && !self.has_answered && self.is_wanted() && reply["usage"].is_null()
     }
 
     /// Asks it the same again, without that agent.
@@ -461,7 +621,7 @@ impl Acp {
         match asked {
             Asked::Initialize | Asked::Session => self.fail(format!("{name} could not be started. {why}")),
             Asked::Setting(why) => self.fail(why),
-            Asked::Model => self.check_ready(),
+            Asked::Model => self.set_next(),
             // Then this one goes on, and after the next answer it is asked again.
             Asked::Anew => self.prepares = false,
             Asked::Close => {}
@@ -482,6 +642,13 @@ impl Acp {
         if self.sees {
             environment.push(json!({"name": "EYELINE_SEES", "value": "1"}));
         }
+        if self.is_slow() {
+            environment.push(json!({"name": "EYELINE_TELLS", "value": "1"}));
+            environment.push(json!({"name": "EYELINE_READS", "value": "1"}));
+        }
+        environment.push(json!({"name": rest::VARIABLE, "value": self.rest.file()}));
+        // By its rules it asks before everything, so they can be heard before they have finished.
+        self.asks_first |= self.agent.asks_by_rules;
         let mut session = json!({
             "cwd": self.setup.folder,
             "mcpServers": [{"name": "eyeline", "command": self.setup.eyeline, "args": ["mcp"], "env": environment}],
@@ -510,6 +677,11 @@ impl Acp {
         instructions
     }
 
+    /// The AI has asked them something, or they were asked for it. The answer belongs to what it has seen in this conversation.
+    fn is_asking(&self) -> bool {
+        self.past.is_asking() || self.brake.is_asking()
+    }
+
     /// Whether nobody needs any more what was seen in this conversation.
     fn can_leave(&self) -> bool {
         self.prompt.is_none()
@@ -517,14 +689,16 @@ impl Acp {
             && self.questions.is_empty()
             && self.ready.is_empty()
             && self.watches.tasks().next().is_none()
-            && !self.past.is_asking()
+            && !self.is_asking()
+            && !self.rest.is_waiting()
     }
 
-    /// Asks for a new conversation when this one is long: every step reads all of it again. Nobody waits for it.
+    /// Asks for a new conversation when this one is long: every step reads all of it again. Nobody waits for it. That is done while it
+    /// still works, since between two orders of a busy talk there is no time, and one answer after the other is broken off.
     fn prepare(&mut self) {
         let Some(long) = self.agent.long else { return };
         let is_long = self.length.is_some_and(|(first, now)| now.saturating_sub(first) >= long);
-        if is_long && !self.prepares && self.spare.is_none() && self.can_leave() {
+        if is_long && !self.prepares && self.spare.is_none() {
             self.prepares = true;
             self.ask("session/new", self.opens.clone(), Asked::Anew);
         }
@@ -540,12 +714,17 @@ impl Acp {
         self.choose(&spare);
         let instructions = self.briefing.start_again(Hands::One);
         self.instructions = Some(as_message(&self.completed(instructions)));
+        // The new one has never seen what was to be done.
+        self.rest.forget();
         self.forget_conversation();
     }
 
     /// The next one knows only the words of it.
     fn forget_conversation(&mut self) {
-        (self.length, self.prepares, self.spare) = (None, false, None);
+        (self.length, self.prepares, self.spare, self.has_answered) = (None, false, None, false);
+        self.is_in_the_middle = false;
+        self.spent.begins_anew();
+        self.sight.is_forgotten();
         self.is_new = self.agent.long.is_some() && !self.past.is_empty();
     }
 
@@ -554,7 +733,9 @@ impl Acp {
         if self.agent.small.is_some() {
             let tier = &session["_meta"]["antigravity"]["tier"];
             self.think(Thought::Account(accounts::of_google(text(&tier["id"]), text(&tier["name"]))));
+            self.plan_name = text(&tier["name"]).trim().into();
             self.ask_limits();
+            self.tell_share();
         }
         // What the last time has left.
         self.tidy();
@@ -581,28 +762,30 @@ impl Acp {
         self.begun(session);
         let name = self.agent.name.clone();
         let model = self.setup.model.clone();
-        if !model.is_empty() && self.agent.model_flag.is_none() {
-            let why = format!("{name} does not offer the model {model} any more. Choose another one.");
+        if !model.is_empty() && self.agent.model_flag.is_none() && self.agent.small.is_none() {
+            let why = self.no_such_model(&model);
             self.set(session, "model", &model, why);
         }
         if let Some(mode) = self.agent.asking {
             let why = format!("{name} cannot be made to ask before it does something. Update {name}, then try again.");
             self.set(session, "mode", mode, why);
         }
-        if self.agent.small.is_some() {
-            let now = |what| match offers(session, what) {
-                Offers::Option { current, .. } => current,
-                _ => String::new(),
-            };
-            let current = now("model");
-            // What another model thinks nobody knows yet.
-            let effort = if model.is_empty() || model == current { now("thought_level") } else { String::new() };
-            self.talks = Talks { model: if model.is_empty() { current } else { model }, effort };
-            if self.chosen.model.is_empty() {
-                self.chosen = Talks { model: self.talks.model.clone(), effort: LITTLE.into() };
-            }
-            self.take_model();
-        }
+        let Some(small) = &self.agent.small else { return };
+        // It says nothing of models.
+        let Offers::Option { current, .. } = offers(session, "model") else { return };
+        let effort = match offers(session, "thought_level") {
+            Offers::Option { current, .. } => current,
+            _ => String::new(),
+        };
+        self.talks = Talks { model: current, effort };
+        // The large one of Google takes twice as long until it says or does something, and at times a quarter of a minute.
+        let model = if model.is_empty() { small.model.clone() } else { model };
+        self.chosen = Talks { model, effort: LITTLE.into() };
+        self.take_model();
+    }
+
+    fn no_such_model(&self, model: &str) -> String {
+        format!("{} does not offer the model {model} any more. Choose another one.", self.agent.name)
     }
 
     /// Lets the small model talk, or the chosen one again. Not in the middle of an answer.
@@ -615,11 +798,29 @@ impl Acp {
         }
         // Another model thinks as much as it did the last time.
         let model = (self.talks.model != wanted.model).then_some(("model", &wanted.model));
-        for (what, value) in model.into_iter().chain([("thought_level", &wanted.effort)]) {
-            let set = json!({"sessionId": self.session, "configId": what, "value": value});
-            self.ask("session/set_config_option", set, Asked::Model);
-        }
+        let all = model.into_iter().chain([("thought_level", &wanted.effort)]);
+        self.settings = all.map(|(what, value)| (what, value.clone())).collect();
         self.talks = wanted;
+        self.sets_until = Some(Instant::now() + SETS);
+        self.set_next();
+    }
+
+    /// The next setting when the one before is done, and after the last one what waits for them.
+    fn set_next(&mut self) {
+        let is_waiting = self.asked.values().any(|asked| matches!(asked, Asked::Setting(_) | Asked::Model));
+        if is_waiting && self.sets_until.is_some_and(|until| until > Instant::now()) {
+            return;
+        }
+        if let Some((what, value)) = self.settings.pop_front() {
+            let set = json!({"sessionId": self.session, "configId": what, "value": value});
+            // Of what they have chosen themselves they hear when it is gone.
+            let is_theirs = what == "model" && value == self.setup.model;
+            let asked = if is_theirs { Asked::Setting(self.no_such_model(&value)) } else { Asked::Model };
+            return self.ask("session/set_config_option", set, asked);
+        }
+        self.sets_until = None;
+        self.check_ready();
+        self.tell_next();
     }
 
     /// Asks its program how much of the plan is used, if that is some time ago.
@@ -637,6 +838,15 @@ impl Acp {
         };
         self.limits_at = Some(Instant::now());
         self.asks_limits = Once::start(command, Ends::All, LIMITS_TAKE, done).ok();
+    }
+
+    /// How much of the plan was Eyeline itself, if that is known and has changed.
+    fn tell_share(&mut self) {
+        let share = self.spent.share(&self.plan_name);
+        if self.share != share {
+            self.share = share;
+            self.think(Thought::Share(share));
+        }
     }
 
     /// In the two ways that programs offer it. One that offers neither goes on as it is.
@@ -671,6 +881,7 @@ impl Acp {
     fn told(&mut self, method: &str, params: &Value) {
         match method {
             "session/update" if params["sessionId"].as_str() == self.session.as_deref() => {
+                self.count(&params["update"]);
                 // What still comes from an answer that was interrupted is not for the person.
                 if self.is_wanted() {
                     self.follow(&params["update"]);
@@ -688,6 +899,20 @@ impl Acp {
         }
     }
 
+    /// After each request Antigravity says what the whole answer has taken until now, also when nobody wants that answer any more.
+    fn count(&mut self, update: &Value) {
+        let all = &update["_meta"]["antigravity"]["turnUsage"];
+        if update["sessionUpdate"] == "usage_update" && all.is_object() {
+            self.spent.asked();
+            self.spent.has_taken(tokens(all));
+            self.spent.is_back(update["used"].as_u64());
+            self.tells_requests = true;
+            if self.works_for_them() {
+                self.brake.step();
+            }
+        }
+    }
+
     /// What it does now is what they have asked for, and no note.
     fn works_for_them(&self) -> bool {
         self.is_wanted() && self.prompt.as_ref().is_some_and(|prompt| !prompt.is_note)
@@ -700,9 +925,29 @@ impl Acp {
 
     fn follow(&mut self, update: &Value) {
         match text(&update["sessionUpdate"]) {
+            "agent_thought_chunk" => {
+                if self.is_wanted() && !self.is_settled {
+                    if std::mem::take(&mut self.shows_step) {
+                        self.think(Thought::Doing(THINKING.into()));
+                    }
+                    self.thought += text(&update["content"]["text"]);
+                    let thinks = words::thought(&self.thought);
+                    if self.thinks != thinks {
+                        self.thinks.clone_from(&thinks);
+                        self.think(Thought::Doing(thinks));
+                    }
+                }
+            }
             "agent_message_chunk" => {
+                (self.shows_step, self.has_answered) = (false, true);
                 (self.instructions, self.is_new) = (None, false);
                 let Some(words) = update["content"]["text"].as_str().filter(|words| !words.is_empty()) else { return };
+                let words = &(std::mem::take(&mut self.muttered) + words);
+                if self.is_settled && NOTHING.starts_with(words.trim()) {
+                    self.muttered.clone_from(words);
+                    return;
+                }
+                self.is_settled = false;
                 let message = update["messageId"].as_str().map(str::to_owned);
                 let is_for_them = self.works_for_them();
                 if self.speaking.as_ref().is_some_and(|(last, is_apart)| *is_apart || *last != message) {
@@ -715,9 +960,10 @@ impl Acp {
                 if is_for_them {
                     self.past.say(words);
                 }
-                self.think(Thought::Saying(words.into()));
+                self.think(Thought::Saying(words.clone()));
             }
             "tool_call" | "tool_call_update" => {
+                self.has_answered = true;
                 (self.instructions, self.is_new) = (None, false);
                 if let Some((_, is_apart)) = &mut self.speaking {
                     *is_apart = true;
@@ -727,9 +973,33 @@ impl Acp {
             "usage_update" => {
                 if let Some(now) = update["used"].as_u64().filter(|now| *now > 0) {
                     self.length = Some((self.length.map_or(now, |(first, _)| first), now));
+                    self.prepare();
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The person hears at once that it is done, and not only when the AI has seen it and said so, which takes it seconds.
+    fn settle(&mut self, call: &Value) {
+        if self.eyeline(call) != Some("act") || call["status"] != "completed" {
+            return;
+        }
+        let closings = self.rest.closings(input(call));
+        // Antigravity makes one text of all parts of an answer.
+        let mut lines = list(&call["content"]).iter().flat_map(|part| text(&part["content"]["text"]).lines());
+        let Some(words) = lines.find_map(|line| words::told(line, &closings)) else { return };
+        if self.speaking.take().is_some() {
+            self.think(Thought::Saying(" ".into()));
+        }
+        self.past.say(&format!("{words} "));
+        self.think(Thought::Saying(words));
+        self.speaking = Some((None, true));
+        // Another call of the same step can still be at work.
+        if self.calls.values().all(|other| other.is_over || self.only_looks(&other.about)) {
+            self.is_settled = true;
+            self.sight.has_missed();
+            self.think(Thought::Settled);
         }
     }
 
@@ -756,11 +1026,16 @@ impl Acp {
     /// Adds what is new about a call, and says it when it changes what the person reads. Its name comes back.
     fn follow_call(&mut self, update: &Value) -> String {
         let id = text(&update["toolCallId"]).to_owned();
+        let is_new = !self.calls.contains_key(&id);
+        if is_new && self.calls.values().any(|call| call.is_over && call.step == self.step) {
+            self.step += 1;
+        }
         let call = self.calls.entry(id.clone()).or_insert_with(|| Call {
             about: json!({}),
             has_asked: false,
             doing: String::new(),
             is_over: false,
+            step: self.step,
         });
         for (name, value) in update.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null()) {
             call.about[name] = value.clone();
@@ -769,7 +1044,15 @@ impl Acp {
         let has_ended = is_over && !std::mem::replace(&mut call.is_over, is_over);
         if has_ended && self.works_for_them() {
             let about = self.calls[&id].about.clone();
+            self.spent.adds(list(&about["content"]).iter().map(|part| text(&part["content"]["text"]).len()).sum(), 0);
             self.remember(&about);
+            self.settle(&about);
+        }
+        if is_new && self.is_settled {
+            self.is_settled = self.only_looks(&self.calls[&id].about);
+            if !self.is_settled {
+                self.muttered.clear();
+            }
         }
         let call = &self.calls[&id];
         let doing = self.doing(&call.about);
@@ -786,13 +1069,53 @@ impl Acp {
             self.think(Thought::Background(self.watches.tasks().collect()));
         }
         let call = &self.calls[&id];
-        if call.doing != doing {
+        // It is over for them, so what it looks at now is not for them to read.
+        if call.doing != doing && !self.is_settled {
             self.think(Thought::Doing(doing.clone()));
+            self.shows_step = true;
+            self.thinks_anew();
             if let Some(call) = self.calls.get_mut(&id) {
                 call.doing = doing;
             }
         }
+        // Something slow can go on for as long as it likes, or nobody is told that it is over.
+        let goes_on = |call: &Call| !call.is_over && call.step == self.step;
+        if has_ended && !self.calls.values().any(goes_on) {
+            self.spent.goes_out();
+            // After each step it asks its AI, also when it does not say so.
+            if !self.tells_requests && self.works_for_them() {
+                self.brake.step();
+            }
+            // Whoever is speaking says what comes next by themselves.
+            if self.works_for_them() && !self.is_holding && self.brake.is_due(self.is_settled) {
+                self.stop_and_ask();
+            } else if !self.is_settled && std::mem::take(&mut self.shows_step) {
+                // Not every AI sends its thoughts, and then the last step stood there for as long as it thought.
+                self.think(Thought::Doing(THINKING.into()));
+            }
+        }
         id
+    }
+
+    fn thinks_anew(&mut self) {
+        self.thought.clear();
+        self.thinks.clear();
+    }
+
+    /// This one order takes too many steps. They are asked whether it shall go on, and the AI hears of that with their answer.
+    fn stop_and_ask(&mut self) {
+        self.withdraw(Fate::Stopped);
+        (self.is_settled, self.shows_step) = (false, false);
+        self.muttered.clear();
+        if self.speaking.take().is_some() {
+            self.past.say(" ");
+            self.think(Thought::Saying(" ".into()));
+        }
+        let question = self.brake.question();
+        self.past.say(&question);
+        self.past.ended();
+        self.think(Thought::Saying(question));
+        self.think(Thought::Done);
     }
 
     fn permission(&mut self, params: &Value, request: Value) {
@@ -801,12 +1124,20 @@ impl Acp {
             |kinds: [&str; 2]| kinds.iter().find_map(|kind| options.iter().find(|option| option["kind"] == *kind));
         let yes = option(["allow_once", "allow_always"]);
         // From an answer that was interrupted: it wants to do what nobody has said.
-        let (true, Some(yes)) = (self.is_wanted(), yes) else { return self.reply(request, cancelled()) };
+        let act = self.act_of(&params["toolCall"]);
+        let (true, Some(yes)) = (self.is_wanted(), yes) else {
+            // It has written it while they began to speak.
+            if self.prompt.as_ref().is_some_and(|prompt| prompt.is_broken_off) {
+                self.rest.keep(act.map(|act| self.past.named(&act)).as_slice());
+            }
+            return self.reply(request, cancelled());
+        };
         let is_for_good = yes["kind"] == "allow_always";
         let question = Question {
             request,
             yes: selected(yes),
             no: option(["reject_once", "reject_always"]).map_or_else(cancelled, selected),
+            act,
         };
 
         let id = self.follow_call(&params["toolCall"]);
@@ -841,11 +1172,14 @@ impl Acp {
 
     fn finish(&mut self, well: bool, problem: Option<String>) {
         let Some(prompt) = self.prompt.take() else { return };
+        self.spent.over(!well && problem.is_none());
+        self.tell_share();
         self.limit = None;
+        self.is_settled = false;
+        self.muttered.clear();
         self.take_model();
         self.ask_limits();
-        let steps = self.calls.values().map(|call| self.steps(&call.about)).sum();
-        self.briefing.did(steps);
+        self.count_steps();
         self.calls.clear();
         self.waiting.clear();
         for (id, _) in std::mem::take(&mut self.questions) {
@@ -866,16 +1200,28 @@ impl Acp {
             return self.think(Thought::Failed(problem));
         }
         (self.instructions, self.is_new) = (None, false);
+        self.is_in_the_middle &= prompt.is_note;
         self.first.clear();
         self.think(Thought::Done);
         if well {
             if !prompt.is_note {
                 self.past.ended();
+                // Not every one says how often it asks its AI.
+                self.brake.told();
             }
             self.prepare();
         }
-        self.briefing.rests = self.briefing.wants_note().then(|| Instant::now() + QUIET);
+        // Whoever was asked something is about to answer.
+        let is_time = self.briefing.wants_note() && !self.is_asking();
+        self.briefing.rests = is_time.then(|| Instant::now() + QUIET);
         self.tell_next();
+    }
+
+    /// Of all that it has done since the last time.
+    fn count_steps(&mut self) {
+        let steps = self.calls.values().map(|call| self.steps(&call.about)).sum();
+        self.briefing.did(steps);
+        self.calls.retain(|_, call| !call.is_over);
     }
 
     fn stop_task(&mut self, id: &str) -> Option<String> {
@@ -908,23 +1254,46 @@ impl Acp {
         names.filter_map(Value::as_str).filter_map(tool).find(is_ours)
     }
 
+    /// What `act` is given in this call. Not every program says that again when it asks.
+    fn act_of(&self, call: &Value) -> Option<Value> {
+        let known = self.calls.get(text(&call["toolCallId"])).map(|known| &known.about);
+        let act = |call: &Value| {
+            let input = input(call);
+            (self.eyeline(call) == Some("act") && input.is_object()).then(|| input.clone())
+        };
+        act(call).or_else(|| act(known?))
+    }
+
     /// Of Antigravity's own tools, those that neither touch nor show anything of the person's.
     fn is_harmless(&self, call: &Value) -> bool {
         if !self.agent.asks_by_rules {
             return false;
         }
         // It keeps what Eyeline's tools can do in files, and the pictures that they give it in this conversation, and reads there.
-        let its = system::home().join(".gemini/antigravity-cli");
-        let tools = its.join("mcp/eyeline");
-        let steps = self.session.as_ref().map(|id| its.join("brain").join(id).join(".system_generated/steps"));
-        let is_its = |path: &&str| {
+        let tools = agents::google_folder(&system::home()).join("antigravity-cli/mcp/eyeline");
+        let paths = paths(call);
+        let is_about_tools = !paths.is_empty() && paths.iter().all(|path| Path::new(path).parent() == Some(&tools));
+        call["name"] == "search_web" || call["kind"] == "read" && is_about_tools || self.is_picture(call)
+    }
+
+    /// One that Eyeline has given it in this conversation. Antigravity puts them into files, and the AI has to open them there.
+    fn is_picture(&self, call: &Value) -> bool {
+        let Some(id) = self.session.as_ref().filter(|_| self.agent.asks_by_rules) else { return false };
+        let its = agents::google_folder(&system::home()).join("antigravity-cli/brain").join(id);
+        let steps = its.join(".system_generated/steps");
+        let is_one = |path: &&str| {
             let path = Path::new(path);
-            let is_picture = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("media_"));
-            let step = path.parent().and_then(Path::parent);
-            path.parent() == Some(&tools) || is_picture && step.is_some() && step == steps.as_deref()
+            let is_named = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("media_"));
+            is_named && path.parent().and_then(Path::parent) == Some(&steps)
         };
         let paths = paths(call);
-        call["name"] == "search_web" || call["kind"] == "read" && !paths.is_empty() && paths.iter().all(is_its)
+        call["kind"] == "read" && !paths.is_empty() && paths.iter().all(is_one)
+    }
+
+    /// To see whether all is well. To search the web is work.
+    fn only_looks(&self, call: &Value) -> bool {
+        self.eyeline(call).is_some_and(|tool| LOOKS.contains(&tool))
+            || self.is_harmless(call) && call["name"] != "search_web"
     }
 
     /// Whether it has done, without a question, what it must never do without one.
@@ -966,10 +1335,11 @@ impl Acp {
 
     fn doing(&self, call: &Value) -> String {
         if let Some(tool) = self.eyeline(call) {
-            return words::eyeline(tool, input(call));
+            return words::with_summary(words::eyeline(tool, input(call)), input(call));
         }
         match kind(call) {
             "read" if self.is_note(call) => "Reading its notes",
+            "read" if self.is_picture(call) => "Looking at the screen",
             "edit" if self.is_note(call) => "Making a note",
             "read" => "Reading a file",
             "edit" => "Writing a file",
@@ -991,17 +1361,21 @@ impl Acp {
     /// For what needs a new start.
     fn end_with(&mut self, why: Thought) {
         self.child = None;
+        self.spent.is_cut_off();
         self.asked.clear();
         self.session = None;
         self.is_ready = false;
         self.limit = None;
         self.instructions = None;
+        self.settings.clear();
+        self.sets_until = None;
         self.first.clear();
         self.briefing.rests = None;
         if self.works_for_them() {
             self.past.unanswered();
         }
         self.forget_conversation();
+        self.rest.forget();
         self.prompt = None;
         self.next.clear();
         self.ready.clear();
@@ -1010,7 +1384,9 @@ impl Acp {
         self.speaking = None;
         self.asks_first = false;
         self.acts_unasked = false;
-        self.is_holding = false;
+        self.is_settled = false;
+        self.muttered.clear();
+        (self.is_holding, self.lets_harmless) = (false, false);
         self.waiting.clear();
         for (id, _) in std::mem::take(&mut self.questions) {
             self.think(Thought::AskedNoMore(id));
@@ -1028,6 +1404,10 @@ impl Drop for Acp {
         self.child = None;
         if let Some(kept) = &self.kept {
             kept.tidy(&[]);
+            // Tests have no home of their own.
+            if !cfg!(test) {
+                agents::forget_google_talks(&system::home());
+            }
         }
     }
 }
@@ -1039,16 +1419,20 @@ impl Adapter for Acp {
             Order::Tell { text, picture } => self.tell(text, picture),
             Order::Answer { id, allow } => self.answer(&id, allow),
             Order::Interrupt => self.interrupt(),
+            Order::Forget => self.rest.is_old(),
             Order::StopTask(id) => drop(self.stop_task(&id)),
             Order::Hold => self.hold(),
-            Order::Wait => self.is_holding |= self.is_ready,
+            Order::Wait => (self.is_holding, self.lets_harmless) = (self.is_holding || self.is_ready, false),
             Order::Release => self.release(),
+            Order::Harmless(on) => {
+                self.lets_harmless = on && self.is_holding;
+                self.let_harmless();
+            }
             Order::WorksAlone(alone) => self.briefing.works_alone = alone,
             Order::SignIn => self.sign_in(),
             Order::CancelSignIn => self.login.close(),
             Order::SavesUsage(saves) => {
-                let can = self.agent.small.is_some();
-                (self.saves, self.briefing.saves) = (can && saves, can && saves);
+                self.saves = self.agent.small.is_some() && saves;
                 self.take_model();
             }
         }
@@ -1113,7 +1497,7 @@ impl Adapter for Acp {
     }
 
     fn limit(&self) -> Option<Instant> {
-        self.limit
+        self.limit.into_iter().chain(self.sets_until).min()
     }
 
     fn rests(&self) -> Option<Instant> {
@@ -1128,6 +1512,13 @@ impl Adapter for Acp {
     }
 
     fn late(&mut self) {
+        if self.sets_until.is_some_and(|until| until <= Instant::now()) {
+            // It does not say that it has set them. Nobody waits longer for that: what is left goes out unasked, and then the message.
+            while self.sets_until.is_some() {
+                self.set_next();
+            }
+            return;
+        }
         let name = &self.agent.name;
         self.fail(format!("{name} does not answer. Try again."));
     }
@@ -1201,6 +1592,12 @@ fn as_message(instructions: &str) -> String {
 
 fn said(words: &str) -> Value {
     json!({"type": "text", "text": words})
+}
+
+/// Thinking is a part of what it has written.
+fn tokens(usage: &Value) -> Tokens {
+    let of = |name: &str| usage[name].as_u64();
+    Tokens { new: of("inputTokens"), cached: of("cachedReadTokens"), written: of("outputTokens") }
 }
 
 /// How the person's answer names a request.

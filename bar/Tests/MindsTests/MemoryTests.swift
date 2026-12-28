@@ -55,6 +55,57 @@ import Testing
         #expect(text.utf8.count < 8000)
     }
 
+    /// The same examples as in `app/mind/src/memory/tests.rs`.
+    @Test func aRowOfPlacesOnTheScreenIsNoNumberOfAnybody() {
+        for places in [
+            "Columns at x 100, 160, 220, 280, 340, 400, 460, 520, 580", "area [30, 55, 1220, 345]", "(404, 128), (441, 128), (477, 165)",
+            "100,160,220;128,165,202", "Window 1260 \u{d7} 649, 1254x784, 20 x 20", "0, 40, 80, 120",
+            "Click the cards at 2560, 1440; 3840, 2160",
+        ] {
+            #expect(!Memory.isPrivate(places), "\(places)")
+        }
+        for number in [
+            "0202, 555, 0143", "+555 1712, 345678", "4000 1234 5678 9010", "4000-1234-5678-9010", "555-1143, 555-1199",
+            "100, 160, 220, call 555 1143", "Account 1234, 5678 9012", "Account 12345678, 100, 200", "20 25 55 51 43",
+            "\u{9e6}\u{9e7}\u{9ed}, \u{9e7}\u{9e8}\u{9e9}, \u{9ea}\u{9eb}\u{9ec}", "100, 160, ann@example.com",
+            // As somebody says it, with a pause after each part.
+            "Kim's phone: 555, 171, 2345", "Call Kim, +555, 171, 234", "555, 171, 6789", "4000, 1234, 5678, 9010", "Card 2000, 1234, 1567, 2010",
+            "PIN 1, 2, 3, 4, 5, 6, 7", "The code of the locker: 12, 34, 56, 78", "Tax 123, 456, 789", "Amex 3712, 3456, 3895, 1006",
+        ] {
+            #expect(Memory.isPrivate(number), "\(number)")
+        }
+    }
+
+    /// The same examples as in `app/mind/src/memory/tests.rs`.
+    @Test func numbersAndAddressesStayHere() throws {
+        defer { remove() }
+        try write(
+            "Log time in Clockwork.md",
+            "# Log time in Clockwork\n\nFor: logging the time of a task. Last worked 2026-01-05 at 08:30.\n\n1. Open it.", age: 30)
+        for number in [
+            "- +555 010 0123", "Anna: 05550100123, home", "**0555-010-0123**", "\"0555 0100123\"", "tel:+5550100123", "(0555) 010.0123",
+            "\u{9e6}\u{9e7}\u{9ed}\u{9e7}\u{9e8}\u{9e9}\u{9ea}\u{9eb}\u{9ec}", "ann@example.com", "IBAN DE00 1000 0000 0123 4567 89",
+        ] {
+            try write(
+                "Phone numbers of the choir.md",
+                "# Phone numbers of the choir\n\nFor: ringing the singers, whenever somebody wants \"the number\" of one.\r\n\r\n\(number)", age: 60)
+            let told = text
+            #expect(told.contains("- Phone numbers of the choir.md: For: ringing"), "its name is no secret")
+            #expect(!told.contains(number), "\(number) goes out with a new conversation")
+            #expect(told.contains("1. Open it."), "a day and an hour are nothing private")
+        }
+    }
+
+    @Test func aLineWithANumberIsLeftOutOfWhatIsAlwaysTold() throws {
+        defer { remove() }
+        try write("Call the plumber.md", "On 0555 010 0123, before noon.\n\n1. Open Phone.")
+        try write(Memory.facts, "- Always at nine in the evening.\n- Bills go to ann@example.com.\n")
+        let text = self.text
+        #expect(text.contains("- Call the plumber.md\n") && text.contains("Always at nine in the evening."))
+        #expect(!text.contains("0123") && !text.contains("ann@"), "\(text.suffix(400))")
+        #expect(try !read("Index.md").contains("0123"))
+    }
+
     @Test func whatThePersonChangedByHandStays() throws {
         defer { remove() }
         try write("Water the plants.md", "  My own words, badly\tspaced \r\n\r\n", age: 60)

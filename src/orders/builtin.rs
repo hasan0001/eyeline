@@ -538,7 +538,7 @@ impl Reader<'_> {
         let rest = &self.words[*end..];
         if let Some(count) = begins(
             rest,
-            &["in a|another new? tab", "in the|my|a browser", "on the web", "on my|the|this computer|laptop|mac|pc"],
+            &["in a|another new? tab", "in|on the|my|a browser", "on the web", "on my|the|this computer|laptop|mac|pc"],
         ) {
             *end += count;
             return Some(None);
@@ -784,7 +784,7 @@ fn key(key: &str, held: &[&str], app: &str) -> Value {
 }
 
 /// The step that brings an app to the front, and what the eye and the AI are told.
-fn opens_app(app: &str) -> (Value, String, String) {
+pub fn opens_app(app: &str) -> (Value, String, String) {
     let step = json!({"type": "open_app", "app": app, "front": true});
     (step, format!("Opening {app}"), format!("opened the app {app}"))
 }

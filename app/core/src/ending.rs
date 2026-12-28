@@ -1,7 +1,7 @@
 //! How a sentence stands when the person pauses.
 
-use crate::risky::is_risky;
 use crate::words::{means_stop, words};
+use parts::risky::is_risky;
 
 /// How a sentence stands when the person pauses after these words. It goes by the words alone: the recogniser puts a full
 /// stop at every pause.
@@ -18,7 +18,7 @@ pub enum Ending {
 impl Ending {
     pub fn of(text: &str) -> Ending {
         let said = words(text);
-        let said: Vec<&str> = said.iter().map(String::as_str).collect();
+        let said = plain(&said);
         let Some(last) = said.last() else { return Ending::Open };
         let mark = text.trim_end().chars().last();
         if matches!(mark, Some(',' | '-' | '…'))
@@ -28,17 +28,69 @@ impl Ending {
         {
             return Ending::Hanging;
         }
-        let begins = said.iter().position(|word| !BEFORE.contains(word)).unwrap_or(said.len());
-        let command = &said[begins..];
-        let Some(first) = command.first() else { return Ending::Open };
+        let command = order_in(&said);
+        let Some(first) = command.first() else {
+            // "Can you", and then they think.
+            let is_polite = |asks: &&str| said.ends_with(&[asks, "you"]);
+            return if ["can", "could", "would", "will"].iter().any(is_polite) {
+                Ending::Hanging
+            } else {
+                Ending::Open
+            };
+        };
+        // "I need", "I want you".
+        if LEADS.iter().any(|lead| lead[0].starts_with('i') && lead.len() > command.len() && lead.starts_with(command))
+        {
+            return Ending::Hanging;
+        }
         // "Delete this" is worth a moment longer. The AI has it already, so nobody waits for that.
-        if DICTATES.contains(first) || (is_risky(&command.join(" ")) && !means_stop(text)) {
+        let is_text = DICTATES.contains(first) || *first == "create" && gives_words(command);
+        if is_text || (is_risky(&command.join(" ")) && !means_stop(text)) {
             return Ending::Open;
         }
-        let is_command = COMMANDS.contains(first) && (command.len() > 1 || ALONE.contains(first));
-        let is_question = QUESTIONS.contains(first) && command.len() > 2;
-        if is_command || is_question { Ending::Whole } else { Ending::Open }
+        // "Two are left. Click on them." The last part can be the order as well as the first.
+        let is_last_whole = || {
+            let last = text.split(['.', '!', '?']).rev().map(words).find(|part| !order_in(&plain(part)).is_empty());
+            needs_no_care(text) && last.is_some_and(|part| is_whole(order_in(&plain(&part))))
+        };
+        if is_whole(command) || is_last_whole() { Ending::Whole } else { Ending::Open }
     }
+}
+
+/// Nothing in it sends, buys or deletes anything, and nothing is typed for it word by word. Whoever has not finished yet loses nothing
+/// when something is done for such words.
+pub fn needs_no_care(text: &str) -> bool {
+    let said = words(text);
+    let said = plain(&said);
+    let order = order_in(&said);
+    !is_risky(&order.join(" ")) && !order.iter().any(|word| DICTATES.contains(word)) && !gives_words(order)
+}
+
+/// "Create a note that says milk", and they may think about what else it says.
+fn gives_words(order: &[&str]) -> bool {
+    order.iter().any(|word| ["says", "saying", "called", "named", "titled"].contains(word))
+}
+
+fn plain(said: &[String]) -> Vec<&str> {
+    said.iter().map(String::as_str).collect()
+}
+
+fn is_whole(command: &[&str]) -> bool {
+    let Some(first) = command.first() else { return false };
+    COMMANDS.contains(first) && (command.len() > 1 || ALONE.contains(first))
+        || QUESTIONS.contains(first) && command.len() > 2
+}
+
+/// Without what people say before a command: "All right, now I need you to open the mail."
+fn order_in<'a, 'b>(mut said: &'a [&'b str]) -> &'a [&'b str] {
+    while let [first, rest @ ..] = said {
+        said = match LEADS.iter().find(|lead| said.starts_with(lead)) {
+            Some(lead) => &said[lead.len()..],
+            None if BEFORE.contains(first) => rest,
+            None => break,
+        };
+    }
+    said
 }
 
 /// A number, or letters one by one: "seven", "K A".
@@ -68,18 +120,25 @@ const NUMBERS: &[&str] = &[
 #[rustfmt::skip]
 const BEFORE: &[&str] = &[
     "okay", "ok", "hey", "please", "eyeline", "claude", "codex", "now", "just", "um", "uh", "so", "and", "then", "can", "could",
-    "would", "will", "you", "alright", "well", "yes", "yeah", "let's",
+    "would", "will", "you", "alright", "well", "yes", "yeah", "let's", "no", "right", "great", "nice",
+];
+#[rustfmt::skip]
+const LEADS: &[&[&str]] = &[
+    &["all", "right"], &["got", "it"], &["i", "need", "you", "to"], &["i", "want", "you", "to"], &["i'd", "like", "you", "to"], &["i", "need", "to"],
+    &["i", "want", "to"], &["i'd", "like", "to"], &["go", "ahead", "and"], &["help", "me", "to"], &["help", "me"], &["try", "to"],
 ];
 #[rustfmt::skip]
 const COMMANDS: &[&str] = &[
     "open", "close", "click", "press", "tap", "hit", "scroll", "go", "switch", "show", "play", "pause", "send", "move", "copy", "paste",
     "undo", "redo", "select", "find", "search", "look", "start", "stop", "turn", "add", "mark", "put", "check", "post", "delete",
-    "zoom", "launch", "bring", "take", "set", "save", "archive", "flag", "reload", "refresh", "keep", "continue",
+    "zoom", "launch", "bring", "take", "set", "save", "archive", "flag", "reload", "refresh", "keep", "continue", "create", "solve",
+    "choose", "pick", "use", "download", "read", "run", "skip", "sort", "hide", "explain", "summarize", "view", "visit", "watch",
 ];
 #[rustfmt::skip]
 const ALONE: &[&str] = &["copy", "undo", "redo", "paste", "play", "pause", "stop", "continue", "save", "reload", "refresh"];
 /// What follows these can be of any length.
-const DICTATES: &[&str] = &["type", "write", "say", "tell", "answer", "reply", "dictate", "remember", "note"];
+const DICTATES: &[&str] =
+    &["type", "write", "say", "tell", "answer", "reply", "dictate", "remember", "note", "translate"];
 #[rustfmt::skip]
 const QUESTIONS: &[&str] = &[
     "what", "what's", "who", "who's", "where", "where's", "when", "why", "how", "how's", "which", "whose", "is", "are", "was", "were",

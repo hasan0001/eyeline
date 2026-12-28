@@ -6,7 +6,7 @@ import Testing
 
 private let environment = ProcessInfo.processInfo.environment
 
-@MainActor private final class NoEars: Ears {
+@MainActor final class NoEars: Ears {
     var onHeard: ((Heard) -> Void)?
     var onFlow: ((Flow) -> Void)?
     func open() async throws {}
@@ -14,7 +14,7 @@ private let environment = ProcessInfo.processInfo.environment
     func learn(_: String, wasForEyeline _: Bool) {}
 }
 
-@MainActor private final class NoVoice: Voice {
+@MainActor final class NoVoice: Voice {
     var onSilence: (() -> Void)?
     func say(_: String) { Task { onSilence?() } }
     func hush() {}
@@ -23,7 +23,7 @@ private let environment = ProcessInfo.processInfo.environment
 }
 
 /// Claude gets no picture of what else is on the screen. The list of what can be used is enough.
-@MainActor private final class NoScreen: Screen {
+@MainActor final class NoScreen: Screen {
     func warm() {}
     func now() async -> Sight { .same }
     func forget() {}

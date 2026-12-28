@@ -11,7 +11,8 @@ public enum Saving: String, Sendable, Codable {
 
     /// For the person to read, before they choose it.
     public static func meaning(for mind: String) -> String {
-        "Saving: a small model does it, and uses about \(mind == "Antigravity" ? "half as much" : "ten times less")."
+        // Google's small one does it anyway for whoever has chosen none.
+        "Saving: a small model does it, and \(mind == "Antigravity" ? "not before you have finished speaking" : "uses about ten times less")."
     }
 }
 
@@ -47,9 +48,19 @@ public struct Usage: Codable, Equatable, Sendable {
     private var saidSaves: [String]?
     /// The windows of which it has been said how full they are: their ends, and with a half, that they are half full.
     private var said: [Double] = []
+    /// When it has said last that Eyeline itself has used more than `much`.
+    private var saidMuch: Double?
+    /// By the name of the AI, with the day of which it is.
+    private var shares: [String: OfDay]?
+
+    private struct OfDay: Codable, Equatable, Sendable {
+        var day: String, today: Double, week: Double
+    }
 
     /// In percent. From `full` on it saves with every plan.
     static let half = 50.0, full = 75.0, nearlyFull = 90.0
+    /// More of a week than this Eyeline is not to use in seven days without a word about it.
+    static let much = 10.0
 
     public init() {}
 
@@ -78,15 +89,31 @@ public struct Usage: Codable, Equatable, Sendable {
         }
         guard let (window, until, mark) = marks.first(where: { !said.contains($0.2) }) else { return nil }
         said += [mark, until + 0.5]
-        let used = "Your \(mind) plan is \(Int(window.used)) percent used for \(window.hours == 168 ? "this week" : "these \(window.hours) hours"), until \(Self.spoken(until, now))."
+        let used = "Your \(mind) plan is \(Int(window.used.rounded())) percent used for \(window.hours == 168 ? "this week" : "these \(window.hours) hours"), until \(Self.spoken(until, now))."
         guard canSave else { return used }
         if saves(mind, saving, now: now) { return used + " I am saving usage already." }
         return saving == .never ? used + " If you let me save usage, in my menu under Usage, I use much less." : used
     }
 
+    /// Gives what is to be said when Eyeline itself has used much, once in seven days.
+    public mutating func learn(_ share: Share?, of mind: String, _ saving: Saving, canSave: Bool, now: Date = .now) -> String? {
+        shares = shares ?? [:]
+        shares![mind] = share.map { OfDay(day: Self.name(now), today: $0.today, week: $0.week) }
+        let time = now.timeIntervalSince1970
+        guard let share, share.week > Self.much, time - (saidMuch ?? 0) >= 7 * 86400 else { return nil }
+        saidMuch = time
+        let used = "In the last 7 days I have used about \(Int(share.week.rounded())) percent of a week of \(planName(mind))"
+        guard canSave else { return used + "." }
+        if saves(mind, saving, now: now) { return used + ", and I am saving usage already." }
+        return used + ", so if you want me to use less, choose Always save usage in my menu, under Usage."
+    }
+
+    private func planName(_ mind: String) -> String { accounts?[mind]?.name ?? "your \(mind) plan" }
+
     /// Gives what is to be said, once for each account for which Eyeline saves by itself. Nil: its program does not know the plan, so
     /// what was known of an older one is over.
     public mutating func learn(_ account: Account?, of mind: String, _ saving: Saving, canSave: Bool) -> String? {
+        if accounts?[mind] != account { shares?[mind] = nil }
         accounts = accounts ?? [:]
         accounts![mind] = account
         guard let account, account.isSmall, canSave, saving == .automatic, saidSaves?.contains(account.name) != true else { return nil }
@@ -111,15 +138,32 @@ public struct Usage: Codable, Equatable, Sendable {
     /// "Today: 81 orders, 30 of them without Claude".
     public func today(_ mind: String, now: Date = .now) -> String { Self.text("Today", [days[Self.name(now)] ?? Day()], mind) }
 
+    /// How full the week is, for whoever only looks at the menu.
+    public func glance(_ mind: String, now: Date = .now) -> String {
+        current(mind, now).first { $0.hours == 168 }.map { "\(Int($0.used.rounded())) % this week" } ?? ""
+    }
+
+    /// The week first: it is what runs out.
+    private func current(_ mind: String, _ now: Date) -> [Window] {
+        (plans[mind] ?? []).filter { ($0.until ?? .infinity) > now.timeIntervalSince1970 }.sorted { $0.hours > $1.hours }
+    }
+
     public func lines(_ mind: String, now: Date = .now) -> [String] {
-        let plan = (plans[mind] ?? []).filter { ($0.until ?? .infinity) > now.timeIntervalSince1970 }
-        let windows = plan.map { window in
+        let windows = current(mind, now).map { window in
             let until = window.until.map { ", until " + Self.spoken($0, now) } ?? ""
             return "\(window.hours == 168 ? "This week" : "These \(window.hours) hours"): \(Int(window.used.rounded())) % used\(until)"
         }
-        let all = [today(mind, now: now), Self.text("In 7 days", Self.week(now).compactMap { days[$0] }, mind)]
-        if windows.isEmpty { return all + ["\(mind) has not told how full your plan is"] }
-        return all + ["\(accounts?[mind]?.name ?? "Your \(mind) plan"), with everything that uses it:"] + windows
+        let name = planName(mind)
+        let plan = windows.isEmpty
+            ? ["\(mind) has not told how full your plan is"]
+            : ["\(name.prefix(1).uppercased())\(name.dropFirst()), with everything that uses it:"] + windows
+        var ours: [String] = []
+        if let share = shares?[mind], share.day == Self.name(now) {
+            ours = [("today", share.today), ("in 7 days", share.week)].map { when, percent in
+                "Only Eyeline, \(when): \(percent < 1 ? "less than 1" : "about \(Int(percent.rounded()))") % of a week"
+            }
+        }
+        return plan + ours + [today(mind, now: now), Self.text("In 7 days", Self.week(now).compactMap { days[$0] }, mind)]
     }
 
     private static func text(_ when: String, _ days: [Day], _ mind: String) -> String {

@@ -316,8 +316,7 @@ const BOLD: &[(&str, f64, f64)] = &[("Bold", 300.0, 300.0), ("Italic", 380.0, 30
 
 // The switch and the small window.
 
-/// This is what happened on the Mac on 25 December 2026: the camera was switched off behind the open window, which then waited
-/// for ever.
+/// This has happened: the camera was switched off behind the open window, which then waited for ever.
 #[test]
 fn choosing_it_twice_does_not_switch_the_camera_off_behind_the_window() {
     let mut desk = Desk::new(&["usb"]);
@@ -454,7 +453,7 @@ fn whoever_did_not_allow_the_camera_can_do_it_and_go_on() {
     assert_eq!(desk.intro().main, Main::Start { can: true });
 }
 
-/// A real webcam did this 58 times in a minute, on a hub that it shared with a mouse and a receiver.
+/// A webcam on a hub with too little power can come and go each second.
 #[test]
 fn a_camera_that_comes_and_goes_is_told() {
     let mut desk = Desk::new(&["obs"]);

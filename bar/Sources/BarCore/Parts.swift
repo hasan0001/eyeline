@@ -76,7 +76,8 @@ public enum Thought: Sendable, Equatable {
     case ready
     /// The next piece of its answer, in the middle of a word or not.
     case saying(String)
-    /// What it does now, for the person to read: "Clicking", "Searching the web".
+    /// What it does now, in the words in which every AI tells of it: "Clicking". After a line break comes how this AI calls it, see
+    /// `known` and `shown`. "Thinking" with such words is no step: it only says what it is thinking about.
     case doing(String)
     /// It wants to do something that needs the person's yes. It waits for `answer`.
     case asks(id: String, what: String)
@@ -88,6 +89,8 @@ public enum Thought: Sendable, Equatable {
     case account(Account?)
     /// How full the person's plan is, when their program tells it. Everything that uses the plan counts, not only the eye.
     case plan([Window])
+    /// How much of it was Eyeline itself. Nil where nobody knows it.
+    case share(Share?)
     /// The order is carried out and they have been told so. The AI may still have a last look by itself, until `done`. When it
     /// gets another message before that, nothing more comes of this answer.
     case settled
@@ -97,6 +100,15 @@ public enum Thought: Sendable, Equatable {
     case failed(String)
     /// It cannot go on because the person is signed out of it. `signIn` opens the page where they sign in.
     case signedOut
+    /// Something was done before `release`, see `letHarmlessOut`. What they say now goes on with that.
+    case wentOut
+
+    /// How every AI says that it is thinking.
+    public static let thinking = "Thinking"
+    /// Of what `doing` says, the words that are the same for every AI.
+    public static func known(_ doing: String) -> String { doing.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? doing }
+    /// Of what `doing` says, the words that the person reads.
+    public static func shown(_ doing: String) -> String { doing.split(separator: "\n", maxSplits: 1).last.map(String.init) ?? doing }
 }
 
 /// A time for which a plan holds, and how much of it is used.
@@ -109,6 +121,15 @@ public struct Window: Sendable, Equatable, Codable {
     public var until: Double?
 
     public init(hours: Int, used: Double, until: Double?) { (self.hours, self.used, self.until) = (hours, used, until) }
+}
+
+/// About how much of one week of the person's plan Eyeline itself has used, in percent, reckoned from its own tokens.
+public struct Share: Sendable, Equatable {
+    public var today: Double
+    /// Today and the six days before.
+    public var week: Double
+
+    public init(today: Double, week: Double) { (self.today, self.week) = (today, week) }
 }
 
 /// Something that goes on in the background while the AI talks and works on.
@@ -130,6 +151,8 @@ public struct Errand: Sendable, Equatable, Identifiable, Decodable {
     /// Stop what it does now, also what waits for `release`, and hold back no longer. Nothing more comes from that answer but
     /// `done`, at once. It stays ready.
     func interrupt()
+    /// They have said stop, and not only gone on with their sentence: nobody wants any more what was ready before that.
+    func forget()
     /// End this one in the background, and let everything else go on.
     func stopTask(_ id: String)
     func stop()
@@ -138,6 +161,9 @@ public struct Errand: Sendable, Equatable, Identifiable, Decodable {
     func hold() -> Bool
     /// The person has finished. What waits goes on at once.
     func release()
+    /// They have been silent for a moment, and their words lack nothing. While its hands wait, what does no harm and is easily taken back
+    /// goes out all the same: a page is opened, a link is pressed. False: they speak again. `letHandsWait` and `release` end it too.
+    func letHarmlessOut(_ on: Bool)
     /// The person wants no questions: the bar says yes to all of them.
     var worksAlone: Bool { get set }
     /// The small model is used instead of the chosen one. It counts from the next sentence on.
@@ -154,12 +180,14 @@ public struct Errand: Sendable, Equatable, Identifiable, Decodable {
 }
 
 extension Mind {
+    public func forget() {}
     public func stopTask(_: String) {}
     public func letHandsWait(_: Bool) {}
     public func signIn() async -> Bool { false }
     public func cancelSignIn() {}
     public func hold() -> Bool { false }
     public func release() {}
+    public func letHarmlessOut(_: Bool) {}
     public var worksAlone: Bool {
         get { false }
         set {}
@@ -299,13 +327,15 @@ public struct Order: Sendable, Equatable {
     public var steps: [String]
     /// "Opening Garden Plans", for the bar.
     public var doing: String
-    /// "opened the folder /Users/me/Garden Plans", for the AI.
+    /// "opened the folder /Users/me/Garden Plans", for the AI. Empty when nothing was left to do.
     public var done: String
     /// The words at the end that these steps do not deal with. They are for the AI.
     public var rest: String
+    /// Or for the engine again, as soon as these steps are done and it can see the next screen.
+    public var asksAgain: Bool
 
-    public init(steps: [String], doing: String, done: String, rest: String = "") {
-        (self.steps, self.doing, self.done, self.rest) = (steps, doing, done, rest)
+    public init(steps: [String], doing: String, done: String, rest: String = "", asksAgain: Bool = false) {
+        (self.steps, self.doing, self.done, self.rest, self.asksAgain) = (steps, doing, done, rest, asksAgain)
     }
 }
 
@@ -375,6 +405,8 @@ public enum Halt: Equatable, Sendable {
     /// Whether the engine knows what to do for these words. Does nothing yet. `isOver`: nothing more comes after them. Nil when
     /// nobody can say, which is never worth a wait.
     func order(_ text: String, isOver: Bool) async -> Known?
+    /// The first step of what they are still saying, if nothing that comes can change it. Does nothing yet.
+    func clearStep(of text: String) async -> Order?
     /// The AI has carried out the words that `order` was asked for last, said this at the end, and nobody has objected. Does not wait.
     func learn(_ text: String, reply: String)
     /// What `order` gave or what was learnt a moment ago was not what they wanted. `all`: everything learnt is forgotten. Does not wait.
@@ -385,6 +417,11 @@ public enum Halt: Equatable, Sendable {
     func halt(_ what: Halt)
     /// The person has said something new. A single task stays halted. False when it could not be done.
     func lift() async -> Bool
+    /// What the AI does for the sentence before ends at once, also in the middle of a long wait, and what comes next may move the hands.
+    /// The tasks in the background go on. It takes its turn among the halts and lifts. False when nobody can say whether they move again.
+    func breakOff() async -> Bool
+    /// The person has begun to speak to the bar, or still does. What only watches the screen for the AI ends with that. Does not wait.
+    func theySpeak()
 }
 
 extension Hands {
@@ -392,9 +429,15 @@ extension Hands {
     public var nameInFront: String? { front }
     public func handled(within: Duration) async -> [Handled]? { nil }
     public func order(_: String, isOver _: Bool) async -> Known? { nil }
+    public func clearStep(of _: String) async -> Order? { nil }
     public func learn(_: String, reply _: String) {}
     public func wrong(all _: Bool) {}
     public var hasLearnt: Bool { false }
     public func halt(_: Halt) {}
     public func lift() async -> Bool { true }
+    public func breakOff() async -> Bool {
+        halt(.talk)
+        return await lift()
+    }
+    public func theySpeak() {}
 }

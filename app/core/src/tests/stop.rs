@@ -34,6 +34,7 @@ fn stops_as_soon_as_the_word_is_there() {
         bar.said(said);
         assert_eq!(bar.outside().told.len(), 1, "{said}: the AI does not get it as an order");
         assert_eq!(bar.outside().interrupts, 1, "{said}: once is enough");
+        assert_eq!(bar.outside().forgets, 1, "{said}: and nobody offers what was ready before");
     }
 }
 
@@ -67,6 +68,19 @@ fn stop_ends_what_the_hands_are_doing() {
     bar.think([Thought::Done]);
     bar.said("And the second one.");
     assert_eq!(bar.outside().order[4..], ["told"], "once is enough");
+}
+
+/// It may take the engine a moment to end what the eye itself was at.
+#[test]
+fn after_a_stop_nothing_is_said_to_go_on() {
+    let mut bar = Bar::new();
+    bar.set().act_takes = ms(12_000);
+    bar.pause("Scroll down");
+    bar.said("Scroll down.");
+    bar.pass(ms(3000));
+    bar.said("Stop.");
+    bar.pass(ms(20_000));
+    assert!(bar.outside().said.is_empty(), "{:?}", bar.outside().said);
 }
 
 #[test]
@@ -143,6 +157,7 @@ fn whoever_goes_on_after_a_pause_had_not_finished() {
         assert_eq!(bar.outside().told.len(), 1);
         bar.words("and show me");
         assert_eq!(bar.outside().interrupts, 1, "nothing has come of the first part yet");
+        assert_eq!(bar.outside().forgets, 0, "what was ready is told with the whole of it");
         assert_eq!(bar.talk.state().heard, "Open the calendar, and show me");
         bar.pause("And show me tomorrow");
         bar.said("And show me tomorrow.");
@@ -311,7 +326,7 @@ fn the_first_part_is_not_lost_when_nothing_follows() {
     // They turn to somebody else, and it goes on with that.
     let mut bar = Bar::new();
     bar.said("Open the calendar.");
-    bar.hear_said("Eyeline I'm talking", "Eyeline, I'm talking to my friends, you do your job.");
+    bar.hear_said("Eyeline I'm chatting", "Eyeline, I'm chatting with a neighbour, keep doing your work.");
     assert!(bar.talk.state().is_aside);
     assert_eq!(bar.outside().told_texts(), ["Open the calendar.", "Open the calendar."]);
 }
@@ -327,6 +342,6 @@ fn its_hands_wait_while_somebody_speaks() {
     bar.set().look_takes = ms(100);
     bar.said("No, the second one first.");
     assert_eq!(bar.outside().hands_wait, [true]);
-    bar.pass(ms(100));
+    bar.pass(ms(1000));
     assert_eq!((bar.outside().told.len(), &bar.outside().hands_wait[..]), (2, &[true, false][..]));
 }

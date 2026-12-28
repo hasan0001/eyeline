@@ -44,6 +44,7 @@ pub fn start(tell: Tell<News>) -> Box<dyn FnMut(Act)> {
         }),
         Act::WorksAlone(on) => set(&play, &tell, |state| state.works_alone = on),
         Act::Save(saving) => set(&play, &tell, |state| state.saving = Some(saving)),
+        Act::Reckon => {}
         Act::Aside(on) => set(&play, &tell, |state| state.is_aside = on),
         Act::HearsAnybody(_) => {}
         Act::ForgetHabits => set(&play, &tell, |state| state.has_learnt = false),

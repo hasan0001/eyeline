@@ -201,9 +201,10 @@ import Testing
         #expect(bar.hands.did.isEmpty && bar.mind.told.isEmpty)
     }
 
-    @Test func aPasswordAppIsLeftToThePerson() async {
+    /// Also one that is called otherwise in their language.
+    @Test(arguments: ["com.1password.1password", "Passwörter"]) func aPasswordAppIsLeftToThePerson(front: String) async {
         let bar = await Bar()
-        bar.hands.front = "com.1password.1password"
+        bar.hands.front = front
         await bar.pause(after: "Copy that")
         #expect(bar.hands.did.isEmpty)
         await bar.hear(.said("Copy that."))
@@ -311,12 +312,93 @@ import Testing
 
     @Test func somebodyWhoLooksForWordsIsNotSentAgainAndAgain() async {
         let bar = await bar()
-        await bar.pause(after: "I want")
-        await bar.pause(after: "I want this mail")
-        await bar.pause(after: "I want this mail gone")
+        await bar.pause(after: "I see")
+        await bar.pause(after: "I see this mail")
+        await bar.pause(after: "I see this mail again")
         #expect(bar.mind.told.count == 2)
-        await bar.hear(.said("I want this mail gone."))
+        await bar.hear(.said("I see this mail again."))
         #expect(bar.mind.told.count == 3)
+    }
+
+    /// The words lack nothing, and they are silent. It is ready a second before the ear is sure that this was all.
+    @Test(arguments: [("What is this", true, false), ("The blue one", true, true), ("Delete the blue one", false, true), ("What is this and type hello", false, false)])
+    func whatDoesNoHarmWaitsOnlyForAMoment(said: String, goesOut: Bool, isOpen: Bool) async {
+        let bar = await bar()
+        (bar.talk.lacksNothing, bar.talk.couldBeAll) = (.milliseconds(isOpen ? 5000 : 200), .milliseconds(isOpen ? 200 : 5000))
+        await bar.pause(after: said)
+        #expect(bar.mind.told.count == 1 && bar.mind.letsHarmless.isEmpty, "not at once")
+        if goesOut { await bar.until { bar.mind.letsHarmless == [true] } } else { try? await Task.sleep(for: .milliseconds(400)) }
+        #expect(bar.mind.letsHarmless == (goesOut ? [true] : []))
+        bar.ears.onFlow?(.begins)
+        #expect(bar.mind.letsHarmless.last == false && bar.mind.interrupts == 0, "they speak again")
+    }
+
+    @Test(arguments: [true, false]) func whatWasDoneInAPauseStaysAndTheRestIsTold(goesOn: Bool) async {
+        let bar = await bar()
+        bar.talk.speaksFor = .zero
+        await bar.pause(after: "What is this")
+        bar.think(.doing("Clicking"), .wentOut, .saying("A garden. "))
+        #expect(bar.voice.said.isEmpty, "nothing is said into their pause")
+        if goesOn {
+            bar.ears.onFlow?(.begins)
+            await bar.hear(.words("What is this and who made it"))
+            #expect(bar.mind.handsWait == [true] && bar.mind.releases == 0, "its next step waits for them")
+        }
+        await bar.hear(.said(goesOn ? "What is this and who made it?" : "What is this?"))
+        await bar.until { goesOn ? bar.mind.handsWait == [true, false] : bar.mind.releases == 1 }
+        #expect(bar.mind.interrupts == 0 && bar.mind.told.count == (goesOn ? 2 : 1))
+        #expect(!goesOn || bar.mind.told[1].text.hasPrefix("What is this and who made it?\n(You had “What is this” of this already"))
+    }
+
+    /// The ear was too quick, and they go on. The first step is done already, so nothing begins anew.
+    @Test func whatWasDoneInAPauseStaysWhenTheyGoOnAfterTheEnd() async {
+        let bar = await bar()
+        await bar.pause(after: "What is this")
+        bar.think(.wentOut)
+        await bar.hear(.said("What is this?"))
+        await bar.hear(.words("and who made it"))
+        #expect(bar.mind.interrupts == 0 && bar.mind.handsWait.last == true)
+        await bar.hear(.said("And who made it?"))
+        #expect(bar.mind.told.map(\.text) == ["What is this", "And who made it?"])
+    }
+
+    /// The ear had heard another word for a moment.
+    @Test func nobodyHearsTwiceWhatWasBegunInAPause() async {
+        let bar = await bar()
+        await bar.pause(after: "What is this")
+        bar.think(.wentOut)
+        await bar.hear(.words("What is this and"))
+        await bar.hear(.said("What is this?"))
+        #expect(bar.mind.interrupts == 0 && bar.mind.told.count == 1)
+    }
+
+    @Test func itBeginsInAPauseAsSoonAsTheAnswerBeforeHasEnded() async {
+        let bar = await bar()
+        await bar.hear(.said("Where do I put it?"))
+        bar.think(.saying("Which one do you mean? "))
+        bar.voice.onSilence?()
+        await bar.pause(after: "I mean the blue one")
+        #expect(bar.mind.told.count == 1, "it is busy")
+        bar.think(.done)
+        await bar.rest()
+        #expect(bar.mind.told.map(\.text) == ["Where do I put it?", "I mean the blue one"] && bar.mind.isHolding)
+        await bar.hear(.said("I mean the blue one."))
+        #expect(bar.mind.told.count == 2 && !bar.mind.isHolding)
+    }
+
+    /// They answer while the voice still asks.
+    @Test func itBeginsWhileTheVoiceIsSilentForThem() async {
+        let bar = await bar()
+        await bar.hear(.said("Where do I put it?"))
+        bar.think(.saying("Which one do you mean? There are two of them. "), .done)
+        await bar.hear(.words("I mean the blue one"))
+        #expect(bar.voice.isPaused)
+        await bar.pause(after: "I mean the blue one")
+        #expect(bar.mind.told.count == 2)
+        await bar.hear(.said("I mean the blue one."))
+        #expect(bar.voice.isPaused, "the new answer takes the place of the old one")
+        bar.think(.saying("On the shelf. "))
+        #expect(bar.voice.hushes == 1 && bar.voice.said.last == "On the shelf.")
     }
 
     @Test func closingTheMicrophoneTakesItBack() async {
@@ -515,6 +597,8 @@ private struct Seeded: RandomNumberGenerator {
         // Heard once more, it can be another word.
         if Int.random(in: 0..<4, using: &chance) == 0 { said[said.count - 1] = "gently" }
         meant.insert(said.joined(separator: " "))
+        // The AI may have it without the "please" behind it.
+        if said.count > 1, said.last == "please" { meant.insert(said.dropLast().joined(separator: " ")) }
         ears.onHeard?(.said(said.joined(separator: " ").capitalized + "."))
         await settle()
     }

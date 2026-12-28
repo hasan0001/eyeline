@@ -1,5 +1,5 @@
 use crate::pace::Pace;
-use eye_core::ending::Ending;
+use eye_core::ending::{Ending, needs_no_care};
 
 /// Follows one person speaking, by how loud it is and by the words so far, and decides when they have finished. A turn can
 /// have pauses in it. Time is counted in seconds of sound.
@@ -104,15 +104,19 @@ impl Turn {
     pub fn hear(&mut self, loudness: f32, seconds: f64, is_other: bool) -> Step {
         let is_loud = !is_other && self.is_loud(loudness);
         self.floor = (self.floor + 3.0 * seconds as f32).min(loudness.max(-75.0));
+        // After the last word a single loud piece is a key, a chair or a breath, and the silence goes on under it.
+        let click = if self.loud_for <= CLICK && self.state != State::Speaking { self.loud_for } else { 0.0 };
         self.loud_for = if is_loud { self.loud_for + seconds } else { 0.0 };
-        if self.quiet_for > 0.0 {
+        if !is_loud {
+            self.quiet_for += click + seconds;
             self.last_quiet = self.quiet_for;
+        } else if self.state == State::Speaking || self.loud_for > CLICK {
+            self.quiet_for = 0.0;
         }
-        self.quiet_for = if is_loud { 0.0 } else { self.quiet_for + seconds };
         self.same_words += seconds;
 
         if self.state == State::Idle {
-            if self.loud_for <= 0.07 {
+            if self.loud_for <= CLICK {
                 return Step::Quiet;
             }
             if let Some(quiet) = self.quiet_before.map(|before| before + self.last_quiet).filter(|quiet| *quiet < SOON)
@@ -136,16 +140,20 @@ impl Turn {
             self.is_settled = false;
             return Step::Breath;
         }
-        if self.loud_for > 0.07 {
+        if self.loud_for > CLICK {
             self.state = State::Speaking;
             self.pace.goes_on_after(self.last_quiet);
             return Step::Resume;
+        }
+        // The next piece tells whether they go on.
+        if is_loud {
+            return Step::Quiet;
         }
         // The words can take longer than anybody wants to wait.
         if !self.is_settled && self.quiet_for <= 0.99 {
             return Step::Quiet;
         }
-        if self.quiet_for > self.pace.patience(patience(&self.words)) - 0.01 {
+        if self.quiet_for > self.pace.patience(patience(&self.words), most(&self.words)) - 0.01 {
             return Step::Over;
         }
         if self.state != State::Still || self.quiet_for <= 0.24 {
@@ -155,6 +163,9 @@ impl Turn {
         Step::Pause
     }
 }
+
+/// Nobody says anything in so few seconds.
+const CLICK: f64 = 0.07;
 
 /// Whoever speaks again after so many seconds has begun something new.
 const SOON: f64 = 2.5;
@@ -172,6 +183,12 @@ fn patience(words: &str) -> f64 {
         Ending::Open => 1.2,
         Ending::Hanging => 2.2,
     }
+}
+
+/// So many times as long at most for somebody who pauses long. Nothing goes wrong for half a sentence that could be all: what they say
+/// then still belongs to it. But not where something could be sent, deleted or typed for it.
+fn most(words: &str) -> f64 {
+    if !words.is_empty() && Ending::of(words) == Ending::Open && needs_no_care(words) { 1.35 } else { 1.7 }
 }
 
 #[cfg(test)]
@@ -252,6 +269,35 @@ mod tests {
         }
     }
 
+    /// A key, a chair or a breath after the last word: one piece that is loud, and nobody goes on.
+    #[test]
+    fn a_click_after_the_last_word_does_not_make_them_wait_again() {
+        for (words, patience) in [("Open the second clip.", 0.6), ("The second one", 1.2)] {
+            for click in [0.2, 0.4, 0.5] {
+                let mut person = Person::default();
+                person.hear(-60.0, 1.0);
+                person.speak(words, 1.0);
+                let end = person.now;
+                person.steps.clear();
+                person.hear(-60.0, click);
+                person.hear(-20.0, 0.05);
+                person.hear(-60.0, 3.0);
+                let waited = person.waited(end);
+                assert!(is_near(waited, patience, 0.06), "{words} with a click after {click}: {waited}");
+                assert_eq!(person.steps(), [Step::Breath, Step::Pause, Step::Over]);
+            }
+        }
+    }
+
+    #[test]
+    fn whoever_goes_on_in_the_last_moment_is_not_cut_off() {
+        let mut person = Person::default();
+        person.speak("Open the second clip.", 1.0);
+        person.hear(-60.0, 0.55);
+        person.speak("Open the second clip and close it.", 0.1);
+        assert_eq!(person.steps(), [Step::Begin, Step::Breath, Step::Pause, Step::Resume]);
+    }
+
     #[test]
     fn a_pause_to_think_does_not_end_the_turn() {
         let mut person = Person::default();
@@ -279,6 +325,31 @@ mod tests {
         let end = person.now;
         person.hear(-60.0, 3.0);
         assert!(is_near(person.waited(end), 1.02, 0.06), "{}", person.waited(end));
+    }
+
+    /// Somebody who thinks while they speak. Each sentence waited two seconds then, also one for which nothing could go wrong.
+    #[test]
+    fn whoever_pauses_long_waits_only_where_it_matters() {
+        for (words, patience) in [
+            ("I need you to open the garden page.", 1.02),
+            ("The second garden is nicer.", 1.62),
+            ("The second one, and delete the others.", 2.04),
+            ("Delete the album.", 2.04),
+            ("I want to see the", 2.2),
+        ] {
+            let mut person = Person::default();
+            for _ in 0..8 {
+                person.speak("Take the", 1.0);
+                person.hear(-60.0, 2.0);
+            }
+            person.speak("Take the first garden.", 1.0);
+            person.hear(-60.0, 4.0);
+            person.steps.clear();
+            person.speak(words, 1.0);
+            let end = person.now;
+            person.hear(-60.0, 4.0);
+            assert!(is_near(person.waited(end), patience, 0.06), "{words}: {}", person.waited(end));
+        }
     }
 
     #[test]

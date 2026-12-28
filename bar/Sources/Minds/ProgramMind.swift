@@ -31,6 +31,8 @@ import Foundation
     private var isReady = false
     /// It was told something, and has not finished its answer.
     private var isAnswering = false
+    /// What they have ordered is done, and they have been told so. Of that answer nothing more counts once they say something new.
+    private var isSettled = false
     /// What each `hold` was for whose answer has not come. The answers come in the same order.
     private var asked: [Asked] = []
     /// What it said the last time when it was asked whether its hands can wait.
@@ -39,6 +41,8 @@ import Foundation
     private var early: [Message] = []
     /// The person may not have finished their sentence.
     private var isHolding = false
+    /// It has done something before the end of that sentence.
+    private var hasActed = false
     /// Waits for the end of the page on which they sign in.
     private var page: CheckedContinuation<Bool, Never>?
 
@@ -90,10 +94,14 @@ import Foundation
     public func tell(_ message: Message) {
         // Its hands might not wait, and the sentence may go on.
         if isHolding, !canWait || asked.contains(.hold) { return early.append(message) }
-        isAnswering = true
+        let wasSettled = isSettled
+        (isAnswering, isSettled) = (true, false)
         var words = ["text": message.text]
         words["picture"] = message.picture?.base64EncodedString()
         order(["tell": words])
+        // The end of the answer before could still be on its way, until it has heard this. Of the new one nothing comes that soon, and
+        // while it answers, its hands never wait for that question.
+        if wasSettled { ask(.fence) }
     }
 
     public func answer(id: String, allow: Bool) { order(["answer": ["id": id, "allow": allow] as [String: Any]]) }
@@ -101,7 +109,7 @@ import Foundation
     /// What is still on its way from the old answer must not be taken for the next one. So it is asked something to which it
     /// always answers, and until then nothing counts.
     public func interrupt() {
-        (early, isHolding, isAnswering) = ([], false, false)
+        (early, isHolding, hasActed, isAnswering, isSettled) = ([], false, false, false, false)
         if child != nil {
             order("interrupt")
             ask(.fence)
@@ -109,6 +117,8 @@ import Foundation
         }
         think(.done)
     }
+
+    public func forget() { order("forget") }
 
     public func stopTask(_ id: String) { order(["stop_task": id]) }
 
@@ -136,7 +146,7 @@ import Foundation
     /// back what it is told until `release`: nothing is ever done before the end of the sentence.
     public func hold() -> Bool {
         // Half a sentence costs as much as a whole one.
-        guard isReady, !isAnswering, asked.isEmpty, !savesUsage else { return false }
+        guard isReady, !isAnswering || isSettled, asked.isEmpty, !savesUsage else { return false }
         ask(.hold)
         guard canWait else {
             order("release")
@@ -148,15 +158,24 @@ import Foundation
 
     public func release() {
         guard isHolding else { return }
-        isHolding = false
+        (isHolding, hasActed) = (false, false)
         order("release")
         tellEarly()
+    }
+
+    public func letHarmlessOut(_ on: Bool) { if isHolding { order(["harmless": on]) } }
+
+    /// The person speaks while it works. A sentence that it was told early has its own `release`, unless something was done for it: then it
+    /// is at work.
+    public func letHandsWait(_ on: Bool) {
+        if hasActed { (isHolding, hasActed) = (false, false) }
+        if on { order("wait") } else if !isHolding { order("release") }
     }
 
     public func stop() {
         child?.stop()
         child = nil
-        (isReady, isAnswering, isHolding, canWait) = (false, false, false, false)
+        (isReady, isAnswering, isSettled, isHolding, hasActed, canWait) = (false, false, false, false, false, false)
         (asked, early) = ([], [])
         close(false)
     }
@@ -199,6 +218,9 @@ import Foundation
                 return Window(hours: hours, used: used, until: one["until"] as? Double)
             }
             think(.plan(windows))
+        case "share":
+            let share = more as? [String: Double]
+            think(.share(share.flatMap { share in share["today"].flatMap { today in share["week"].map { Share(today: today, week: $0) } } }))
         case "asked_no_more": think(.askedNoMore(id: text))
         case "failed":
             fall(.failed(text))
@@ -207,22 +229,30 @@ import Foundation
         case "signed_out": fall(.signedOut)
         case "signed_in": close(more as? Bool ?? false)
         case _ where asked.contains(.fence): break
-        case "saying": think(.saying(text))
+        case "saying":
+            isSettled = false
+            think(.saying(text))
+        case "settled":
+            isSettled = true
+            think(.settled)
         case "doing": think(.doing(text))
+        case "went_out":
+            hasActed = isHolding
+            think(.wentOut)
         case "asks":
             let question = more as? [String: Any]
             guard let id = question?["id"] as? String, let what = question?["what"] as? String else { return }
             think(.asks(id: id, what: what))
         case "done":
-            isAnswering = false
+            (isAnswering, isSettled) = (false, false)
             think(.done)
         default: break
         }
     }
 
-    /// It goes on running, and `start` lets it try again.
+    /// It goes on running, and `start` lets it try again. That its hands wait ends only with `release`.
     private func fall(_ why: Thought) {
-        (isReady, isAnswering, isHolding, canWait, early) = (false, false, false, false, [])
+        (isReady, isAnswering, isSettled, canWait, early) = (false, false, false, false, [])
         think(why)
     }
 

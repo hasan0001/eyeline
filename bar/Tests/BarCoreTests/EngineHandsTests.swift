@@ -103,6 +103,29 @@ private final class FakeEngine: URLProtocol, @unchecked Sendable {
         #expect(await hands.lift() && ContinuousClock.now - start < .milliseconds(150), "no engine, so nothing is stopped")
     }
 
+    /// Right after one another, and what the bar does itself comes only behind them.
+    @Test func whatEndsTheOldWorkArrivesBeforeTheNew() async {
+        FakeEngine.reply = (200, #"{"ok":true}"#)
+        async let isFree = hands.breakOff()
+        async let outcome = hands.act(.scroll(3), in: nil)
+        let done = await (isFree, outcome)
+        #expect(done.0 && done.1 == .done(byMouse: false))
+        #expect(paths == ["/halt", "/halt", "/act"])
+        #expect(FakeEngine.asked.prefix(2).map { NSDictionary(dictionary: $0.1) } == [["task": ""], ["task": "", "off": true]])
+        #expect(FakeEngine.asked.allSatisfy { $0.0.value(forHTTPHeaderField: "X-Eyeline-Session") == "bar" })
+        FakeEngine.reply = nil
+        let start = ContinuousClock.now
+        #expect(await hands.breakOff() && ContinuousClock.now - start < .milliseconds(150), "no engine, so nothing goes on")
+    }
+
+    @Test func tellsThatTheySpeak() async {
+        FakeEngine.reply = (200, #"{"ok":true}"#)
+        hands.theySpeak()
+        for _ in 0..<100 where FakeEngine.asked.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(paths == ["/changes/end"] && FakeEngine.asked[0].0.httpMethod == "POST" && FakeEngine.asked[0].1.isEmpty)
+        #expect(FakeEngine.asked[0].0.value(forHTTPHeaderField: "Authorization") == "Bearer t")
+    }
+
     @Test func asksForOneThingAtATime() async {
         FakeEngine.reply = (200, #"{"ok":true,"did":[{"by":"background","result":"done"}]}"#)
         #expect(await hands.act(.click(Thing(id: 17, role: "button", label: "Archive")), in: "com.apple.mail") == .done(byMouse: false))
@@ -165,7 +188,7 @@ private final class FakeEngine: URLProtocol, @unchecked Sendable {
         #expect(await hands.order("Open the ads and tell me what is new", isOver: true) == Known(order: order, hint: "(Look at the dates.)"))
         let (request, sent) = FakeEngine.asked[0]
         #expect(request.httpMethod == "POST" && request.url?.path == "/order" && request.value(forHTTPHeaderField: "Authorization") == "Bearer t")
-        #expect(Set(sent.keys) == ["text", "front", "is_over"] && sent["text"] as? String == "Open the ads and tell me what is new" && sent["is_over"] as? Bool == true)
+        #expect(Set(sent.keys) == ["text", "front", "is_over", "presses"] && sent["text"] as? String == "Open the ads and tell me what is new" && sent["is_over"] as? Bool == true)
         #expect(sent["front"] as? String == hands.front)
 
         FakeEngine.reply = (200, #"{"more":true}"#)
@@ -175,6 +198,9 @@ private final class FakeEngine: URLProtocol, @unchecked Sendable {
         // Half of the steps would be another order.
         FakeEngine.reply = (200, #"{"id":7,"steps":[{"type":"open","path":"/a"},"click"],"doing":"","done":"","rest":""}"#)
         #expect(await hands.order("Open it", isOver: true) == Known())
+        // What was pressed in the pause was right, and nobody has to read that.
+        FakeEngine.reply = (200, #"{"id":8,"steps":[{"type":"wait","ms":1}],"doing":"Done","done":"nothing more","rest":""}"#)
+        #expect(await hands.order("the ads", isOver: true) == Known(order: Order(steps: [#"{"ms":1,"type":"wait"}"#], doing: "", done: "")))
         FakeEngine.reply = (500, #"{"error":"no"}"#)
         #expect(await hands.order("Open it", isOver: true) == nil)
         let start = ContinuousClock.now

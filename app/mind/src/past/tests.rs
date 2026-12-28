@@ -56,6 +56,27 @@ fn knows_by_its_name_what_was_pressed_by_its_number() {
     );
 }
 
+/// Else the connector does not know that 17 is the button that sends, and presses it from a rest.
+#[test]
+fn an_act_that_is_kept_has_the_name_beside_each_number() {
+    let mut past = Past::default();
+    let long = "a".repeat(50);
+    past.hear(&format!(
+        "Go on{CONTROLS} in the app in front, by the number: 17 button \"Send\" | 5 button \"{long}\".)"
+    ));
+    let click = |more: Value| {
+        let mut click = json!({"type": "click"});
+        click.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"app": "Chat", "actions": [click]})
+    };
+    let named = |more: Value| past.named(&click(more))["actions"][0]["name"].as_str().map(String::from);
+    assert_eq!(named(json!({"element": 17})).as_deref(), Some("Send"));
+    assert_eq!(named(json!({"element": 17, "name": "Next"})).as_deref(), Some("Next"));
+    for without in [json!({"element": 18}), json!({"x": 1, "y": 2}), json!({"element": 5})] {
+        assert_eq!(past.named(&click(without.clone())), click(without), "nobody knows its name, or how it goes on");
+    }
+}
+
 #[test]
 fn knows_also_the_buttons_of_the_app_that_they_named() {
     let front = format!("{CONTROLS} in the app in front, app \"Mail\", by the number: 1 button \"Back\".)");
@@ -151,4 +172,32 @@ fn remembers_that_the_engine_has_stopped_it() {
     past.did("act", &json!({"app": "Chat", "actions": [{"type": "type", "x": 5, "y": 6, "text": "Kim"}]}));
     past.read("STOPPED after step 1 of 1: something red appeared.");
     assert!(past.text().contains("[type \"Kim\" in Chat]  [that did not work]"));
+}
+
+/// Without a word and without a step the whole order was gone.
+#[test]
+fn remembers_that_it_has_gone_on_with_an_act() {
+    let mut past = Past::default();
+    past.hear("Go on.");
+    past.did("act", &json!({"rest": true}));
+    past.ended();
+    assert!(past.text().contains("User: Go on.\nYou: [what was left of the act before]"), "{}", past.text());
+    past.did("act", &json!({"rest": true, "actions": [{"type": "key", "key": "tab"}]}));
+    assert!(past.text().contains("[press tab, what was left of the act before]"), "{}", past.text());
+}
+
+/// It was told that it had typed nothing there, and of the board it knew nothing.
+#[test]
+fn remembers_what_it_has_filled_many_cells_with() {
+    let mut past = Past::default();
+    past.hear("Fill in the board.");
+    let fills =
+        |rows: Value| json!({"app": "Chat", "actions": [{"type": "type", "grid": [0, 0, 60, 40], "rows": rows}]});
+    past.did("act", &fills(json!(["12.", ".34"])));
+    past.did("act", &fills(json!([["Kim", null], "tea | ."])));
+    past.did("act", &fills(json!("56.\n.78")));
+    let words = past.text();
+    for says in ["12. / .34", r#"[\"Kim\",null] / tea | ."#, "56. .78"] {
+        assert!(words.contains(&format!("[fill cells with \"{says}\" in Chat]")), "{words}");
+    }
 }

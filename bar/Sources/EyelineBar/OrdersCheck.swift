@@ -129,6 +129,7 @@ private func handsOff() -> Double {
     func folders(named name: String) async -> [Folder] { await real.folders(named: name) }
     func handled(within time: Duration) async -> [Handled]? { await real.handled(within: time) }
     func order(_ text: String, isOver: Bool) async -> Known? { await real.order(text, isOver: isOver) }
+    func clearStep(of text: String) async -> Order? { await real.clearStep(of: text) }
     func learn(_ text: String, reply: String) { real.learn(text, reply: reply) }
     func wrong(all: Bool) { real.wrong(all: all) }
     var hasLearnt: Bool { real.hasLearnt }

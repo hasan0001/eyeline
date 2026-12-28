@@ -48,7 +48,7 @@ pub(crate) fn google_plan(said: &[u8], model: &str) -> Option<Vec<Window>> {
     (!plan.is_empty()).then_some(plan)
 }
 
-/// "2026-12-29T07:03:18Z" in seconds since 1970.
+/// "2027-01-04T08:15:30Z" in seconds since 1970.
 fn seconds(time: &str) -> Option<u64> {
     let numbers: Vec<u64> = time
         .strip_suffix('Z')?
@@ -123,12 +123,12 @@ mod tests {
         // As version 1.6.4 says it, without the words around it.
         let said = r#"{"command":{"name":"usage","data":{"groups":[
             {"name":"Gemini Models","buckets":[
-                {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.994327962398529,"reset_time":"2026-12-29T07:03:18Z"},
-                {"id":"gemini-5h","window":"5h","remaining_fraction":0.25,"reset_time":"2026-12-26T13:47:18Z"}]},
+                {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.8437,"reset_time":"2027-01-04T08:15:30Z"},
+                {"id":"gemini-5h","window":"5h","remaining_fraction":0.25,"reset_time":"2026-12-31T21:40:05Z"}]},
             {"name":"Claude and GPT models","buckets":[
                 {"id":"3p-weekly","window":"weekly","remaining_fraction":1}]}]}}}"#;
-        let five_hours = Window { hours: 5, used: 75.0, until: Some(1_798_292_838) };
-        let week = Window { hours: 168, used: 0.6, until: Some(1_798_527_798) };
+        let five_hours = Window { hours: 5, used: 75.0, until: Some(1_798_753_205) };
+        let week = Window { hours: 168, used: 15.6, until: Some(1_799_050_530) };
         for model in ["", "gemini-4-neon"] {
             assert_eq!(google_plan(said.as_bytes(), model), Some(vec![five_hours.clone(), week.clone()]));
         }
@@ -140,7 +140,7 @@ mod tests {
             assert_eq!(google_plan(nothing.as_bytes(), ""), None);
         }
         assert_eq!(seconds("2028-03-01T00:00:00Z"), Some(1_835_481_600), "after a leap day");
-        assert_eq!(seconds("2026-12-29T07:03:18.5Z"), week.until);
+        assert_eq!(seconds("2027-01-04T08:15:30.5Z"), week.until);
         assert_eq!(
             (seconds("tomorrow"), seconds("2026-13-01T00:00:00Z"), seconds("2026-00-00T00:00:00Z")),
             (None, None, None)

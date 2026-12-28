@@ -157,7 +157,7 @@ pub fn entries(state: &State, choices: &Choices, captions: bool, providers: &[Pr
 const CAMERA: &str = "Camera";
 
 /// As in Zoom: all of them, with a tick at the one that is used.
-fn cameras(eyes: &Eyes) -> Entry {
+pub fn cameras(eyes: &Eyes) -> Entry {
     let one = |(at, (id, name)): (usize, &(String, String))| Entry::Does {
         name: name.clone(),
         is_on: eyes.used == Some(at),
@@ -176,10 +176,10 @@ pub fn is_of_cameras(entry: &Entry) -> bool {
     matches!(entry, Entry::Opens { name, .. } if name == CAMERA)
 }
 
-/// The cameras have been found while the menu was open. Which entry has changed: nothing else moves under the person's hand.
-pub fn renew_cameras(menu: &mut [Entry], eyes: &Eyes) -> Option<usize> {
-    let index = menu.iter().position(is_of_cameras)?;
-    let new = cameras(eyes);
+/// This one is otherwise now, while the menu is open. Which entry it is: nothing else moves under the person's hand.
+pub fn renew(menu: &mut [Entry], new: Entry) -> Option<usize> {
+    let name = |entry: &Entry| if let Entry::Opens { name, .. } = entry { Some(name.clone()) } else { None };
+    let index = menu.iter().position(|entry| name(entry) == name(&new))?;
     (menu[index] != new).then(|| {
         menu[index] = new;
         index
@@ -187,7 +187,7 @@ pub fn renew_cameras(menu: &mut [Entry], eyes: &Eyes) -> Option<usize> {
 }
 
 /// How much they have used it, how full their plan is, and what makes it less.
-fn usage(state: &State, provider: Option<&str>) -> Entry {
+pub fn usage(state: &State, provider: Option<&str>) -> Entry {
     let mut entries: Vec<_> = state.usage.iter().cloned().map(Entry::Reads).collect();
     if let Some(now) = state.saving {
         let saves = |name: &str, saving| Entry::Does {
@@ -203,15 +203,17 @@ fn usage(state: &State, provider: Option<&str>) -> Entry {
             saves("Never save usage", Saving::Never),
             // One sentence, in lines that the menu has room for.
             Entry::Reads("Saving: a small model does it,".into()),
+            // Google's small one does it anyway for whoever has chosen none.
             Entry::Reads(if provider == Some("antigravity") {
-                "and uses about half as much.".into()
+                "and not before you have finished speaking.".into()
             } else {
                 "and uses about ten times less.".into()
             }),
         ]);
     }
-    let now = if state.saving.is_some_and(|saving| saving == Saving::Always) { "Saving" } else { "" };
-    Entry::Opens { name: "Usage".into(), now: now.into(), entries }
+    let is_saving = state.saving == Some(Saving::Always) && state.week.is_empty();
+    let now = if is_saving { "Saving".into() } else { state.week.clone() };
+    Entry::Opens { name: "Usage".into(), now, entries }
 }
 
 /// The model that is used of this AI: the chosen one, or the first.
@@ -509,15 +511,17 @@ mod tests {
     fn says_how_much_was_used_and_offers_to_save() {
         let list_of = |provider: &str, saving| {
             let usage = vec!["Today: 81 orders".into(), "Claude has not told how full your plan is".into()];
-            let state = State { usage, saving, ..State::default() };
+            let state = State { usage, saving, week: "22 % this week".into(), ..State::default() };
             words(&entries(&state, &chosen(provider), true, &sample(), &Eyes::default()))
         };
         let list = |saving| list_of("claude", saving);
         let menu = list(Some(Saving::Never));
-        assert!(menu.contains("Usage >") && menu.contains("Today: 81 orders\n"), "{menu}");
+        assert!(menu.contains("Usage >  22 % this week\n") && menu.contains("Today: 81 orders\n"), "{menu}");
         assert!(menu.contains("and uses about ten times less."), "{menu}");
+        let menu = list(Some(Saving::Always));
+        assert!(menu.contains("Usage >  22 % this week\n"), "whoever saves wants to know it most: {menu}");
         let menu = list_of("antigravity", Some(Saving::Never));
-        assert!(menu.contains("and uses about half as much."), "{menu}");
+        assert!(menu.contains("and not before you have finished speaking."), "{menu}");
         let names = ["Save usage by itself", "Always save usage", "Never save usage"];
         for (at, saving) in [Saving::Automatic, Saving::Always, Saving::Never].into_iter().enumerate() {
             let menu = list(Some(saving));

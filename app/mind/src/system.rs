@@ -105,6 +105,12 @@ pub(crate) fn today() -> String {
     format!("{}, {} {day}, {year}", name(&DAYS, weekday), name(&MONTHS, month))
 }
 
+/// "2026-12-23", where the person is.
+pub(crate) fn day() -> String {
+    let (_, day, month, year) = date();
+    format!("{year}-{:02}-{day:02}", month + 1)
+}
+
 /// "Europe/Lisbon", or as Windows calls it: "GMT Standard Time". None when the system does not say.
 #[cfg(unix)]
 pub(crate) fn time_zone() -> Option<String> {

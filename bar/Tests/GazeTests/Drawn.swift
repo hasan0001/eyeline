@@ -63,8 +63,7 @@ struct DrawnEye {
 }
 
 /// Somebody in front of a webcam, as far as the eyes show where they look. No real person: how strongly each fault shows is
-/// assumed, and the noise of a picture is as in the first lesson that a real one took, on 25 December 2026. The same as
-/// `app/gaze/src/reading/sitter.rs`.
+/// assumed, and the noise of a picture is as with an ordinary webcam. The same as `app/gaze/src/reading/sitter.rs`.
 ///
 /// Lengths are in centimetres. Across is to the right in the picture, which is to their left, and down is down.
 struct Sitter {
@@ -79,7 +78,7 @@ struct Sitter {
     var wrong = 0.0, blinks = 0.0
     /// How far they look beside the place, in heights of the screen.
     var careless = 0.0
-    /// 1: as in the real lesson.
+    /// 1: as with an ordinary webcam.
     var noise = 0.7
     /// They hear the sound that lets them open their eyes, 0 to 1.
     var hears = 1.0

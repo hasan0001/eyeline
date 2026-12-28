@@ -1,6 +1,7 @@
 //! Does what `Reflexes` finds in a sentence, one thing after the other, as soon as the person pauses.
 
 use crate::apps::Apps;
+use crate::aside::{is_meant, is_order};
 use crate::ending::Ending;
 use crate::habits::{self, Habit, Habits, Step, phrase};
 use crate::hands::{Deed, Folder, Halt, Handled, Hands, Known, Outcome, Thing, Things};
@@ -19,19 +20,25 @@ use std::time::{Duration, Instant};
 const FRESH: Duration = Duration::from_millis(500);
 const KNOWN: Duration = Duration::from_secs(1);
 const ACTED_FOR: Duration = Duration::from_secs(60);
-const SHOWN_FOR: Duration = Duration::from_millis(1200);
+/// What was done stays to be read for so long. Longer, and it looks as if it was stuck there.
+const SHOWN_FOR: Duration = Duration::from_millis(400);
 const SCROLL_EVERY: Duration = Duration::from_millis(500);
 const MOST_SCROLLS: u32 = 60;
 /// So long the AI waits for the list of what can be used, and so long is that.
 const LIST_TAKES: Duration = Duration::from_millis(450);
 const MOST_LISTED: usize = 90;
-/// Of an app that they name and that is not in front.
+/// Of an app that is not in front.
 const MOST_ELSEWHERE: usize = 60;
+/// For so long the app in which the AI has worked last can still be meant when another one is in front.
+const USED_FOR: Duration = Duration::from_secs(120);
 /// A menu takes a moment to open. So often it is looked for what is in it.
 const APPEARS_WITHIN: Duration = Duration::from_millis(1500);
 const LOOK_AGAIN: Duration = Duration::from_millis(60);
-/// So long the AI waits for the engine to say whether it knows an order. Then it begins, and its hands wait.
-const KNOWING_TAKES: Duration = Duration::from_millis(80);
+/// So long the AI waits for the engine to say whether it knows an order, for which that may have to look at the screen. Then it begins,
+/// and its hands wait. Whatever it begins in vain costs something of the plan.
+const KNOWING_TAKES: Duration = Duration::from_millis(300);
+/// So many words of the next step show that the one before it is over.
+const BEGUN: usize = 2;
 /// The AI only looks or waits, in the words in which every AI tells of that.
 const LOOKING: &[&str] = &[
     "Looking at the screen",
@@ -48,6 +55,13 @@ const LOOKING: &[&str] = &[
 #[rustfmt::skip]
 const BY_ENGINE: &[&str] = &[
     "clicking", "typing", "pressing keys", "scrolling", "dragging", "moving the pointer", "using the mouse", "working it out",
+];
+/// Words that ask for the same: what they name comes up. And "play" and "pause" are one key.
+#[rustfmt::skip]
+const SAME: &[&[&str]] = &[
+    &["open", "launch", "switch", "go", "start", "show", "bring", "take", "click", "press", "tap", "hit", "select", "choose", "pick",
+      "find", "look", "view", "play", "use", "make", "create", "add"],
+    &["play", "pause"],
 ];
 /// It says that it could not do it.
 const REGRETS: &[&str] = &["sorry", "cannot", "cant", "couldnt", "unable", "failed", "unfortunately"];
@@ -74,6 +88,17 @@ struct Heard {
     ended_scroll: bool,
     /// What the engine was asked about the words that are left.
     asked: Option<Asked>,
+    /// Its words as they were heard last, and how many of them were the same the time before. The last ones can still change.
+    heard: Vec<String>,
+    steady: usize,
+    /// The words behind those that have been dealt with. They show where to go on when the recogniser changes its mind.
+    next: Vec<String>,
+    /// All words as they were heard when the first thing was done for them.
+    begun: Vec<String>,
+    /// They are part of another sentence now, or were heard wrong. What was still under way for them is told with the next one.
+    is_taken_back: bool,
+    /// What the engine was asked about while they spoke.
+    asked_meanwhile: Vec<String>,
     /// The engine has carried it out, or a part of it.
     by_engine: bool,
     /// The engine has only opened what the AI needs for it. All of its words are for the AI, and those that still come too.
@@ -93,6 +118,11 @@ impl Heard {
     fn is_over(&self) -> bool {
         self.refused || self.failed
     }
+
+    /// Something went wrong for it. Once they have taken it back, that is told with the next sentence, like what was done.
+    fn regret(&mut self, trouble: String, untold: &mut Vec<String>) {
+        if self.is_taken_back { untold } else { &mut self.troubles }.push(trouble);
+    }
 }
 
 impl Sentence {
@@ -100,6 +130,12 @@ impl Sentence {
     pub fn is_for_ai(&self) -> bool {
         let heard = self.0.borrow();
         heard.rest == Rest::Ai || heard.failed
+    }
+
+    /// The eye does all of it itself, as far as anybody knows by now.
+    pub fn is_for_hands(&self) -> bool {
+        let heard = self.0.borrow();
+        heard.rest == Rest::Nothing && !heard.failed
     }
 
     pub fn ended_scroll(&self) -> bool {
@@ -156,14 +192,16 @@ pub struct Reactions {
     sentence: Sentence,
     work: VecDeque<Piece>,
     under_way: Option<UnderWay>,
+    /// When it has begun to act last.
+    acts_since: Option<Instant>,
     is_finding: bool,
     /// What their eyes rest on, when a camera follows them.
     looked_at: Option<Thing>,
     /// The same for the sentence that goes to the AI now, if it can be about that.
     meant: Option<Thing>,
-    /// What can be used in the app in front, for the sentence that goes to the AI now, and in the one that it names.
+    /// What can be used in the app in front, for the sentence that goes to the AI now, and in another one that it is about.
     list: List,
-    named: List,
+    elsewhere: List,
     /// Another round begins when what waits is not to be done any more.
     round: u64,
     scrolling: Option<Scrolling>,
@@ -218,6 +256,8 @@ struct Asking {
     sentence: Sentence,
     /// Its number, once it is asked, and until when the AI waits for the answer.
     sent: Option<(u64, Instant)>,
+    /// They are still speaking, and it is only about the first step of these words.
+    clear: Option<String>,
 }
 
 /// Whether the person has said "stop", so that no hand moves until they say something new.
@@ -236,7 +276,7 @@ enum Halted {
 enum List {
     #[default]
     None,
-    /// The look with this number is waited for until then.
+    /// The look with this number is waited for until then, or first the answer to which app it is.
     Awaited(u64, Instant),
     Here(Things),
 }
@@ -246,9 +286,13 @@ impl List {
         matches!(self, List::Awaited(..))
     }
 
+    fn is_for(&self, id: u64) -> bool {
+        matches!(self, List::Awaited(look, _) if *look == id)
+    }
+
     /// Whether this look was for it.
     fn take(&mut self, id: u64, things: &Option<Things>) -> bool {
-        let is_its = matches!(self, List::Awaited(look, _) if *look == id);
+        let is_its = self.is_for(id);
         if is_its {
             *self = things.clone().map_or(List::None, List::Here);
         }
@@ -317,9 +361,15 @@ struct Scrolling {
     act: Option<u64>,
 }
 
+/// The words as the reflexes count them. The recogniser cannot decide how to write "okay", and that is no other word.
+fn plain_words(text: &str) -> Vec<String> {
+    let plain = |word: words::Word| if word.plain == "ok" { "okay".into() } else { word.plain };
+    words::split(text).into_iter().map(plain).collect()
+}
+
 impl Asking {
     fn is_waited_for(&self) -> bool {
-        self.sentence.0.borrow().asked.as_ref().is_some_and(|asked| asked.is_waited_for)
+        self.clear.is_none() && self.sentence.0.borrow().asked.as_ref().is_some_and(|asked| asked.is_waited_for)
     }
 }
 
@@ -334,11 +384,12 @@ impl Reactions {
             sentence: Sentence::default(),
             work: VecDeque::new(),
             under_way: None,
+            acts_since: None,
             is_finding: false,
             looked_at: None,
             meant: None,
             list: List::None,
-            named: List::None,
+            elsewhere: List::None,
             round: 0,
             scrolling: None,
             acted: None,
@@ -442,10 +493,38 @@ impl Reactions {
         }
     }
 
-    /// They have taken this one back. What was done for it already is told to the AI, and what they say now is another sentence.
+    /// They have taken this one back. What was done for it already, or went wrong, is told to the AI, and what they say now is another
+    /// sentence.
     pub fn take_back(&mut self, sentence: &Sentence) -> Sentence {
-        self.untold.extend(sentence.0.borrow().done.iter().cloned());
+        let heard = &mut *sentence.0.borrow_mut();
+        heard.is_taken_back = true;
+        self.untold.append(&mut heard.done);
+        self.untold.append(&mut heard.troubles);
         Sentence::default()
+    }
+
+    /// The ear hears a sentence once more when it is over, and "open the chats" can turn out to be "close the chats". Then what was done
+    /// for the first is no part of the second, which is this new sentence. None: they order the same, whatever it is about.
+    pub fn hears_another(&mut self, sentence: &Sentence, text: &str) -> Option<Sentence> {
+        let is_order = |word: &&String| ["dont", "not", "never"].contains(&word.as_str()) || is_order(word);
+        let words = plain_words(text);
+        {
+            let begun = &sentence.0.borrow().begun;
+            let (before, now) = (begun.iter().find(is_order)?, words.iter().find(is_order)?);
+            let is_same = |all: &&&[&str]| [before, now].iter().all(|word| all.contains(&word.as_str()));
+            // "Opened the message": the name of a thing can be a word like an order.
+            if begun.contains(now) || SAME.iter().any(|all| is_same(&all)) {
+                return None;
+            }
+        }
+        // What has not begun yet does not begin any more.
+        sentence.0.borrow_mut().failed = true;
+        Some(self.take_back(sentence))
+    }
+
+    /// The AI has begun to do something for the sentence that is being heard, so the rest of it is for the AI too.
+    pub fn leave_to_ai(&mut self) {
+        self.sentence.0.borrow_mut().is_question = true;
     }
 
     /// What comes next is another sentence.
@@ -460,11 +539,107 @@ impl Reactions {
 
     fn take(&mut self, sentence: &Sentence, text: &str, moment: Moment, now: Instant) {
         {
-            let mut heard = sentence.0.borrow_mut();
-            heard.text = text.into();
-            heard.moment = moment;
+            let heard = &mut *sentence.0.borrow_mut();
+            let words = plain_words(text);
+            heard.steady = words.iter().zip(&heard.heard).take_while(|(one, before)| one == before).count();
+            // One word more or less before what is left moves it.
+            let places = [0, 1, -1, 2, -2, 3, -3].into_iter().filter_map(|by| heard.read.checked_add_signed(by));
+            let is_next = |at: &usize| words.get(*at..at + heard.next.len()).is_some_and(|there| there == heard.next);
+            let place = places.filter(|_| !heard.next.is_empty()).find(is_next);
+            heard.read = place.unwrap_or(heard.read);
+            (heard.text, heard.moment, heard.heard) = (text.into(), moment, words);
+        }
+        if moment >= Moment::Pause && is_meant(text) {
+            self.leave_wait(sentence, now);
         }
         self.advance(sentence, now);
+    }
+
+    /// A learnt order can wait up to 20 seconds for its button. They say something new meanwhile, and that does not wait with it. The
+    /// AI hears that it was not done.
+    fn leave_wait(&mut self, new: &Sentence, now: Instant) {
+        let waits = |order: &Order| {
+            let has_time = |step: &Value| step.get("within").is_some();
+            !order.sentence.is(new) && matches!(&order.reflex.deed, Deed::Steps(steps) if steps.iter().any(has_time))
+        };
+        let Some(UnderWay::Acting { id, order }) =
+            self.under_way.take_if(|it| matches!(it, UnderWay::Acting { order, .. } if waits(order)))
+        else {
+            return;
+        };
+        self.hands.leave(id);
+        let mut heard = order.sentence.0.borrow_mut();
+        heard.refused = true;
+        // Or they have stopped it.
+        if order.round == self.round {
+            let trouble = format!("“{}” was not done yet when I said something else", order.reflex.doing);
+            heard.regret(trouble, &mut self.untold);
+        }
+        self.fading.push((now, order.reflex.doing));
+    }
+
+    /// Words that were heard twice, and an order from the first word on. Whoever tells somebody something says such words too.
+    fn is_clear(&self, sentence: &Sentence) -> bool {
+        let heard = sentence.0.borrow();
+        heard.moment == Moment::Speaking && sentence.is(&self.sentence) && is_meant(&heard.text)
+    }
+
+    /// They say the next step already, and the engine may know how the one before it is done.
+    fn ask_for_clear_step(&mut self, sentence: &Sentence) {
+        if !self.is_clear(sentence) {
+            return;
+        }
+        let heard = &mut *sentence.0.borrow_mut();
+        if heard.is_question || heard.is_over() || heard.steady < heard.read + 2 + BEGUN {
+            return;
+        }
+        let words = &heard.heard[heard.read..heard.steady];
+        // The engine still thinks about a pause of theirs, and that answer must not get lost, or it has said all about these words.
+        let is_asked = |asked: &Asked| asked.answer.is_none() || plain_words(&asked.text) == words;
+        if words == heard.asked_meanwhile || heard.asked.as_ref().is_some_and(is_asked) {
+            return;
+        }
+        heard.asked_meanwhile = words.to_vec();
+        let (left, behind) = (words::left(&heard.text, heard.read), words::left(&heard.text, heard.steady));
+        let clear = Some(left[..left.len() - behind.len()].trim_end().to_string());
+        self.questions.retain(|question| !question.sentence.is(sentence));
+        self.questions.push(Asking { sentence: sentence.clone(), sent: None, clear });
+    }
+
+    /// The engine knows how the first step of these words is done. They are still speaking.
+    fn do_clear(&mut self, sentence: &Sentence, known: Known, now: Instant) {
+        if known.steps.is_empty() || !self.is_clear(sentence) {
+            return;
+        }
+        {
+            let heard = &mut *sentence.0.borrow_mut();
+            let (asked, rest) = (heard.asked_meanwhile.len(), plain_words(&known.rest));
+            let is_there =
+                heard.heard.get(heard.read..heard.read + asked).is_some_and(|there| there == heard.asked_meanwhile);
+            if !is_there || rest.len() >= asked || heard.is_over() {
+                return;
+            }
+            heard.read += asked - rest.len();
+            heard.next = rest.into_iter().take(BEGUN).collect();
+            heard.last = Some(Deed::Steps(Vec::new()));
+            heard.by_engine = true;
+        }
+        self.recorded = Some(sentence.clone());
+        self.see(None);
+        let (deed, doing, done) = (Deed::Steps(known.steps), known.doing, known.done);
+        self.line_up(Reflex { deed, doing, done, goes_on: false, says: None }, sentence, None);
+        self.advance(sentence, now);
+    }
+
+    /// Since when it does the same thing on the screen, while it does.
+    pub fn acts_since(&self) -> Option<Instant> {
+        self.acts_since.filter(|_| matches!(self.under_way, Some(UnderWay::Acting { .. })))
+    }
+
+    /// It does something on the screen that is not for this sentence.
+    pub fn is_at(&self, besides: Option<&Sentence>) -> bool {
+        let Some(UnderWay::Acting { order, .. }) = &self.under_way else { return false };
+        besides.is_none_or(|sentence| !sentence.is(&order.sentence))
     }
 
     /// Nothing is under way or waits.
@@ -490,6 +665,7 @@ impl Reactions {
         self.hands.wrong(false);
         self.questions.clear();
         self.round += 1;
+        self.acts_since = None;
         self.stop_scrolling();
         self.sentence = Sentence::default();
         self.doing.clear();
@@ -511,6 +687,20 @@ impl Reactions {
             self.hands.lift(self.last_lift);
         }
         matches!(self.halted, Halted::No | Halted::Unsure)
+    }
+
+    /// The AI gets something else to do. What it does for the sentence before ends, and `lift` says when that has arrived. Not while
+    /// the eye does something itself: that is newer, and it would end too.
+    pub fn break_off(&mut self) {
+        if self.is_settled() {
+            self.last_lift += 1;
+            self.halted = Halted::Lifting(self.last_lift);
+            self.hands.break_off(self.last_lift);
+        }
+    }
+
+    pub fn they_speak(&mut self) {
+        self.hands.they_speak();
     }
 
     pub fn lifted(&mut self, id: u64, done: bool) {
@@ -551,40 +741,54 @@ impl Reactions {
 
     /// Asks what can be used in the app in front, for an AI that would otherwise have to ask first, which takes it a second or
     /// two. Only when the sentence wants something done. "Go to Chat and open Kim" is about an app that may not be in front, so
-    /// that is asked at the same time.
+    /// that is asked at the same time. When they name none, it can be about the one in which the AI has worked last.
     pub fn begin_list(&mut self, text: &str, now: Instant) {
-        (self.list, self.named) = (List::None, List::None);
-        self.meant = self.looked_at.clone().filter(|_| words::points(text));
+        (self.list, self.elsewhere) = (List::None, List::None);
+        let front = self.hands.front().unwrap_or_default();
+        let is_secret = keeps_passwords(&front);
+        self.meant = self.looked_at.clone().filter(|_| !is_secret && words::points(text));
         if !wants_hands(text) {
             return;
         }
-        self.list = List::Awaited(self.look(), now + LIST_TAKES);
+        let until = now + LIST_TAKES;
+        self.list = if is_secret {
+            List::Here(Things { app: front.clone(), ..Things::default() })
+        } else {
+            List::Awaited(self.look(), until)
+        };
         self.know_apps();
-        let front = self.hands.front().unwrap_or_default();
-        let is_elsewhere = |app: &&str| !is_one_app(&front, app) && !keeps_passwords(app);
-        let named = words::named_apps(text, &self.reflexes.apps).into_iter().find(is_elsewhere).map(String::from);
-        if let Some(app) = named {
+        let named = words::named_apps(text, &self.reflexes.apps);
+        if named.is_empty() {
             self.last_look += 1;
-            self.hands.look_in(self.last_look, &app);
-            self.named = List::Awaited(self.last_look, now + LIST_TAKES);
+            self.hands.handled(self.last_look, USED_FOR);
+            self.elsewhere = List::Awaited(self.last_look, until);
+        } else if let Some(app) = named.into_iter().find(|app| is_elsewhere(app, &front)).map(String::from) {
+            self.look_elsewhere(&app, until);
         }
+    }
+
+    fn look_elsewhere(&mut self, app: &str, until: Instant) {
+        self.last_look += 1;
+        self.hands.look_in(self.last_look, app);
+        self.elsewhere = List::Awaited(self.last_look, until);
     }
 
     /// An answer can still come.
     pub fn is_listing(&self) -> bool {
-        self.list.is_awaited() || self.named.is_awaited()
+        self.list.is_awaited() || self.elsewhere.is_awaited()
     }
 
     /// Empty when the sentence wants nothing done and is not about what they look at, or when the apps were slow to answer.
     pub fn take_list(&mut self) -> String {
         let meant = self.meant.take().as_ref().map(looked_at);
         let here = |list: List| if let List::Here(things) = list { Some(things) } else { None };
-        let (front, named) = (here(std::mem::take(&mut self.list)), here(std::mem::take(&mut self.named)));
+        let (front, elsewhere) = (here(std::mem::take(&mut self.list)), here(std::mem::take(&mut self.elsewhere)));
         let front_name = front.as_ref().map_or("", |things| things.app.as_str());
-        let elsewhere =
-            named.filter(|things| ![front_name, ""].contains(&things.app.as_str()) && !keeps_passwords(&things.app));
-        let lists = [meant, front.as_ref().and_then(listed), elsewhere.as_ref().and_then(listed_elsewhere)];
-        lists.into_iter().flatten().collect()
+        let elsewhere = elsewhere.filter(|things| ![front_name, ""].contains(&things.app.as_str()));
+        [meant, front.as_ref().and_then(listed), elsewhere.as_ref().and_then(listed_elsewhere)]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// The AI does something itself.
@@ -683,6 +887,15 @@ impl Reactions {
     }
 
     pub fn handled(&mut self, id: u64, done: &[Handled], now: Instant) {
+        if let Some(until) = self.elsewhere.until().filter(|_| self.elsewhere.is_for(id)) {
+            self.elsewhere = List::None;
+            let front = self.hands.front().unwrap_or_default();
+            let last = done.iter().map(|one| one.app.as_str()).rfind(|app| !app.is_empty());
+            if let Some(app) = last.filter(|app| is_elsewhere(app, &front)) {
+                self.look_elsewhere(app, until);
+            }
+            return;
+        }
         if let Some((_, text, sentence)) = self.learning.take_if(|(its, ..)| *its == id) {
             self.habits.learn(&text, done, &sentence, now);
         }
@@ -705,6 +918,7 @@ impl Reactions {
             self.see(None);
         }
         self.reflexes.looked_at.clone_from(&self.looked_at);
+        let is_clear = self.is_clear(sentence);
         loop {
             let mut heard = sentence.0.borrow_mut();
             if heard.is_question {
@@ -721,11 +935,15 @@ impl Reactions {
                 heard.rest = if heard.refused { Rest::Nothing } else { Rest::Ai };
                 break;
             }
-            // Whoever speaks is let finish. All that it takes is known by then, so a short pause is enough.
-            if heard.moment < Moment::Pause {
+            // Whoever speaks is let finish, unless they say the next step already. Else all that it takes is known in a short pause.
+            let behind = heard.heard.get(step.end..heard.steady).unwrap_or_default();
+            let is_link = |word: &&String| words::LINKS.contains(&word.as_str());
+            let has_begun_next = is_clear && behind.iter().skip_while(is_link).count() >= BEGUN;
+            if heard.moment < Moment::Pause && !has_begun_next {
                 heard.rest = Rest::More;
                 break;
             }
+            heard.next = heard.heard.iter().skip(step.end).take(BEGUN).cloned().collect();
             heard.read = step.end;
             heard.last = Some(step.reflex.deed.clone());
             heard.rest = Rest::Nothing;
@@ -734,15 +952,13 @@ impl Reactions {
             if !matches!(step.reflex.deed, Deed::Scroll(_)) {
                 self.see(None);
             }
-            self.stop_scrolling();
-            self.doing = step.reflex.doing.clone();
-            let order = Order { reflex: step.reflex, sentence: sentence.clone(), round: self.round, habit: None };
-            self.work.push_back(Piece::Do(Box::new(order)));
+            self.line_up(step.reflex, sentence, None);
         }
         self.repeat_habit(sentence);
         if let Some(known) = self.ask_engine(sentence) {
             return self.do_known(sentence, known, now);
         }
+        self.ask_for_clear_step(sentence);
         self.find(sentence);
     }
 
@@ -753,10 +969,22 @@ impl Reactions {
 
     /// They have clicked it with their eyes.
     pub fn press(&mut self, thing: &Thing) {
+        self.line_up(Reflex::click(thing), &Sentence::default(), None);
+    }
+
+    /// It is done after everything that waits already.
+    fn line_up(&mut self, reflex: Reflex, sentence: &Sentence, habit: Option<(Habit, usize)>) {
         self.stop_scrolling();
-        let reflex = Reflex::click(thing);
-        self.doing.clone_from(&reflex.doing);
-        let order = Order { reflex, sentence: Sentence::default(), round: self.round, habit: None };
+        if !reflex.doing.is_empty() {
+            self.doing.clone_from(&reflex.doing);
+        }
+        {
+            let heard = &mut *sentence.0.borrow_mut();
+            if heard.begun.is_empty() {
+                heard.begun.clone_from(&heard.heard);
+            }
+        }
+        let order = Order { reflex, sentence: sentence.clone(), round: self.round, habit };
         self.work.push_back(Piece::Do(Box::new(order)));
     }
 
@@ -791,13 +1019,10 @@ impl Reactions {
         heard.rest = Rest::Nothing;
         drop(heard);
         self.see(None);
-        self.stop_scrolling();
         let done: Vec<String> = habit.steps.iter().map(done).collect();
         let doing = doing(&habit.steps[0]);
-        self.doing.clone_from(&doing);
         let reflex = Reflex { deed, doing, done: done.join(", "), goes_on: false, says: None };
-        let order = Order { reflex, sentence: sentence.clone(), round: self.round, habit: Some((habit, 0)) };
-        self.work.push_back(Piece::Do(Box::new(order)));
+        self.line_up(reflex, sentence, Some((habit, 0)));
     }
 
     /// The next step of a habit, whose thing may only just be appearing.
@@ -826,7 +1051,7 @@ impl Reactions {
         if let Some(deed) = things.and_then(|things| deed(&habit.steps[*at], &things)) {
             order.reflex.deed = deed;
             let front = self.hands.front();
-            self.act(order, front);
+            self.act(order, front, now);
         } else if now < until {
             self.under_way = Some(UnderWay::Appearing { look: 0, again: Some(now + LOOK_AGAIN), until, order });
         } else {
@@ -873,7 +1098,7 @@ impl Reactions {
         heard.asked = Some(Asked { text: left.into(), is_over, is_waited_for: true, answer: None });
         heard.rest = Rest::NeedsEngine;
         self.questions.retain(|question| !question.sentence.is(sentence));
-        self.questions.push(Asking { sentence: sentence.clone(), sent: None });
+        self.questions.push(Asking { sentence: sentence.clone(), sent: None, clear: None });
         None
     }
 
@@ -894,16 +1119,12 @@ impl Reactions {
             // It does not know what is left now.
             let text = words::left(&heard.text, heard.read).into();
             let answer = Some(Known { hint: known.hint, ..Known::default() });
-            heard.asked = Some(Asked { text, is_over: true, is_waited_for: false, answer });
+            heard.asked = (!known.again).then_some(Asked { text, is_over: true, is_waited_for: false, answer });
         }
         // What comes after it happens on another screen.
         self.see(None);
-        self.stop_scrolling();
-        self.doing.clone_from(&known.doing);
         let (deed, doing, done) = (Deed::Steps(known.steps), known.doing, known.done);
-        let reflex = Reflex { deed, doing, done, goes_on: false, says: None };
-        let order = Order { reflex, sentence: sentence.clone(), round: self.round, habit: None };
-        self.work.push_back(Piece::Do(Box::new(order)));
+        self.line_up(Reflex { deed, doing, done, goes_on: false, says: None }, sentence, None);
         self.events.push_back(Event::IsKnown);
         // The rules may know the rest.
         self.advance(sentence, now);
@@ -919,6 +1140,12 @@ impl Reactions {
             let mut heard = question.sentence.0.borrow_mut();
             // A step before it did not work, so the AI has to go on from there.
             let is_for_nobody = heard.is_over();
+            if let Some(clear) = question.clear.as_ref().filter(|_| !is_for_nobody) {
+                self.last_question += 1;
+                self.hands.clear_step(self.last_question, clear, front.as_deref());
+                question.sent = Some((self.last_question, now + KNOWING_TAKES));
+                continue;
+            }
             let Some(asked) = heard.asked.as_mut() else { continue };
             if is_for_nobody {
                 asked.answer = Some(Known::default());
@@ -935,7 +1162,10 @@ impl Reactions {
     pub fn knows(&mut self, id: u64, known: Known, now: Instant) {
         let is_it = |question: &Asking| question.sent.is_some_and(|(its, _)| its == id);
         let Some(at) = self.questions.iter().position(is_it) else { return };
-        let sentence = self.questions.remove(at).sentence;
+        let Asking { sentence, clear, .. } = self.questions.remove(at);
+        if clear.is_some() {
+            return self.do_clear(&sentence, known, now);
+        }
         if let Some(asked) = &mut sentence.0.borrow_mut().asked {
             asked.answer = Some(known);
         }
@@ -995,10 +1225,10 @@ impl Reactions {
         let front = self.hands.front();
         let deed = &order.reflex.deed;
         if matches!(deed, Deed::OpenApp(_) | Deed::OpenFolder(_)) {
-            return self.act(order, None);
+            return self.act(order, None, now);
         }
         let name = front.as_deref().unwrap_or_default();
-        if is_for_passwords(name) && !opens(deed) {
+        if keeps_passwords(name) && !opens(deed) {
             return self.ended(order, Outcome::Failed("the eye leaves password apps alone".into()), now);
         }
         if self.is_harmful(deed, name) {
@@ -1008,7 +1238,7 @@ impl Reactions {
         if matches!(deed, Deed::Click(_)) && is_old {
             self.under_way = Some(UnderWay::Checking { look: self.look(), order, front });
         } else {
-            self.act(order, front);
+            self.act(order, front, now);
         }
     }
 
@@ -1033,7 +1263,8 @@ impl Reactions {
         self.last_look
     }
 
-    fn act(&mut self, order: Order, front: Option<String>) {
+    fn act(&mut self, order: Order, front: Option<String>, now: Instant) {
+        self.acts_since = Some(now);
         self.last_act += 1;
         self.hands.act(self.last_act, &order.reflex.deed, front.as_deref());
         self.under_way = Some(UnderWay::Acting { id: self.last_act, order });
@@ -1041,7 +1272,7 @@ impl Reactions {
 
     /// What can be clicked, or None when that cannot be known.
     pub fn saw(&mut self, id: u64, things: Option<Things>, now: Instant) {
-        if self.list.take(id, &things) || self.named.take(id, &things) {
+        if self.list.take(id, &things) || self.elsewhere.take(id, &things) {
             return;
         }
         match self.under_way.take() {
@@ -1059,10 +1290,10 @@ impl Reactions {
                 let Deed::Click(thing) = &mut order.reflex.deed else { return };
                 let same = |now: &Thing| now.id == thing.id && now.label == thing.label && now.role == thing.role;
                 let still_there = things.unwrap_or_default().elements.into_iter().find(same);
-                if let Some(now) = still_there.filter(|now| now.enabled) {
+                if let Some(there) = still_there.filter(|there| there.enabled) {
                     // It may have moved.
-                    *thing = now;
-                    self.act(order, front);
+                    *thing = there;
+                    self.act(order, front, now);
                 } else {
                     let reason = format!("“{}” is not there any more", thing.label);
                     self.ended(order, Outcome::Failed(reason), now);
@@ -1111,6 +1342,8 @@ impl Reactions {
     }
 
     fn ended(&mut self, order: Order, outcome: Outcome, now: Instant) {
+        // Where nothing was to be done, nothing can have gone wrong.
+        let outcome = if order.reflex.done.is_empty() { Outcome::Done } else { outcome };
         if let Some((habit, at)) = &order.habit {
             let is_last = at + 1 == habit.steps.len();
             if outcome == Outcome::Done && !is_last {
@@ -1137,7 +1370,8 @@ impl Reactions {
         match outcome {
             Outcome::Done => {
                 self.acted = Some(now);
-                heard.done.push(reflex.done);
+                let done = if heard.is_taken_back { &mut self.untold } else { &mut heard.done };
+                done.extend(Some(reflex.done).filter(|done| !done.is_empty()));
                 self.events.extend(reflex.says.map(Event::Say));
                 self.reflexes.last_scroll = if let Deed::Scroll(steps) = reflex.deed { steps } else { 0 };
                 if reflex.goes_on && round == self.round {
@@ -1147,19 +1381,20 @@ impl Reactions {
             }
             Outcome::Refused(reason) => {
                 heard.refused = true;
-                heard.troubles.push(format!("{} was not possible, and I know why: {reason}", reflex.doing));
+                let trouble = format!("{} was not possible, and I know why: {reason}", reflex.doing);
+                heard.regret(trouble, &mut self.untold);
                 self.events.push_back(Event::Say(reason));
             }
             Outcome::Failed(reason) => {
                 heard.failed = true;
-                heard.troubles.push(format!("{} did not work: {reason}", reflex.doing));
+                let trouble = format!("{} did not work: {reason}", reflex.doing);
+                heard.regret(trouble, &mut self.untold);
                 let is_spoken = heard.by_engine && heard.moment == Moment::Pause && sentence.is(&self.sentence);
                 if is_spoken && round == self.round {
                     self.events.push_back(Event::NeedsAi(heard.text.clone()));
                 }
             }
         }
-        // What was done stays to be read for a moment.
         self.fading.push((now + SHOWN_FOR, reflex.doing));
     }
 
@@ -1173,7 +1408,7 @@ impl Reactions {
 
     pub fn next_wake(&self) -> Option<Instant> {
         let scroll = self.scrolling.as_ref().and_then(|scrolling| scrolling.next);
-        let list = self.list.until().into_iter().chain(self.named.until());
+        let list = self.list.until().into_iter().chain(self.elsewhere.until());
         let appears = if let Some(UnderWay::Appearing { again, .. }) = self.under_way { again } else { None };
         let habits = self.habits.next_wake();
         let known =
@@ -1204,7 +1439,7 @@ impl Reactions {
             self.unshow(&doing);
         }
         self.list.give_up(now);
-        self.named.give_up(now);
+        self.elsewhere.give_up(now);
         if let Some(scrolling) = &mut self.scrolling
             && scrolling.next.is_some_and(|next| next <= now)
         {
@@ -1270,6 +1505,11 @@ fn looked_at(thing: &Thing) -> String {
 
 /// For the AI to read, or None when there is nothing to use.
 fn listed(things: &Things) -> Option<String> {
+    if keeps_passwords(&things.app) {
+        // It begins like the list, and so the minds see that the sentence needs no picture either.
+        let left_out = "\n(What act can use now in the app in front is left out: that app keeps passwords.)";
+        return Some(left_out.into());
+    }
     let usable =
         things.elements.iter().filter(|thing| thing.enabled && (thing.focused || !thing.label.trim().is_empty()));
     let one = |thing: &Thing| one_line(thing) + if thing.focused { ", focused" } else { "" };
@@ -1284,17 +1524,27 @@ fn listed(things: &Things) -> Option<String> {
     })
 }
 
-/// The same for the app that they have named.
+/// The same for the one that is not in front.
 fn listed_elsewhere(things: &Things) -> Option<String> {
+    if keeps_passwords(&things.app) {
+        return None;
+    }
     let usable = things.elements.iter().filter(|thing| thing.enabled && !thing.label.trim().is_empty());
     let all: Vec<String> = usable.take(MOST_ELSEWHERE).map(one_line).collect();
-    (!all.is_empty()).then(|| format!("\n(And in {}, which is not in front: {})", things.app, all.join(" | ")))
+    let (app, all) = (&things.app, all.join(" | "));
+    // The engine looks for a number in the app in front when no other is named.
+    (!all.is_empty()).then(|| format!("\n(And in {app}, which is not in front: {all}. With these name app \"{app}\".)"))
 }
 
 /// `front`: as the system calls it, such as "com.apple.mail" or "chrome".
 fn is_one_app(front: &str, name: &str) -> bool {
     let [front, name] = [front, name].map(|name| plain(name).concat());
     !front.is_empty() && (front.contains(&name) || name.contains(&front))
+}
+
+/// Its list is worth a look. `app`: as the person or the engine calls it.
+fn is_elsewhere(app: &str, front: &str) -> bool {
+    !is_one_app(front, app) && !keeps_passwords(app)
 }
 
 fn keeps_passwords(app: &str) -> bool {

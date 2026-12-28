@@ -96,6 +96,8 @@ private func textCanBeReadOnEveryBackground(kind: Kind, background: Color) {
     #expect(status(news: true) { $0.mode = .muted } == Status(text: "Muted"))
     #expect(status { $0.mode = .waking } == Status(text: "Starting Claude"))
     #expect(status { $0.mode = .thinking } == Status(text: "Thinking", stops: true))
+    #expect(status { $0.mode = .thinking; $0.thinksFor = 12 } == Status(text: "Thinking 12 s", stops: true))
+    #expect(status { $0.doing = "Checking the board"; $0.thinksFor = 5 } == Status(text: "Checking the board 5 s", stops: true))
     #expect(status { $0.mode = .thinking; $0.doing = "Clicking" } == Status(text: "Clicking", stops: true))
     #expect(status { $0.doing = "Opening Notes" } == Status(text: "Opening Notes", stops: true))
     #expect(status { $0.mode = .speaking } == Status(text: "Speaking", stops: true))

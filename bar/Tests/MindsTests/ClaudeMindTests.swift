@@ -127,6 +127,140 @@ import Testing
         """
     }
 
+    /// Half a minute of "Thinking" looks as if it had got stuck.
+    @Test func showsWhatItIsThinkingAbout() async throws {
+        let claude = try StandIn(
+            """
+            *"finish it"*) cat <<'END'
+            {"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}},"parent_tool_use_id":null}
+            {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Parsing the puzzle grid"}},"parent_tool_use_id":null}
+            {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" yields a start. Row 2 is next."}},"parent_tool_use_id":null}
+            {"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"There."}},"parent_tool_use_id":null}
+            {"type":"result","subtype":"success","is_error":false,"terminal_reason":"completed","queued_turn_count":0,"result":"There."}
+            END
+            ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.until(.ready)
+        claude.mind.tell(Message(text: "finish it"))
+        try await claude.until(.done)
+        #expect(claude.thoughts == [
+            .ready, .doing("Thinking\nWorking it out"), .doing("Thinking\nParsing the puzzle grid"), .saying("There."), .done,
+        ])
+    }
+
+    /// They speak, and Claude Code breaks off what waited for the end of their sentence.
+    @Test func whatWasBrokenOffNeedNotBeWrittenAgain() async throws {
+        let claude = try StandIn(
+            """
+            *"fill it in"*) echo '\(Self.act("a"))' ;;
+            *"come on"*) echo '{"type":"control_cancel_request","request_id":"a"}' ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.until(.ready)
+        claude.mind.letHandsWait(true)
+        claude.mind.tell(Message(text: "fill it in"))
+        try await Task.sleep(for: .milliseconds(300))
+        claude.mind.tell(Message(text: "come on"))
+        try await claude.until(.askedNoMore(id: "a"))
+        let file = claude.mind.left.file
+        let kept = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        let steps = (kept?["args"] as? [String: Any])?["actions"] as? [[String: Any]]
+        #expect(steps?.first?["x"] as? Int == 554 && (kept?["at"] as? Int ?? 0) > 1_700_000_000)
+        #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+        #expect(claude.told.last?.hasPrefix("(Your last act with 1 step has not been done.") == true, "\(claude.told)")
+        // "Stop." The bar breaks it off also when they only go on with their sentence, but then it does not say this.
+        claude.mind.letHandsWait(false)
+        claude.mind.interrupt()
+        claude.mind.forget()
+        let left = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        #expect((left?["args"] as? [String: Any])?.isEmpty == true, "and the connector does nothing older")
+        claude.mind.stop()
+        #expect(!FileManager.default.fileExists(atPath: file.path), "what it wanted to type stays nowhere")
+    }
+
+    /// The bar lets its hands go on as soon as the new sentence is out. What had waited would go out behind "no, the blue one".
+    @Test func aNewSentenceKeepsWhatHasWaitedForItsEnd() async throws {
+        let claude = try StandIn(
+            """
+            *"fill it in"*) echo '\(Self.act("a").replacing(#""x":554,"y":85"#, with: #""element":17"#))' ;;
+            *"the blue one"*) echo '{"type":"control_cancel_request","request_id":"a"}' ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.until(.ready)
+        claude.mind.letHandsWait(true)
+        let controls = #"(What act can use now in the app in front, app "Chat", by the number to give as element: 17 button "Send".)"#
+        claude.mind.tell(Message(text: "fill it in\n" + controls))
+        try await Task.sleep(for: .milliseconds(300))
+        claude.mind.tell(Message(text: "no, the blue one"))
+        claude.mind.letHandsWait(false)
+        try await claude.until(.askedNoMore(id: "a"))
+        #expect(claude.told.last?.hasPrefix("(Your last act with 1 step has not been done.") == true, "\(claude.told)")
+        #expect(claude.answers == ["a deny"])
+        let kept = try JSONSerialization.jsonObject(with: Data(contentsOf: claude.mind.left.file)) as? [String: Any]
+        let steps = (kept?["args"] as? [String: Any])?["actions"] as? [[String: Any]]
+        #expect(steps?.first?["name"] as? String == "Send", "the connector has to know what it presses")
+    }
+
+    /// Two acts in one answer. Claude Code asks for the second one when the first was refused, and it went out behind "no, the blue one".
+    @Test func theSecondActOfAnAnswerDoesNotGoOutBehindANewSentence() async throws {
+        func one(_ id: String) -> String { Self.acts().replacing("toolu_1", with: id) }
+        func asks(_ id: String) -> String { Self.act(id).replacing("toolu_1", with: id) }
+        let claude = try StandIn(
+            """
+            *"press both"*) printf '%s\\n' '\(one("a"))' '\(one("b"))' '\(asks("a"))' ;;
+            *"the blue one"*) printf '%s\\n' '\(asks("b"))' '\(one("c"))' '\(asks("c"))' ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.until(.ready)
+        claude.mind.letHandsWait(true)
+        claude.mind.tell(Message(text: "press both"))
+        try await Task.sleep(for: .milliseconds(300))
+        claude.mind.tell(Message(text: "no, the blue one"))
+        claude.mind.letHandsWait(false)
+        for _ in 0..<300 where claude.answers.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(claude.answers == ["a deny", "b deny", "c allow"])
+        let kept = try JSONSerialization.jsonObject(with: Data(contentsOf: claude.mind.left.file)) as? [String: Any]
+        #expect((kept?["args"] as? [String: Any])?.isEmpty == true, "nobody knows which of the two is meant")
+    }
+
+    /// They are silent, and their words lack nothing. What they may still say cannot make a link wrong that was pressed, but a text.
+    @Test func whatDoesNoHarmGoesOutInThePause() async throws {
+        let link = #"{"type":"click","name":"Second garden"}"#, typed = #"{"type":"type","name":"Title","text":"Roses"}"#
+        let acts = [("a", link), ("b", typed), ("c", link)].map { id, step in
+            #"{"type":"control_request","request_id":"\#(id)","request":{"subtype":"can_use_tool","tool_name":"mcp__eyeline__act","input":{"actions":[\#(step)]},"tool_use_id":"toolu_1"}}"#
+        }
+        let claude = try StandIn(
+            """
+            \(Self.hello)
+            case "$line" in *garden*) cat <<END
+            \(acts.joined(separator: "\n"))
+            END
+            esac
+            ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.until(.ready)
+        claude.mind.tell(Message(text: "hello"))
+        try await claude.until(.done)
+        try await claude.untilItCanWait()
+        claude.mind.tell(Message(text: "open the second garden\(Past.controls) in the app in front: 7 link \"Second garden\".)"))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(claude.answers.isEmpty)
+        claude.mind.letHarmlessOut(true)
+        try await claude.until(.wentOut)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(claude.answers == ["a allow"], "what comes behind the text waits with it, or the steps would change places")
+        claude.mind.release()
+        for _ in 0..<300 where claude.answers.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(claude.answers == ["a allow", "b allow", "c allow"])
+    }
+
     @Test func itsHandsWaitUntilTheSentenceIsOver() async throws {
         let claude = try StandIn(
             """
@@ -266,10 +400,30 @@ import Testing
         #expect(!claude.thoughts.contains(.settled) && !claude.thoughts.contains(.saying("Done.")), "\(why)")
     }
 
+    /// Claude is told that they have heard it, so it says nothing more.
+    @Test func theWordsOfAnActHoldForWhatWasLeftOfIt() async throws {
+        let claude = try StandIn(
+            """
+            *"press it"*) cat <<'END'
+            \(Self.acts())
+            \(Self.result("STOPPED after step 1 of 2."))
+            \(Self.acts(#""rest":true"#))
+            \(Self.result(Self.told))
+            \(Self.over)
+            END
+            ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        claude.mind.tell(Message(text: "press it"))
+        try await claude.until(.done)
+        #expect(claude.thoughts.contains(.settled) && claude.thoughts.contains(.saying("Done.")), "\(claude.thoughts)")
+    }
+
     @Test func theWordsAreReadAsTheyWereGiven() {
-        #expect(ClaudeMind.told(#"They have just been told: "Sent \"Hi\" to Zoë.\n" (nothing)"#, of: "Sent \"Hi\"  to Zoë.") == "Sent \"Hi\" to Zoë.")
-        #expect(ClaudeMind.told(#"They have just been told: """#, of: "") == nil)
-        #expect(ClaudeMind.told(#"They have just been told: "Done"#, of: "Done") == nil)
+        #expect(ClaudeMind.told(#"They have just been told: "Sent \"Hi\" to Zoë.\n" (nothing)"#, of: ["Sent \"Hi\"  to Zoë."]) == "Sent \"Hi\" to Zoë.")
+        #expect(ClaudeMind.told(#"They have just been told: """#, of: [""]) == nil)
+        #expect(ClaudeMind.told(#"They have just been told: "Done"#, of: ["Done"]) == nil)
     }
 
     /// Everything that Claude Code says around a message, and its id.
@@ -315,6 +469,34 @@ import Testing
         #expect(claude.told.last?.contains("Write your note") == true, "\(claude.told)")
     }
 
+    /// "Thinking" stood there for ever, and "stop" and "try again" changed nothing.
+    @Test(arguments: [true, false]) func oneThatHangsIsEndedAndBeginsAnew(stops: Bool) async throws {
+        let claude = try StandIn("""
+            *"open it"*) id=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\\([^"]*\\)".*/\\1/p')
+            printf '{"type":"command_lifecycle","command_uuid":"%s","state":"queued"}\\n' "$id" ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.hearing.within = .milliseconds(300)
+        claude.mind.start()
+        try await claude.until(.ready)
+        for _ in 0..<2 {
+            claude.mind.tell(Message(text: "open it"))
+            try await Task.sleep(for: .milliseconds(600))
+        }
+        #expect(claude.thoughts == [.ready], "it has heard them, and may think for as long as it likes")
+        if stops { claude.mind.interrupt() } else { claude.mind.tell(Message(text: "go on")) }
+        try await claude.until(.failed("Claude Code does not answer. Try again."))
+        claude.thoughts = []
+        claude.mind.interrupt()
+        claude.mind.tell(Message(text: "go on"))
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(claude.thoughts == [.done], "nobody is there who could answer")
+        claude.thoughts = []
+        claude.mind.start()
+        try await claude.until(.ready)
+        #expect(claude.starts == 2)
+    }
+
     /// They have said something else while it acted. That is not done.
     @Test func whatWasSaidMeanwhileIsNotSettled() async throws {
         let claude = try StandIn(
@@ -336,7 +518,7 @@ import Testing
         try await claude.until(.doing("Pressing keys"))
         claude.mind.tell(Message(text: "what is new"))
         try await claude.until(.done)
-        #expect(claude.thoughts == [.ready, .doing("Pressing keys"), .saying("Done."), .saying("A letter."), .done])
+        #expect(claude.thoughts == [.ready, .doing("Pressing keys"), .saying("Done."), .doing("Thinking"), .saying("A letter."), .done])
     }
 
     @Test func aStoppedAnswerIsNotDone() async throws {
@@ -662,6 +844,33 @@ import Testing
         #expect(claude.heard.compactMap { $0["priority"] as? String } == ["now", "now", "now", "later"])
     }
 
+    @Test func whoeverWasAskedSomethingIsNotKeptWaitingByANote() async throws {
+        let click = #"{"type":"click"}"#
+        let claude = try StandIn(
+            """
+            *"Tidy up"*) cat <<'END'
+            \(Self.acts(#""actions":[\#([click, click, click, click].joined(separator: ","))]"#))
+            \(Self.says("Shall I empty the bin too?"))
+            \(Self.over)
+            END
+            ;;
+            *"Leave it"*) cat <<'END'
+            \(Self.says("Okay."))
+            \(Self.over)
+            END
+            ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.until(.ready)
+        try await claude.answers(Message(text: "Tidy up"))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(claude.told == ["Tidy up"], "they are about to answer")
+        try await claude.answers(Message(text: "Leave it"))
+        for _ in 0..<300 where claude.told.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(claude.told == ["Tidy up", "Leave it", Briefing.noteNow])
+    }
+
     @Test func noNoteKeepsWhatIsStillToComeWaiting() {
         var briefing = Briefing(memory: Memory(folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)))
         briefing.did(Briefing.aJob)
@@ -670,6 +879,8 @@ import Testing
         briefing.ended(well: true)
         #expect(briefing.wantsNote, "it comes when all is done")
     }
+
+    @Test func whoeverThinksForAMomentIsNotKeptWaitingByANoteEither() { #expect(quiet == .seconds(60)) }
 
     // MARK: A new beginning
 
@@ -758,6 +969,25 @@ import Testing
         #expect(!claude.told.contains("/clear"))
     }
 
+    /// "How many are left?" in the middle of a long talk, and after the answer "go on". It had begun anew by then, and there nobody had
+    /// ever heard of the list that was waiting.
+    @Test func doesNotBeginAnewWhileAnActIsWaiting() async throws {
+        let act = #"{"type":"control_request","request_id":"a","request":{"subtype":"can_use_tool","tool_name":"mcp__eyeline__act","input":{"actions":[{"type":"click","x":554,"y":85}]}}}"#
+        let gone = #"{"type":"control_cancel_request","request_id":"a"}"#
+        let claude = try longTalk("*'Fill it in'*) echo '\(act)' ;; *'How many'*) echo '\(gone)' ;;")
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.until(.ready)
+        try await claude.answers(Message(text: "Open the board"))
+        claude.mind.letHandsWait(true)
+        for words in ["Fill it in", "How many are left?"] { try await claude.answers(Message(text: words)) }
+        try await Task.sleep(for: .milliseconds(200))
+        claude.mind.release()
+        try await claude.answers(Message(text: "Okay, go on"))
+        #expect(claude.told.dropLast().last?.hasPrefix("(Your last act with 1 step has not been done.") == true, "\(claude.told)")
+        #expect(claude.told.last?.hasPrefix("Okay, go on") == true, "and it is still the one that has heard that")
+    }
+
     @Test func theSmallModelDoesTheTalkWhileUsageIsSaved() async throws {
         let claude = try longTalk()
         defer { claude.remove() }
@@ -774,6 +1004,359 @@ import Testing
         try await claude.answers(Message(text: "Open Kim"))
         #expect(claude.told.map { $0.components(separatedBy: "\n").last } == ["Open the chat", "/clear", "Open Kim"])
         #expect(claude.heard.compactMap { ($0["request"] as? [String: Any])?["model"] as? String } == ["sonnet"])
+    }
+
+    // MARK: What it takes from the plan
+
+    /// Claude was asked once more, and it wrote 60 tokens. The conversation is 1000 tokens longer each time.
+    private nonisolated static func asked(_ number: Int, in parent: String = "null") -> String {
+        """
+        {"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-sonnet-5-6","usage":{"input_tokens":2,"cache_creation_input_tokens":900,"cache_read_input_tokens":\(number * 1000),"output_tokens":1}}},"parent_tool_use_id":\(parent)}
+        {"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":60}},"parent_tool_use_id":\(parent)}
+        """
+    }
+
+    /// The same, and what it has done then.
+    private nonisolated static func steps(_ numbers: ClosedRange<Int>) -> String {
+        numbers.map { [asked($0), acts(#""actions":[{"type":"key"}]"#), result("Sent.")].joined(separator: "\n") }.joined(separator: "\n")
+    }
+
+    /// An order that takes 40 steps and would go on, and what comes after a yes. An answer that is cut off has mostly begun once more.
+    /// `begun`: what goes on in the background meanwhile. `ready`: what Claude Code says by itself later, see `isReady`.
+    private func longOrder(_ more: String, begun: String = "", ready: String = "") throws -> StandIn {
+        // First what tells all of the talk so far, with their order in it.
+        try StandIn(
+            """
+            *'/clear"'* | *"Nobody said this"*) ;;
+            *"Sort all"*) \(Self.begins)
+            old=$id; echo "$begins"; cat <<'END'
+            \(begun)
+            \(Self.steps(1...40))
+            END
+            ;;
+            *'"task_id":"ready"'*) cat <<'END'
+            \(ready)
+            END
+            ;;
+            *'"interrupt"'*) cat <<END
+            \(Self.asked(41))
+            {"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_tools","queued_turn_count":0}
+            {"type":"command_lifecycle","command_uuid":"$old","state":"cancelled"}
+            END
+            ;;
+            *'"type":"user"'*) \(Self.begins)
+            old=$id; echo "$begins"; cat <<END
+            \(more)
+            {"type":"command_lifecycle","command_uuid":"$id","state":"completed"}
+            END
+            ;;
+            """)
+    }
+    private static let question = Thought.saying("I have taken 40 steps on this. Shall I go on?")
+
+    @Test func asksAfterFortyStepsAndGoesOnInTheSameConversation() async throws {
+        let claude = try longOrder(Self.steps(42...60) + "\n" + Self.says("All sorted.") + "\n" + Self.over)
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.until(.ready)
+        claude.thoughts = []
+        try await claude.answers(Message(text: "Sort all the pictures"))
+        // While it thinks about a step that is over, the label says so and not what it did.
+        let step = [Thought.doing("Pressing keys"), .doing("Thinking")]
+        #expect(claude.thoughts == Array(repeating: step, count: 39).joined() + [.doing("Pressing keys"), Self.question, .done])
+        #expect(claude.interrupts == 1 && claude.told == ["Sort all the pictures"], "the AI is not asked anything for that")
+        // It is no time to begin anew either, with the small model.
+        claude.mind.savesUsage = true
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(claude.told.count == 1, "and for no note")
+
+        claude.thoughts = []
+        try await claude.answers(Message(text: "Yes, go on"))
+        #expect(claude.thoughts == Array(repeating: step, count: 19).joined() + [.saying("All sorted."), .done])
+        #expect(claude.told[1] == Brake.stopped + "Yes, go on")
+        #expect(claude.interrupts == 1)
+        let spent = try await claude.spent.until(2, by: "claude")
+        #expect(spent == ["41 36982 861000 2460 claude-sonnet-5-6 cancelled", "19 17138 969000 1140 claude-sonnet-5-6"])
+    }
+
+    @Test func asksAgainAfterFortyMore() async throws {
+        let claude = try longOrder(Self.steps(42...81))
+        defer { claude.remove() }
+        claude.mind.start()
+        for words in ["Sort all the pictures", "Yes, go on"] { try await claude.answers(Message(text: words)) }
+        #expect(claude.thoughts.filter { $0 == Self.question }.count == 2 && claude.interrupts == 2)
+    }
+
+    /// The whole way: the eye asks, and their yes gets to the AI, also while usage is saved and most short words go to nobody.
+    @Test func theirYesReachesTheAI() async throws {
+        let claude = try longOrder(Self.says("All sorted.") + "\n" + Self.over)
+        defer { claude.remove() }
+        let ears = NoEars(), talk = Conversation(ears: ears, voice: NoVoice(), mind: claude.mind, screen: NoScreen(), name: "Claude")
+        talk.setSaving(.always)
+        talk.begin()
+        func until(_ isSo: () -> Bool) async throws {
+            for _ in 0..<500 where !isSo() { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(isSo(), "\(talk.state.reply) \(claude.told)")
+        }
+        try await until { talk.state.mode == .listening }
+        ears.onHeard?(.said("Sort all the pictures."))
+        try await until { talk.state.reply.contains("I have taken 40 steps on this. Shall I go on?") && talk.state.mode == .listening }
+        #expect(talk.state.doing.isEmpty && claude.told == ["Sort all the pictures."])
+        ears.onHeard?(.said("Yes."))
+        try await until { talk.state.reply.contains("All sorted.") }
+        #expect(claude.told[1] == Brake.stopped + "Yes.")
+    }
+
+    /// The eye stops by itself then, and the AI only hears of an interruption. What they say next has nothing to do with the question.
+    @Test func whoeverSaysStopHasAnsweredTheQuestion() async throws {
+        let claude = try longOrder(Self.says("It is open.") + "\n" + Self.over)
+        defer { claude.remove() }
+        let ears = NoEars(), talk = Conversation(ears: ears, voice: NoVoice(), mind: claude.mind, screen: NoScreen(), name: "Claude")
+        talk.begin()
+        func until(_ isSo: () -> Bool) async throws {
+            for _ in 0..<500 where !isSo() { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(isSo(), "\(talk.state.reply) \(claude.told)")
+        }
+        try await until { talk.state.mode == .listening }
+        ears.onHeard?(.said("Sort all the pictures."))
+        try await until { talk.state.reply.contains("Shall I go on?") && talk.state.mode == .listening }
+        ears.onHeard?(.said("Stop."))
+        try await until { claude.interrupts == 2 }
+        ears.onHeard?(.said("Open the calendar."))
+        try await until { talk.state.reply.contains("It is open.") }
+        #expect(claude.told.prefix(2) == ["Sort all the pictures.", "Open the calendar."])
+    }
+
+    /// What goes on in the background, as Claude Code tells it.
+    private nonisolated static func works(_ tasks: [String]) -> String {
+        #"{"type":"system","subtype":"background_tasks_changed","tasks":[\#(tasks.joined(separator: ","))]}"#
+    }
+    private nonisolated static let watch = #"{"task_id":"k7","task_type":"mcp_task","description":"eyeline/tell_me_when"}"#
+    private nonisolated static func ownWork(_ kind: String) -> String {
+        #"{"task_id":"b1","task_type":"\#(kind)","description":"Render"}"#
+    }
+
+    /// Or else the order that was just stopped could go on with that for as long as it likes, while nobody is there.
+    @Test(arguments: [watch, ownWork("local_bash")]) func whatIsReadyDoesNotLetAStoppedOrderGoOnWithoutAnEnd(work: String) async throws {
+        let claude = try longOrder(
+            Self.says("All sorted.") + "\n" + Self.over, begun: Self.works([work]), ready: Self.works([]) + "\n" + Self.steps(42...90))
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.answers(Message(text: "Sort all the pictures"))
+        claude.thoughts = []
+        claude.isReady()
+        try await claude.until(.done)
+        #expect(claude.thoughts.filter { $0 == .doing("Pressing keys") }.count == 40 && claude.thoughts.suffix(2) == [Self.question, .done])
+        for _ in 0..<300 where claude.interrupts < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(claude.interrupts == 2)
+        try await claude.answers(Message(text: "Yes, go on"))
+        #expect(claude.told.prefix(2) == ["Sort all the pictures", Brake.stopped + "Yes, go on"])
+    }
+
+    /// They answer after a while, and something else was ready before that. A new beginning would lose what their yes is about.
+    @Test func goesOnInTheSameConversationAlsoWhenSomethingWasReadyMeanwhile() async throws {
+        let ready = [Self.works([]), Self.steps(42...42), Self.says("It is saved."), Self.over].joined(separator: "\n")
+        let claude = try longOrder([Self.asked(43), Self.says("All sorted."), Self.over].joined(separator: "\n"), begun: Self.works([Self.watch]), ready: ready)
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.answers(Message(text: "Sort all the pictures"))
+        claude.thoughts = []
+        claude.isReady()
+        try await claude.until(.done)
+        for _ in 0..<300 where claude.spent.lines("claude").count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        // Another model comes with a new beginning, if nothing is open.
+        claude.mind.savesUsage = true
+        try await claude.answers(Message(text: "Yes, go on"))
+        #expect(claude.told.prefix(2) == ["Sort all the pictures", Brake.stopped + "Yes, go on"])
+    }
+
+    /// Claude Code tells it that while it does what they have ordered.
+    @Test func whatIsReadyWhileItWorksBelongsToTheirOrder() async throws {
+        let claude = try longOrder("", begun: Self.works([Self.watch]) + "\n" + Self.works([]))
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.answers(Message(text: "Sort all the pictures"))
+        #expect(claude.thoughts.suffix(2) == [Self.question, .done])
+    }
+
+    /// It begins `first` and `others` in the background and ends its answer. When they are over, it goes on by itself with 47 steps.
+    private func goesOnByItself(_ first: String, _ others: [String] = []) throws -> StandIn {
+        let helper = (1...50).map { Self.asked($0, in: #""toolu_0""#) }.joined(separator: "\n")
+        let claude = try StandIn(
+            """
+            *'/clear"'* | *"Nobody said this"*) ;;
+            *"Render it"*) \(Self.begins)
+            echo "$begins"; cat <<END
+            \(Self.steps(1...3))
+            \(Self.works([first] + others))
+            \(helper)
+            \(Self.over)
+            {"type":"command_lifecycle","command_uuid":"$id","state":"completed"}
+            \(Self.works(others))
+            \(Self.works([]))
+            \(Self.steps(4...50))
+            \(Self.says("It is ready."))
+            \(Self.over)
+            END
+            ;;
+            """)
+        claude.mind.start()
+        claude.mind.tell(Message(text: "Render it and put it away"))
+        return claude
+    }
+
+    /// Something is ready that Eyeline has watched for it, or a helper works: nobody has asked for that now, and it may take long.
+    @Test func whatNobodyHasJustAskedForIsNotStopped() async throws {
+        let claude = try goesOnByItself(Self.watch, [Self.ownWork("local_bash")])
+        defer { claude.remove() }
+        try await claude.until(.saying("It is ready."))
+        #expect(!claude.thoughts.contains(Self.question) && claude.interrupts == 0)
+        let spent = try await claude.spent.until(2, by: "claude")
+        #expect(spent.map { $0.split(separator: " ")[0] } == ["53", "47"], "all of it counts")
+    }
+
+    /// Or else it could begin one after the other for ever.
+    @Test(arguments: ["local_bash", "local_agent"]) func whatItHasBegunItselfBelongsToTheSameOrder(kind: String) async throws {
+        let claude = try goesOnByItself(Self.ownWork(kind))
+        defer { claude.remove() }
+        try await claude.until(Self.question)
+        for _ in 0..<300 where claude.interrupts == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(claude.thoughts.filter { $0 == .doing("Pressing keys") }.count == 40 && claude.interrupts == 1)
+    }
+
+    /// Each yes to a command is a word of theirs. To whoever wants no questions the eye says it by itself.
+    @Test(arguments: [false, true]) func whoeverAllowsEachStepIsNotAsked(worksAlone: Bool) async throws {
+        let step = """
+            \(Self.asked(1))
+            \(Self.acts(#""command":"ls""#, name: "Bash"))
+            {"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}
+            \(Self.result("a.txt"))
+            """
+        // It need not wait for their yes, which comes at the moment of the question here.
+        let claude = try StandIn(
+            """
+            *"Tidy up"*) \(Self.begins)
+            echo "$begins"; cat <<'END'
+            \(Array(repeating: step, count: 41).joined(separator: "\n"))
+            \(Self.says("Tidy."))
+            \(Self.over)
+            END
+            ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.worksAlone = worksAlone
+        let think = claude.mind.onThought
+        claude.mind.onThought = { [mind = claude.mind] in
+            think?($0)
+            if case .asks(let id, _) = $0 { mind.answer(id: id, allow: true) }
+        }
+        claude.mind.start()
+        try await claude.answers(Message(text: "Tidy up"))
+        #expect(claude.thoughts.suffix(2) == [worksAlone ? Self.question : .saying("Tidy."), .done])
+    }
+
+    /// What the tool has answered comes after that. Older versions do not say which message that belongs to.
+    @Test(arguments: [true, false]) func whoeverStopsItInTheFortiethStepIsAskedNothing(saysWhichMessage: Bool) async throws {
+        let claude = try StandIn(
+            """
+            *"Sort all"*) \(Self.begins)
+            \(saysWhichMessage ? #"echo "$begins""# : "")
+            cat <<'END'
+            \(Self.steps(1...39))
+            \(Self.asked(40))
+            \(Self.acts(#""actions":[{"type":"click"}]"#))
+            END
+            ;;
+            *'"interrupt"'*) cat <<'END'
+            \(Self.result("Done: 1."))
+            {"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_tools","queued_turn_count":0}
+            END
+            ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        claude.mind.tell(Message(text: "Sort all the pictures"))
+        try await claude.until(.doing("Clicking"))
+        claude.mind.interrupt()
+        _ = try await claude.spent.until(1, by: "claude")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!claude.thoughts.contains(Self.question) && claude.interrupts == 1)
+        #expect(claude.thoughts.last { if case .doing = $0 { true } else { false } } == .doing("Clicking"), "and it thinks no more")
+    }
+
+    @Test func aWordOfTheirsBeginsAnewAndALastLookIsNoReasonToAsk() async throws {
+        let done = Self.asked(60) + "\n" + Self.acts() + "\n" + Self.result(Self.told)
+        let claude = try StandIn(
+            """
+            *"Sort all"*) \(Self.begins)
+            old=$id; echo "$begins"; cat <<'END'
+            \(Self.steps(1...30))
+            END
+            ;;
+            *"the blue ones"*) \(Self.begins)
+            cat <<END
+            {"type":"result","subtype":"success","is_error":false,"terminal_reason":"aborted_tools","queued_turn_count":1,"result":""}
+            {"type":"command_lifecycle","command_uuid":"$old","state":"completed"}
+            $begins
+            \(Self.steps(31...69))
+            \(done)
+            \(Self.asked(61))
+            \(Self.says("(nothing)"))
+            \(Self.over)
+            END
+            ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        claude.mind.tell(Message(text: "Sort all the pictures"))
+        for _ in 0..<300 where claude.thoughts.count < 61 { try await Task.sleep(for: .milliseconds(10)) }
+        claude.mind.tell(Message(text: "Also the blue ones"))
+        try await claude.until(.done)
+        #expect(claude.thoughts.contains(.settled) && !claude.thoughts.contains(Self.question) && claude.interrupts == 0)
+        let spent = try await claude.spent.until(2, by: "claude")
+        #expect(spent.map { $0.split(separator: " ")[0] } == ["30", "41"] && spent[0].hasSuffix("cancelled"))
+    }
+
+    /// While they speak its hands wait, and what they say counts more than a question.
+    @Test func doesNotAskWhoeverIsSpeaking() async throws {
+        let claude = try longOrder(Self.says("Okay.") + "\n" + Self.over)
+        defer { claude.remove() }
+        claude.mind.start()
+        try await claude.until(.ready)
+        claude.mind.tell(Message(text: "Sort all the pictures"))
+        claude.mind.letHandsWait(true)
+        for _ in 0..<300 where claude.thoughts.count < 81 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!claude.thoughts.contains(Self.question) && claude.interrupts == 0)
+        #expect(claude.thoughts.last == .doing("Thinking"))
+    }
+
+    @Test func aNoteIsWrittenDownAsOne() async throws {
+        let four = #""actions":[{"type":"key"},{"type":"key"},{"type":"key"},{"type":"key"}]"#
+        let claude = try StandIn(
+            """
+            *"Nobody said this"*) \(Self.begins)
+            echo "$begins"; cat <<'END'
+            \(Self.asked(3))
+            \(Self.over)
+            END
+            ;;
+            *"put it away"*) \(Self.begins)
+            echo "$begins"; cat <<END
+            \(Self.asked(1))
+            \(Self.acts(four))
+            \(Self.result("Sent."))
+            \(Self.asked(2))
+            \(Self.over)
+            {"type":"command_lifecycle","command_uuid":"$id","state":"completed"}
+            END
+            ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        claude.mind.tell(Message(text: "put it away"))
+        let spent = try await claude.spent.until(2, by: "claude")
+        #expect(spent == ["2 1804 3000 120 claude-sonnet-5-6", "1 902 3000 60 claude-sonnet-5-6 note"])
     }
 
     @Test func saysWhatThePlanIsBeforeAnythingElse() async throws {
@@ -845,12 +1428,103 @@ import Testing
             ])
     }
 
+    /// A click that is over is no longer what it does. Nobody else says that it thinks then.
+    @Test func theLabelOfAStepGoesWhenTheStepIsOver() async throws {
+        let click = #""actions":[{"type":"click"}]"#
+        let other = { (line: String) in line.replacing("toolu_1", with: "toolu_2") }
+        let claude = try StandIn(
+            """
+            *"press it"*) cat <<'END'
+            \(Self.acts(click))
+            \(other(Self.acts("", name: "mcp__eyeline__look")))
+            \(other(Self.result("Mail.")))
+            \(Self.result("Done: 1.", in: #""toolu_0""#))
+            \(Self.says("One more."))
+            \(Self.result("Done: 1."))
+            \(Self.acts(click))
+            \(Self.result("Mail is taken.", isError: true))
+            \(Self.result("Mail is taken."))
+            \(Self.says("Fine."))
+            \(Self.over)
+            END
+            ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        claude.mind.tell(Message(text: "press it"))
+        try await claude.until(.done)
+        // Only when all of them are over, once, and not into what it says. What a helper does is no step of the talk.
+        #expect(claude.thoughts == [
+            .ready, .doing("Clicking"), .doing("Looking at the screen"), .saying("One more."), .doing("Clicking"), .doing("Thinking"),
+            .saying("Fine."), .done,
+        ])
+    }
+
+    @Test func anActOfTheAnswerBeforeSaysNothingIntoTheNextOne() async throws {
+        let other = { (line: String) in line.replacing("toolu_1", with: "toolu_2") }
+        let claude = try StandIn(
+            """
+            *"press it"*) \(Self.begins)
+            echo "$begins"; cat <<'END'
+            \(Self.acts())
+            \(other(Self.acts()))
+            \(Self.result(Self.told))
+            END
+            ;;
+            *"what is new"*) \(Self.begins)
+            cat <<END
+            \(other(Self.result("Done: 1.")))
+            $begins
+            \(Self.says("A letter."))
+            \(Self.over)
+            END
+            ;;
+            """)
+        defer { claude.remove() }
+        claude.mind.start()
+        claude.mind.tell(Message(text: "press it"))
+        try await claude.until(.settled)
+        claude.thoughts = []
+        claude.mind.tell(Message(text: "what is new"))
+        try await claude.until(.done)
+        #expect(claude.thoughts == [.saying("A letter."), .done])
+    }
+
     @Test func saysWhatItDoesInPlainWords() {
         let steps = ["click", "click", "type", "key"].map { ["type": $0] }
         #expect(ClaudeMind.doing("mcp__eyeline__act", ["actions": steps]) == "Clicking, typing, pressing keys")
         let beside: [String: Any] = ["app": "Mail", "actions": [["type": "open_app"], ["type": "open_app", "app": "Chat"]]]
         #expect(ClaudeMind.doing("mcp__eyeline__act", beside) == "Opening Mail, opening Chat")
         #expect(Work.step("mcp__eyeline__act", beside) == "Opening Mail, opening Chat in Mail")
+        // One click for all that comes up there, and an act that ends with a look at what comes of it.
+        let area: [String: Any] = ["type": "click", "area": [0, 0, 400, 300], "times": 30, "within": 20]
+        #expect(ClaudeMind.doing("mcp__eyeline__act", ["actions": [["type": "click", "name": "Start"], area]]) == "Clicking what comes up")
+        let watched = { ClaudeMind.doing("mcp__eyeline__act", ["actions": [["type": $0]], "watch": 5]) }
+        #expect(watched("click") == "Clicking, watching the screen" && watched("wait") == "Watching the screen")
+        // Some fill in all that they leave out.
+        for none in [NSNull(), 0 as NSNumber] {
+            #expect(ClaudeMind.doing("mcp__eyeline__act", ["actions": [["type": "click", "area": NSNull()]], "watch": none]) == "Clicking")
+        }
+        // The connector takes both in other forms as well.
+        let act = { (input: [String: Any]) in ClaudeMind.doing("mcp__eyeline__act", input) }
+        for time in ["5", true] as [Any] {
+            #expect(act(["actions": [["type": "click"]], "watch": time]) == "Clicking, watching the screen", "\(time)")
+            #expect(act(["actions": [["type": "click", "watch": time]]]) == "Clicking, watching the screen", "\(time)")
+        }
+        for none in ["0", false, ""] as [Any] {
+            #expect(act(["actions": [["type": "click", "area": ""]], "watch": none]) == "Clicking", "\(none)")
+        }
+        let looksOn: [String: Any] = ["type": "watch", "seconds": 5]
+        #expect(act(["actions": [["type": "click"], looksOn]]) == "Clicking, watching the screen")
+        #expect(act(["actions": [looksOn]]) == "Watching the screen")
+        for area in [["x": 1, "y": 2, "w": 3, "h": 4], "1, 2, 3, 4"] as [Any] {
+            #expect(act(["actions": [["type": "click", "area": area]]]) == "Clicking what comes up", "\(area)")
+        }
+        // Or else a step that clicks would pass for a mere look.
+        let click: [String: Any] = ["type": "click", "app": "Mail", "watch": 5]
+        for input in [click, ["actions": click], ["actions": #"[{"type":"click","app":"Mail","watch":5}]"#]] {
+            #expect(act(input) == "Clicking, watching the screen", "\(input)")
+        }
         #expect(ClaudeMind.doing("WebSearch", ["query": "weather"]) == "Searching the web")
         #expect(
             ClaudeMind.question(
@@ -895,7 +1569,7 @@ import Testing
             claude: program, settings: settingsFile)
         // That the plan is not known is no news to most of them.
         mind.onThought = { [weak self] in if $0 != .account(nil) { self?.thoughts.append($0) } }
-        Briefing.quiet = .milliseconds(50)
+        _ = quiet
     }
 
     func until(_ thought: Thought) async throws {
@@ -929,6 +1603,9 @@ import Testing
         heard.compactMap { ($0["response"] as? [String: Any])?["response"] as? [String: Any] }.map { $0["updatedInput"] as? [String: Any] ?? [:] }
     }
 
+    /// Only so that the stand-in says what it has for that. Nobody has said anything.
+    func isReady() { mind.stopTask("ready") }
+
     /// The tasks in the background that it was told to stop.
     var stopped: [String] {
         heard.compactMap { $0["request"] as? [String: Any] }.compactMap { $0["task_id"] as? String }
@@ -948,6 +1625,8 @@ import Testing
 
     var starts: Int { lines("starts").count }
     var processID: pid_t? { lines("starts").last.flatMap { pid_t($0) } }
+    var interrupts: Int { heard.count { ($0["request"] as? [String: Any])?["subtype"] as? String == "interrupt" } }
+    var spent: SpentFiles { SpentFiles(folder: folder.appending(path: "spent")) }
 
     var arguments: String { (try? String(contentsOf: folder.appending(path: "arguments"), encoding: .utf8)) ?? "" }
 

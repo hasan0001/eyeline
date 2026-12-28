@@ -29,23 +29,30 @@ import Foundation
     /// Why the last answer failed, in Claude Code's own word.
     private var problem: String?
     private var turns = Turns()
+    let hearing = Hearing()
     /// What the person is to be told when an `act` has finished their order, by the id of the tool. Eyeline's connector decides
     /// whether it has. `isNewest`: they have said nothing else since.
-    private var closings: [String: (words: String, isNewest: Bool)] = [:]
+    private var closings: [String: (words: [String], isNewest: Bool)] = [:]
     /// They have been told, and the AI has only had a last look since.
     private var isSettled = false
     /// The next message came during that look. What is still to come of the answer before counts for nothing.
     private var hasGoneOn = false
     /// The person may not have finished their sentence. What would touch the world waits in `waiting`.
-    private var isHolding = false
+    private var isHolding = false { didSet { letsHarmless = false } }
+    /// They are silent and lack no word: what does no harm goes out all the same.
+    private var letsHarmless = false
     private var waiting: [Wish] = []
     /// What goes on in the background.
     private var works: [Work] = []
     /// What Eyeline watches for the AI until it is ready, by the id of the tool: in words, and whether it still keeps the AI
     /// waiting.
     private var watches: [String: (what: String, isInTheWay: Bool)] = [:]
+    /// One of them is ready, and the AI has not gone on by itself since.
+    private var isReady = false
 
     private var past = Past()
+    let left: Rest
+    private var thinking = Thinking()
     private var pictures = Pictures()
     /// How long the conversation was with its first message, and how long it is now, in tokens.
     private var length: (first: Int, now: Int)?
@@ -66,6 +73,14 @@ import Foundation
     private var plan: [Window] = []
     /// Waits for a pause, in which there is time for a note.
     private var rest: Task<Void, Never>?
+    private var spent: Spent
+    /// The message that asks for a note.
+    private var note: String?
+    private var brake = Brake()
+    /// What it does in this step and has no result of yet, by the id of the tool.
+    private var steps: Set<String> = []
+    /// They read what a step does that may be over by now.
+    private var showsStep = false
 
     /// In tokens: what is worth a new beginning after a pause, when all of it would have to be read as new.
     private static let cold = 4000
@@ -88,7 +103,9 @@ import Foundation
     init(eyeline: URL, folder: URL, memory: Memory, model: String, claude: URL?, settings: URL) {
         self.eyeline = eyeline
         self.folder = folder
+        left = Rest(folder: folder)
         briefing = Briefing(memory: memory)
+        spent = Spent(folder: memory.folder.deletingLastPathComponent().appending(path: "spent"), by: "claude")
         self.model = model
         self.claude = claude
         self.settings = settings
@@ -102,17 +119,19 @@ import Foundation
         guard let denied = denied() else {
             return think(.failed("Your Claude Code settings cannot be read, so it is not clear what you forbid it."))
         }
-        midSentence = false
+        (midSentence, showsStep) = (false, false)
         problem = nil
         turns = Turns()
         (closings, isSettled, hasGoneOn) = ([:], false, false)
         isHolding = false
-        (waiting, works, watches) = ([], [], [:])
+        (waiting, works, watches, isReady) = ([], [], [:], false)
         // After a failure too it knows what was before.
         (length, anew, isNew, isStopped) = (nil, nil, !past.isEmpty, false)
         (asked, keepsShort) = (nil, false)
         pictures.areForgotten()
         rest?.cancel()
+        // Only a new start helps then, for which they say "try again".
+        hearing.onSilence = { [weak self] in self?.fail("Claude Code does not answer. Try again.") }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             child = try Child(
@@ -125,12 +144,15 @@ import Foundation
             return think(.failed("Claude Code could not be started. \(error.localizedDescription)"))
         }
         send(["type": "control_request", "request_id": "start", "request": ["subtype": "initialize"]])
+        hearing.expect("start", within: Hearing.startsWithin)
     }
 
     public func tell(_ message: Message) {
         onMoment?("asked")
         rest?.cancel()
         isStopped = false
+        brake.heard()
+        left.hears(screenHasChanged: message.picture != nil)
         takeModel()
         let idle = asked.map { ContinuousClock.now - $0 }
         if let idle, idle > Self.keptShort, canBeginAnew(Self.cold), turns.areOver { beginAnew() }
@@ -143,6 +165,10 @@ import Foundation
             (isSettled, hasGoneOn) = (false, true)
         }
         for tool in closings.keys { closings[tool]?.isNewest = false }
+        // Claude Code breaks these off when it hears the message, but the bar lets the hands go on right behind that.
+        let late = waiting.filter { $0.tool == "mcp__eyeline__act" && $0.agent == nil }
+        waiting.removeAll { $0.tool == "mcp__eyeline__act" && $0.agent == nil }
+        left.keep(late.map { past.named($0.input) })
         briefing.saves = savesUsage
         let before = before(), (picture, note) = pictures.with(message.text, message.picture)
         past.hear(message.text)
@@ -150,7 +176,10 @@ import Foundation
         // With `client_composed` it would be cut off instead (2.1.332).
         // What somebody types is never a command to Claude Code itself.
         let words = message.text.hasPrefix("/") ? "The user says: " + message.text : message.text
-        tell(before + briefing.words(words) + note + Work.list(works), picture, priority: "now")
+        let id = tell(left.before + brake.before + before + briefing.words(words) + note + Work.list(works), picture, priority: "now")
+        // An older one says nothing of the sort.
+        if child != nil, turns.areTold { hearing.expect(id) }
+        for wish in late { answer(wish.id, Self.spoke) }
     }
 
     // MARK: - A new beginning
@@ -165,12 +194,13 @@ import Foundation
     /// Whether the conversation has grown by `most` tokens, and nobody needs what was seen in it any more.
     private func canBeginAnew(_ most: Int) -> Bool {
         guard let length, length.now - length.first >= most else { return false }
-        return !neverAnew && !isStopped && anew == nil && works.isEmpty && waiting.isEmpty && !past.isAsking
+        return !neverAnew && !isStopped && anew == nil && works.isEmpty && waiting.isEmpty && !past.isAsking && !brake.isAsking && !left.isWaiting
     }
 
     /// Claude Code forgets the conversation, but not its instructions. This takes half a second and asks no AI.
     private func beginAnew() {
         anew = (tell("/clear", priority: "now"), false)
+        left.forget()
         isNew = true
         pictures.areForgotten()
     }
@@ -234,6 +264,8 @@ import Foundation
     }
 
     public func answer(id: String, allow: Bool) {
+        // The bar says yes by itself for whoever wants no questions.
+        if !worksAlone { brake.answered() }
         answer(id, allow ? ["behavior": "allow"] : ["behavior": "deny", "message": "The user said no."])
     }
 
@@ -244,7 +276,10 @@ import Foundation
         ])
     }
 
+    public func forget() { left.isOld() }
+
     public func interrupt() {
+        left.isInterrupted(waiting.filter { $0.tool == "mcp__eyeline__act" && $0.agent == nil }.map(\.input))
         isHolding = false
         waiting = []
         for tool in watches.keys { watches[tool]?.isInTheWay = false }
@@ -252,9 +287,28 @@ import Foundation
         (closings, isSettled, hasGoneOn) = ([:], false, false)
         rest?.cancel()
         past.cut()
+        brake.interrupted()
         isStopped = true
-        midSentence = false
-        ask(["subtype": "interrupt", "cancel_queued": true])
+        (midSentence, showsStep) = (false, false)
+        sendInterrupt()
+        think(.done)
+    }
+
+    /// This one order takes too many steps. They are asked whether it shall go on, and the AI hears of that with their answer.
+    private func stopAndAsk() {
+        turns.interrupt()
+        // Until they have answered, nothing begins.
+        (closings, isSettled, hasGoneOn, isStopped) = ([:], false, false, true)
+        sendInterrupt()
+        if midSentence {
+            past.say(" ")
+            think(.saying(" "))
+        }
+        (midSentence, showsStep) = (false, false)
+        let question = brake.question()
+        past.say(question)
+        past.ended()
+        think(.saying(question))
         think(.done)
     }
 
@@ -278,12 +332,32 @@ import Foundation
         waiting = []
     }
 
+    /// To an act that was ready when they said something new.
+    private static let spoke = ["behavior": "deny", "message": "Not done: the user has said something first."]
+
     /// What the AI wants to do and the person is never asked for. It goes on at once, or when they have finished their sentence.
     private func goOn(_ wish: Wish) {
-        if isHolding { waiting.append(wish) } else { allow(wish) }
+        guard isHolding else { return allow(wish) }
+        waiting.append(wish)
+        letOut()
+    }
+
+    public func letHarmlessOut(_ on: Bool) {
+        letsHarmless = on && isHolding
+        letOut()
+    }
+
+    /// One after the other, as the AI has written them.
+    private func letOut() {
+        while letsHarmless, let wish = waiting.first, wish.tool == "mcp__eyeline__act", wish.agent == nil, Early.doesNoHarm(wish.input, past) {
+            allow(waiting.removeFirst())
+            think(.wentOut)
+        }
     }
 
     private func allow(_ wish: Wish) {
+        // What a helper does in the background has nothing to do with that.
+        if wish.tool == "mcp__eyeline__act", wish.agent == nil { left.goesOut(wish.input) }
         var answer: [String: Any] = ["behavior": "allow"]
         // A watch of the conversation itself belongs to no task, so that it goes on when only the words are stopped.
         if wish.tool == "mcp__eyeline__act" || (wish.tool == Self.watching && wish.agent != nil) {
@@ -309,14 +383,26 @@ import Foundation
         }
     }
 
-    private func ask(_ request: [String: Any]) {
-        send(["type": "control_request", "request_id": UUID().uuidString, "request": request])
+    @discardableResult
+    private func ask(_ request: [String: Any]) -> String {
+        let id = UUID().uuidString
+        send(["type": "control_request", "request_id": id, "request": request])
+        return id
+    }
+
+    private func sendInterrupt() {
+        let id = ask(["subtype": "interrupt", "cancel_queued": true])
+        // While it starts it hears nothing yet.
+        if child != nil, !hearing.expects("start") { hearing.expect(id) }
     }
 
     public func stop() {
+        hearing.forget()
         rest?.cancel()
         child?.stop()
         child = nil
+        spent.isCutOff()
+        left.forget()
     }
 
     // MARK: - What Claude Code is started with
@@ -327,7 +413,8 @@ import Foundation
 
     private func arguments(_ denied: [String]) -> [String] {
         let server: [String: Any] = [
-            "command": eyeline.path, "args": ["mcp"], "env": ["EYELINE_SEES": "1", "EYELINE_WAITS": "1", "EYELINE_TELLS": "1"],
+            "command": eyeline.path, "args": ["mcp"],
+            "env": ["EYELINE_SEES": "1", "EYELINE_WAITS": "1", "EYELINE_TELLS": "1", Rest.variable: left.file.path],
             "alwaysLoad": true,
         ]
         let agent: [String: Any] = [
@@ -342,7 +429,7 @@ import Foundation
         return [
             "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
             "--verbose", "--model", talks, "--fallback-model", "sonnet", "--effort", "low",
-            "--system-prompt", briefing.start(instructions(for: .claude(helpers: Self.helpers))) + "\n\nThe user's home folder is \(NSHomeDirectory()).",
+            "--system-prompt", briefing.start(instructions(for: .claude(helpers: Self.helpers))) + "\n\n\(quick)\n\nThe user's home folder is \(NSHomeDirectory()).",
             // Nothing of the user's own setup but what it forbids. Nothing said or seen is kept on disk but its notes.
             "--setting-sources", "", "--settings",
             json(["permissions": [
@@ -399,6 +486,8 @@ import Foundation
     private func hear(_ line: Data) {
         guard let said = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
         let id = said["request_id"] as? String ?? ""
+        if said["type"] as? String == "stream_event" { count(said["event"] as? [String: Any] ?? [:]) }
+        for heard in [(said["response"] as? [String: Any])?["request_id"], said["command_uuid"]] { hearing.heard(heard as? String ?? "") }
         switch said["type"] as? String {
         case "control_response":
             guard let response = said["response"] as? [String: Any], response["request_id"] as? String == "start"
@@ -415,14 +504,23 @@ import Foundation
             // From an answer that was interrupted: it wants to do what nobody has said. What works in the background goes on.
             if turns.isStale, wish.agent == nil { return answer(id: id, allow: false) }
             if let at = works.firstIndex(where: { $0.id == wish.agent }) { works[at].doing = Work.step(tool, input) }
+            if tool == "mcp__eyeline__act", wish.agent == nil, closings[wish.toolUse]?.isNewest == false {
+                // The second of two acts, which it had written before they said "no, the blue one". Claude Code asks for it when the
+                // first one is over or was refused. Which of them `rest` would mean then, nobody knows.
+                left.isInterrupted([input])
+                return answer(id, Self.spoke)
+            }
             if Self.free.contains(tool) || (["Edit", "Write"].contains(tool) && isNote(input)) { return goOn(wish) }
             think(.asks(id: id, what: Self.question(tool, input)))
         case "control_cancel_request":
+            // What they have said came before it, and has broken it off.
+            left.keep(waiting.filter { $0.id == id && $0.tool == "mcp__eyeline__act" && $0.agent == nil }.map { past.named($0.input) })
             waiting.removeAll { $0.id == id }
             think(.askedNoMore(id: id))
         case "command_lifecycle":
             let message = said["command_uuid"] as? String ?? "", state = said["state"] as? String ?? ""
             turns.follow(message, state)
+            if state == "started" { spent.isNote = message == note }
             guard anew?.id == message else { return }
             anew = ["completed", "cancelled"].contains(state) ? nil : (message, state == "started")
             // It still knows everything. A version that cannot begin anew is not asked again.
@@ -436,6 +534,7 @@ import Foundation
         case "stream_event" where (said["event"] as? [String: Any])?["type"] as? String == "message_start":
             if !(said["parent_tool_use_id"] is String) {
                 measure(((said["event"] as? [String: Any])?["message"] as? [String: Any])?["usage"] as? [String: Any] ?? [:])
+                beginStep()
             }
             if !turns.isStale { turns.isRunning = true }
         case "stream_event" where !turns.isStale:
@@ -448,24 +547,37 @@ import Foundation
                 let name = tool["name"] as? String ?? "", input = tool["input"] as? [String: Any] ?? [:]
                 onMoment?("begins \(name.replacing("mcp__eyeline__", with: ""))\(input["script"] is String ? " by script" : "")")
                 if !isNote(input) { past.did(name, input) }
+                steps.insert(tool["id"] as? String ?? "")
                 if !Self.looks.contains(name) { isSettled = false }
-                if name == "mcp__eyeline__act", let id = tool["id"] as? String { closings[id] = (input["done"] as? String).map { ($0, true) } }
+                if name == "mcp__eyeline__act", let id = tool["id"] as? String { closings[id] = (left.closings(of: input), true) }
                 switch name {
                 case "mcp__eyeline__act": briefing.did((input["actions"] as? [Any])?.count ?? 1)
                 case "Bash", "Edit", "Write": if !isNote(input) { briefing.did(1) }
                 default: break
                 }
                 think(.doing(isNote(input) ? name == "Read" ? "Reading its notes" : "Making a note" : Self.doing(name, input)))
+                showsStep = true
             }
         case "user":
             let content = (said["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
             for tool in content.compactMap({ $0["tool_use_id"] as? String }) { watches[tool]?.isInTheWay = false }
             if !(said["parent_tool_use_id"] is String), !content.isEmpty { onMoment?("has done it") }
+            var isOver = false
             for result in content where !(said["parent_tool_use_id"] is String) {
                 if result["is_error"] as? Bool == true { past.failed() }
                 let parts = (result["content"] as? [[String: Any]] ?? []).map { $0["text"] as? String ?? "" }
                 parts.forEach { past.read($0) }
                 settle(result, parts)
+                if steps.remove(result["tool_use_id"] as? String ?? "") != nil { isOver = true }
+            }
+            guard isOver, steps.isEmpty, !turns.isStale else { return }
+            // Whoever is speaking says what comes next by themselves.
+            if !spent.isNote, !isHolding, brake.isDue(isSettled: isSettled) {
+                stopAndAsk()
+            } else if showsStep, !isSettled {
+                // Nobody else says so, and the last step stood there for as long as it thought.
+                showsStep = false
+                think(.doing("Thinking"))
             }
         case "system":
             switch said["subtype"] as? String {
@@ -474,6 +586,7 @@ import Foundation
                 let still = Set(tasks.compactMap { $0["task_id"] as? String }), before = works.map(\.errand)
                 // What came of the one that ended is told next, without being asked.
                 if tasks.isEmpty || works.contains(where: { !still.contains($0.id) }) { turns.expectMore() }
+                if works.contains(where: { $0.isWatch && !still.contains($0.id) }) { isReady = true }
                 works.removeAll { !still.contains($0.id) }
                 works += tasks.compactMap(Work.init).filter { new in !works.contains { $0.id == new.id } }
                 if works.map(\.errand) != before { think(.background(works.map(\.errand))) }
@@ -513,18 +626,18 @@ import Foundation
     }
 
     /// What the person has been told, by a part of an answer of the connector that says nothing else first. It is just what the AI
-    /// wanted to say, whatever words of the screen stand in there.
-    static func told(_ part: String, of done: String) -> String? {
+    /// wanted to say, one of `closings`, whatever words of the screen stand in there.
+    static func told(_ part: String, of closings: [String]) -> String? {
         guard part.hasPrefix(hasTold) else { return nil }
         let rest = part.dropFirst(hasTold.count)
         guard let quoted = rest.prefixMatch(of: /"(?:[^"\\]|\\.)*"/)?.output, let words = try? JSONDecoder().decode(String.self, from: Data(quoted.utf8)) else { return nil }
         let inOneLine = { (text: String) in text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-        return !inOneLine(words).isEmpty && inOneLine(words) == inOneLine(done) ? inOneLine(words) : nil
+        return !inOneLine(words).isEmpty && closings.map(inOneLine).contains(inOneLine(words)) ? inOneLine(words) : nil
     }
     private static let hasTold = "They have just been told: "
 
     /// These change nothing.
-    private static let looks: Set = ["mcp__eyeline__look", "mcp__eyeline__elements", "mcp__eyeline__watch", "mcp__eyeline__wait_for_change", "Read"]
+    static let looks: Set = ["mcp__eyeline__look", "mcp__eyeline__elements", "mcp__eyeline__watch", "mcp__eyeline__wait_for_change", "Read"]
 
     private func isNote(_ input: [String: Any]) -> Bool {
         (input["file_path"] as? String).map(briefing.memory.holds) ?? false
@@ -532,32 +645,74 @@ import Foundation
 
     private func stream(_ event: [String: Any]) {
         switch event["type"] as? String {
-        case "content_block_start" where midSentence:
-            midSentence = false
-            past.say(" ")
-            think(.saying(" "))
+        case "content_block_start":
+            if midSentence {
+                midSentence = false
+                past.say(" ")
+                think(.saying(" "))
+            }
+            thinking.isAnother()
+            if (event["content_block"] as? [String: Any])?["type"] as? String == "thinking" { showThought("") }
         case "content_block_delta":
+            if let more = (event["delta"] as? [String: Any])?["thinking"] as? String { return showThought(more) }
             guard let text = (event["delta"] as? [String: Any])?["text"] as? String else { return }
             if !midSentence { onMoment?("speaks") }
-            midSentence = true
+            (midSentence, showsStep) = (true, false)
             past.say(text)
             think(.saying(text))
         default: break
         }
     }
 
+    /// `more`: what comes next of its thoughts.
+    private func showThought(_ more: String) {
+        guard !isSettled, let thought = thinking.goesOn(more) else { return }
+        if showsStep { think(.doing(Thought.thinking)) }
+        showsStep = false
+        think(thought)
+    }
+
+    /// Claude is asked once more, so all that it did before that is over.
+    private func beginStep() {
+        steps = []
+        thinking = Thinking()
+        // A command or a helper of its own belongs to the order, or else it could begin one after the other for ever.
+        if turns.areItsOwn, isReady {
+            isReady = false
+            brake.letsGo()
+        }
+        if !turns.isStale, !spent.isNote { brake.step() }
+    }
+
+    /// At the beginning of a request it says what Claude has read for it, and at the end what it has written, thinking included. Also for
+    /// the helpers.
+    private func count(_ event: [String: Any]) {
+        switch event["type"] as? String {
+        case "message_start":
+            let message = event["message"] as? [String: Any] ?? [:], usage = message["usage"] as? [String: Any] ?? [:]
+            // Not always the model that was asked for.
+            spent.model = message["model"] as? String ?? ""
+            spent.asked()
+            let new = Spent.both(usage["input_tokens"] as? Int, usage["cache_creation_input_tokens"] as? Int)
+            spent.took(.init(new: new, cached: usage["cache_read_input_tokens"] as? Int))
+        case "message_delta": spent.took(.init(written: (event["usage"] as? [String: Any])?["output_tokens"] as? Int))
+        default: break
+        }
+    }
+
     private func end(_ result: [String: Any]) {
-        let wasStale = turns.end()
+        let wasThere = turns.areThere, wasStale = turns.end()
         (closings, isSettled) = ([:], false)
         onMoment?("is over")
         // Nobody has said that, so nobody waits for an answer.
         if anew?.isAtIt == true { return }
+        let cutShort = (result["terminal_reason"] as? String)?.hasPrefix("aborted") == true
+        if wasThere { spent.over(cancelled: cutShort) }
         // The next message has cut this answer short, and its own answer follows.
         if result["queued_turn_count"] as? Int ?? 0 > 0 { return }
-        midSentence = false
+        (midSentence, showsStep) = (false, false)
         if wasStale, hasGoneOn { return }
         defer { problem = nil }
-        let cutShort = (result["terminal_reason"] as? String)?.hasPrefix("aborted") == true
         let failed = result["is_error"] as? Bool == true
         let isWell = !failed && !cutShort && !wasStale
         if isWell { past.ended() }
@@ -566,7 +721,8 @@ import Foundation
             if wasStale { return }
             think(.done)
             if isWell, canBeginAnew(Past.long) { beginAnew() }
-            if !isStopped, works.isEmpty, briefing.wantsNote { noteInAPause() }
+            // Whoever was asked something is about to answer.
+            if !isStopped, works.isEmpty, briefing.wantsNote, !past.isAsking { noteInAPause() }
             return
         }
         if result["startup_failure_reason"] is String {
@@ -591,7 +747,9 @@ import Foundation
             try? await Task.sleep(for: Briefing.quiet)
             guard let self, !Task.isCancelled, child != nil else { return }
             // "later": behind what the person may be saying at this moment.
-            tell(before() + briefing.note(), priority: "later")
+            note = tell(before() + briefing.note(), priority: "later")
+            // Older versions do not say which message they begin with.
+            spent.isNote = true
         }
     }
 
@@ -636,6 +794,8 @@ private struct Wish {
 struct Work {
     var id: String
     var name: String
+    /// Eyeline watches something for the AI, and it is no work of its own.
+    var isWatch = false
     var began = ContinuousClock.now
     /// Its last step, for the AI to tell when it is asked.
     var doing = ""
@@ -643,8 +803,9 @@ struct Work {
     init?(_ task: [String: Any]) {
         guard let id = task["task_id"] as? String else { return nil }
         (self.id, name) = (id, task["description"] as? String ?? "")
+        isWatch = name.hasSuffix("tell_me_when")
         // What it waits for is told right after this.
-        if name.hasSuffix("tell_me_when") { name = "Waiting" }
+        if isWatch { name = "Waiting" }
     }
 
     init(id: String, name: String) { (self.id, self.name) = (id, name) }
@@ -668,7 +829,10 @@ struct Work {
     /// What `act` is to do, each with the app that stands beside them all, unless it names its own.
     static func actions(_ input: [String: Any]) -> [[String: Any]] {
         let app = (input["app"] as? String).map { ["app": $0] } ?? [:]
-        return (input["actions"] as? [[String: Any]] ?? []).map { $0.merging(app) { own, _ in own } }
+        // The connector takes the list in quotes too, and one action without a list around it.
+        let quoted = (input["actions"] as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }
+        let given = quoted ?? input["actions"], one = given as? [String: Any] ?? (input["type"] is String ? input : nil)
+        return (given as? [[String: Any]] ?? one.map { [$0] } ?? []).map { $0.merging(app) { own, _ in own } }
     }
 
     @MainActor static func step(_ tool: String, _ input: [String: Any]) -> String {
@@ -697,7 +861,7 @@ extension ClaudeMind {
         case "mcp__eyeline__elements": "Looking for the right button"
         case "mcp__eyeline__wait_for_change": "Waiting for the screen to change"
         case watching: "Watching until it is ready"
-        case "mcp__eyeline__act": input["script"] is String ? "Working it out" : steps(Work.actions(input))
+        case "mcp__eyeline__act": input["script"] is String ? "Working it out" : steps(input)
         case "WebSearch": "Searching the web"
         case "WebFetch": "Reading a web page"
         case "Read": "Reading a file"
@@ -709,12 +873,27 @@ extension ClaudeMind {
         }
     }
 
-    private static func steps(_ actions: [[String: Any]]) -> String {
+    /// How it reads when one click stands for all that comes up in a place, for as long as something does.
+    private static let catching = "clicking what comes up"
+
+    /// Whether it is to look on for some seconds. That may stand in quotes, or be a mere yes, which is a 1 here.
+    private static func isTime(_ watch: Any?) -> Bool {
+        let quoted = (watch as? String).flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        return (watch as? NSNumber)?.doubleValue ?? quoted ?? 0 > 0
+    }
+
+    /// Some fill in with nothing what they leave out.
+    private static func isGiven(_ value: Any?) -> Bool { !((value ?? NSNull()) is NSNull) && value as? String != "" }
+
+    private static func steps(_ input: [String: Any]) -> String {
+        let actions = Work.actions(input)
+        // It ends with a look at what comes of it, wherever that was written.
+        let watches = isTime(input["watch"]) || actions.contains { $0["type"] as? String == "watch" || isTime($0["watch"]) }
         var steps: [String] = []
         for action in actions {
             let step: String? =
                 switch action["type"] as? String {
-                case "click": "clicking"
+                case "click": isGiven(action["area"]) ? catching : "clicking"
                 case "type": "typing"
                 case "key": "pressing keys"
                 case "scroll": "scrolling"
@@ -723,10 +902,14 @@ extension ClaudeMind {
                 case "open": action["url"] is String ? "opening a page" : "opening a file"
                 default: nil
                 }
+            // A click before that, such as the one that starts it, need not be told as well.
+            if step == catching, steps.last == "clicking" { steps.removeLast() }
             if let step, step != steps.last { steps.append(step) }
         }
+        if watches { steps.append("watching the screen") }
         let line = steps.joined(separator: ", ")
-        return line.isEmpty ? "Using the mouse" : line.prefix(1).uppercased() + line.dropFirst()
+        if line.isEmpty { return actions.contains { $0["type"] as? String == "wait" } ? "Waiting" : "Using the mouse" }
+        return line.prefix(1).uppercased() + line.dropFirst()
     }
 
     static func question(_ tool: String, _ input: [String: Any]) -> String {

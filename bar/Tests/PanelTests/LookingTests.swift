@@ -77,7 +77,7 @@ private final class Pretend: Source, @unchecked Sendable {
 
 @MainActor private func hint(_ looking: Looking) -> String { LessonModel(gaze: looking.gaze, high: nil).hint ?? "" }
 
-/// This is what happened on 25 December 2026: the camera was switched off behind the open window, which then waited for ever.
+/// This has happened: the camera was switched off behind the open window, which then waited for ever.
 @MainActor @Test func choosingItTwiceDoesNotSwitchTheCameraOffBehindTheWindow() async {
     let desk = Desk([usb]), looking = looking(desk)
     looking.menu.toggle()
@@ -147,7 +147,7 @@ private final class Pretend: Source, @unchecked Sendable {
     #expect(await comes { desk.on == ["phone"] })
 }
 
-/// A real webcam did this 58 times in a minute, on a hub that it shared with a mouse and a receiver.
+/// A webcam on a hub with too little power can come and go each second.
 @MainActor @Test func aCameraThatComesAndGoesIsTold() async {
     let desk = Desk([usb, obs]), looking = looking(desk)
     looking.menu.toggle()

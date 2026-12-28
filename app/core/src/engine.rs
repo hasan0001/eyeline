@@ -26,8 +26,10 @@ const STARTING_TAKES: Duration = Duration::from_secs(8);
 const HANDS_WAIT: Duration = Duration::from_secs(3);
 /// It answers a "stop" at once. One that does not is not waited for.
 const HALTING_TAKES: Duration = Duration::from_millis(500);
+/// Somebody waits for each of the two with which the old work ends.
+const BREAKING_TAKES: Duration = Duration::from_millis(250);
 /// It knows at once whether it knows an order, or has to look for a file first. The AI has begun long before this.
-const KNOWING_TAKES: Duration = Duration::from_millis(500);
+const KNOWING_TAKES: Duration = Duration::from_millis(1000);
 /// An older engine does not know the question what it knows. For so long it is not asked again.
 const OLD_FOR: Duration = Duration::from_secs(60);
 /// An app that has to start first takes its time, and several steps can have waits between them.
@@ -36,6 +38,8 @@ const STEPS_TAKE: Duration = Duration::from_secs(60);
 /// In letters: of the steps that were not done, and of a hint, the AI gets no more.
 const MOST_LEFT: usize = 600;
 const LONGEST_HINT: usize = 500;
+/// In the words of `src/orders.rs`.
+const NOTHING_MORE: &str = "nothing more";
 /// Somebody may have installed an app since.
 const APPS_LAST: Duration = Duration::from_secs(300);
 /// Outside of a Mac the engine scrolls by notches of the wheel. One moves most apps by about 100 pixels.
@@ -363,6 +367,7 @@ enum AboutOrders {
 enum Halting {
     Halt(Halt),
     Lift(u64),
+    BreakOff(u64),
 }
 
 impl EngineHands {
@@ -434,13 +439,19 @@ impl EngineHands {
 fn halting(engine: Engine, tell: Tell<News>) -> Sender<Halting> {
     let (halts, asked) = channel();
     let work = move || {
+        let lift_talk = |takes| post_halt(&engine, &json!({"task": "", "off": true}), takes);
         for halting in asked {
             match halting {
-                Halting::Halt(what) => drop(post_halt(&engine, &halt(&what))),
+                Halting::Halt(what) => drop(post_halt(&engine, &halt(&what), HALTING_TAKES)),
                 Halting::Lift(id) => {
-                    let everything = post_halt(&engine, &json!({"off": true}));
-                    let talk = post_halt(&engine, &json!({"task": "", "off": true}));
+                    let everything = post_halt(&engine, &json!({"off": true}), HALTING_TAKES);
+                    let talk = lift_talk(HALTING_TAKES);
                     tell(News::Lifted { id, done: everything && talk });
+                }
+                // What was going on stays stopped, and only what begins from now on is free.
+                Halting::BreakOff(id) => {
+                    post_halt(&engine, &halt(&Halt::Talk), BREAKING_TAKES);
+                    tell(News::Lifted { id, done: lift_talk(BREAKING_TAKES) });
                 }
             }
         }
@@ -495,8 +506,13 @@ fn known(body: &[u8]) -> Option<Known> {
             *words = otherwise.into();
         }
     };
-    say(&mut known.doing, "Doing it");
-    say(&mut known.done, "carried out what was known");
+    if known.done == NOTHING_MORE {
+        // It was pressed before they had finished, and that was right. Nobody has to read or hear that nothing is left.
+        (known.doing, known.done) = Default::default();
+    } else {
+        say(&mut known.doing, "Doing it");
+        say(&mut known.done, "carried out what was known");
+    }
     // One line, and not a long one, whatever is in it.
     let one_line = |hint: String| hint.replace(['\n', '\r'], " ").chars().take(LONGEST_HINT).collect::<String>();
     known.hint = known.hint.map(one_line).filter(|hint| !hint.trim().is_empty());
@@ -513,8 +529,8 @@ fn halt(what: &Halt) -> Value {
 }
 
 /// False when the engine does not answer. Where there is none, nothing is stopped, and a new one knows of no stop.
-fn post_halt(engine: &Engine, body: &Value) -> bool {
-    let question = by_hand("POST", "/halt", Some(body.to_string()), HALTING_TAKES);
+fn post_halt(engine: &Engine, body: &Value, takes: Duration) -> bool {
+    let question = by_hand("POST", "/halt", Some(body.to_string()), takes);
     let answer = engine.ask(question, waiting(Duration::ZERO), &Line::default());
     answer.is_some() || connect(&engine.host, engine.port).is_err()
 }
@@ -608,7 +624,14 @@ impl Hands for EngineHands {
     }
 
     fn order(&mut self, id: u64, text: &str, front: Option<&str>, is_over: bool) {
-        let body = json!({"text": text, "front": front, "is_over": is_over});
+        let body = json!({"text": text, "front": front, "is_over": is_over, "presses": true});
+        if self.orders.send(AboutOrders::Know { id, body }).is_err() {
+            (self.tell)(News::Known { id, known: Known::default() });
+        }
+    }
+
+    fn clear_step(&mut self, id: u64, text: &str, front: Option<&str>) {
+        let body = json!({"text": text, "front": front, "is_over": false, "presses": true, "flows": true});
         if self.orders.send(AboutOrders::Know { id, body }).is_err() {
             (self.tell)(News::Known { id, known: Known::default() });
         }
@@ -640,6 +663,19 @@ impl Hands for EngineHands {
         if self.halts.send(Halting::Lift(id)).is_err() {
             (self.tell)(News::Lifted { id, done: true });
         }
+    }
+
+    fn break_off(&mut self, id: u64) {
+        if self.halts.send(Halting::BreakOff(id)).is_err() {
+            (self.tell)(News::Lifted { id, done: true });
+        }
+    }
+
+    /// An older engine does not know it, and has nothing that would end.
+    fn they_speak(&mut self) {
+        let engine = self.engine.clone();
+        let question = by_hand("POST", "/changes/end", None, HALTING_TAKES);
+        in_background(move || drop(engine.ask(question, waiting(Duration::ZERO), &Line::default())));
     }
 }
 

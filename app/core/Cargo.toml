@@ -10,8 +10,6 @@ parts = { path = "../parts" }
 # Reads what the engine answers, and writes what it is asked.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# "Müller" and "Muller" are the same name for somebody who says it.
-unicode-normalization = "0.1"
 # The many ways to say "I'm talking to somebody else". The voice has it already.
 regex = "1"
 # The picture of the screen, as every AI takes it.

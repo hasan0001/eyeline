@@ -1,6 +1,6 @@
-//! What the eye never does by itself: it sends, buys, deletes, ends or agrees to something. The AI hears it instead.
+//! What the eye never does by itself: it sends, buys, deletes, prints, records, ends or agrees to something. The AI hears it instead.
 
-use crate::likeness::plain;
+use crate::plain;
 
 pub fn is_risky(text: &str) -> bool {
     let said = plain(text);
@@ -42,11 +42,14 @@ const VERBS: &[&str] = &[
     // Agrees to something.
     "sign", "confirm", "approve", "authorize", "accept", "agree", "allow", "grant", "install", "update", "ok", "okay", "yes", "continue",
     "proceed", "done", "finish", "apply",
+    // Cannot be taken back, or concerns whoever is heard.
+    "print", "record",
     // Keys that do any of it.
     "enter", "return",
 ];
 #[rustfmt::skip]
 const PHRASES: &[&str] = &[
     "log out", "log off", "log in", "shut down", "check out", "dont save", "do not save", "hang up", "turn off", "switch off", "erase all",
+    "start recording", "begin recording", "new recording", "resume recording",
 ];
 const GLUED: &[&str] = &["send", "delete", "purchase", "checkout", "unsubscribe"];

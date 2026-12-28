@@ -3,6 +3,7 @@
 
 use super::record::{Record, Seen};
 use super::sites::encoded;
+use super::steps::OPENS;
 use super::words::{self, Word, has};
 use crate::hub::lock;
 use crate::input::{Button, Do, Modifier, Place, Which};
@@ -23,6 +24,8 @@ const NAME: (usize, usize) = (40, 5);
 /// A hint for the AI is no longer than this.
 const HINT: usize = 500;
 const WAITS: u64 = 3000;
+/// What `/act` calls the time in seconds that the thing with this name may take to come.
+const WITHIN: &str = "within";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Routine {
@@ -93,6 +96,27 @@ impl Routines {
         Some(Fit { steps, whole: routine.whole, said, pattern: routine.pattern.clone() })
     }
 
+    /// One of them in other words: "go to the reef tracker" for "open reef tracker page". It only opens something, and that has the same
+    /// name in both, word for word: "the reef tracker" is not what was learnt as "the reef tracker archive", nor the other way round.
+    pub fn alike(&self, text: &str, said: &[Word], front: Option<&str>) -> Option<Fit> {
+        let said = bare(said);
+        let own = opened(&said)?;
+        let kept = lock(&self.kept);
+        let opens = |step: &Value| ["open", "open_app", "wait"].iter().any(|kind| step["type"] == *kind);
+        let is_it = |one: &&Routine| {
+            let is_simple = one.whole && !one.pattern.contains('{') && one.steps.iter().all(opens);
+            is_simple && one.is_here(front) && opened(&words::split(&one.pattern)).as_ref() == Some(&own)
+        };
+        let fits: Vec<&Routine> = kept.all.iter().filter(is_it).collect();
+        let routine = *fits.first()?;
+        // Once something else was opened for it: nobody knows which one is meant.
+        if !fits.iter().all(|one| one.is_sure() && one.steps == routine.steps) {
+            return None;
+        }
+        let said = words::said(text, &said).to_string();
+        Some(Fit { steps: routine.steps.clone(), whole: true, said, pattern: routine.pattern.clone() })
+    }
+
     /// Whether these words are one of them, or the beginning of one.
     pub fn could_be(&self, said: &[Word], front: Option<&str>) -> bool {
         let said = bare(said);
@@ -138,8 +162,9 @@ impl Routines {
         let mut kept = lock(&self.kept);
         let at = kept.all.iter().position(|old| old.pattern == new.pattern);
         let new = match at.map(|at| kept.all.remove(at)) {
-            Some(old) if old.steps == new.steps => {
-                Routine { right: old.right + 1, whole: old.whole && new.whole, ..new }
+            Some(old) if are_same(&old.steps, &new.steps) => {
+                let steps = old.steps.iter().zip(new.steps).map(|(old, new)| with_longer(old, new)).collect();
+                Routine { steps, right: old.right + 1, whole: old.whole && new.whole, ..new }
             }
             // One of the two was not what they wanted.
             Some(_) => Routine { right: 0, ..new },
@@ -400,6 +425,15 @@ impl Making<'_> {
     }
 
     fn step(&mut self, seen: &Seen) -> Option<Value> {
+        let mut made = self.untimed(seen)?;
+        // What had to come first may take its time again.
+        if let Some(within) = seen.step.within() {
+            made[WITHIN] = within.as_secs_f64().into();
+        }
+        Some(made)
+    }
+
+    fn untimed(&mut self, seen: &Seen) -> Option<Value> {
         let (step, app) = (&seen.step, seen.app.as_str());
         let held = &step.modifiers;
         match &step.what {
@@ -548,6 +582,24 @@ fn stable(label: &str) -> Option<String> {
     (is_short && !has_number && !is_secret && !is_risky(label)).then(|| label.to_string())
 }
 
+/// The same steps, whatever time what they name got to come.
+fn are_same(some: &[Value], others: &[Value]) -> bool {
+    let untimed = |step: &Value| {
+        let mut step = step.clone();
+        step.as_object_mut().map(|step| step.remove(WITHIN));
+        step
+    };
+    some.iter().map(untimed).eq(others.iter().map(untimed))
+}
+
+/// The longer of their two times.
+fn with_longer(old: &Value, mut new: Value) -> Value {
+    if old[WITHIN].as_f64() > new[WITHIN].as_f64() {
+        new[WITHIN] = old[WITHIN].clone();
+    }
+    new
+}
+
 /// It opens something, or types where that only searches.
 fn only_opens(step: &Value) -> bool {
     match step["type"].as_str().unwrap_or_default() {
@@ -564,7 +616,7 @@ fn only_opens(step: &Value) -> bool {
 }
 
 /// Only those that type, send, delete and close nothing.
-fn is_shortcut(key: &str, held: &[Modifier]) -> bool {
+pub fn is_shortcut(key: &str, held: &[Modifier]) -> bool {
     let has_command = held.iter().any(|one| matches!(one, Modifier::Meta | Modifier::Ctrl));
     !held.contains(&Modifier::Alt) && has(if has_command { WITH_COMMAND } else { ALONE }, key)
 }
@@ -573,12 +625,32 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
-/// The same words as in `app/core/src/risky.rs`: it sends, buys, deletes, ends or agrees to something.
+/// The same words as in `app/core/src/risky.rs`: it sends, buys, deletes, prints, records, ends or agrees to something.
 pub fn is_risky(text: &str) -> bool {
     let said = words::plain(text);
     let all = format!(" {} ", said.join(" "));
     said.iter().any(|word| has(RISKY, word) || GLUED.iter().any(|verb| word.starts_with(verb)))
         || PHRASES.iter().any(|phrase| all.contains(&format!(" {phrase} ")))
+}
+
+/// What is to be opened, without the words that only say so: "reefhub" of "i need to open reefhub page in browser".
+fn opened(words: &[Word]) -> Option<Vec<String>> {
+    const PAGES: &[&str] = &["page", "site", "website", "webpage"];
+    let words = &words[words::begins(words, &["i need|needed|want to"]).unwrap_or(0)..];
+    // Whoever says "run the test" wants more than to see it.
+    let verb = words::begins(words, OPENS).filter(|_| !has(&["run", "start", "get"], &words[0].plain))?;
+    let mut own: Vec<String> = words[verb..].iter().map(|word| word.plain.clone()).collect();
+    let ends = |own: &[String], all: &[&str]| own.last().is_some_and(|word| has(all, word));
+    if ends(&own, &["browser", "web", "internet"]) {
+        own.pop();
+        while ends(&own, &["in", "on"]) {
+            own.pop();
+        }
+    }
+    while ends(&own, PAGES) {
+        own.pop();
+    }
+    (!own.is_empty()).then_some(own)
 }
 
 const FILLERS: &[&str] = &["please", "just", "now", "um", "uh", "eyeline", "claude", "codex"];
@@ -591,7 +663,20 @@ const FAILED: &[&str] = &[
 const CLICKED: &[&str] = &["button", "tab", "menu", "menuitem", "checkbox", "radio", "field"];
 const SECRETS: &[&str] =
     &["password", "passcode", "passwort", "pin", "code", "card", "cvc", "cvv", "secret", "iban", "ssn", "token"];
-const VAULTS: &[&str] = &["password", "keychain", "bitwarden", "lastpass", "dashlane", "keepass"];
+/// The same as in `src/mcp/tools.rs`.
+#[rustfmt::skip]
+const VAULTS: &[&str] = &[
+    "bitwarden", "lastpass", "dashlane", "keepass", "enpass", "nordpass", "proton pass", "protonpass", "roboform", "seahorse", "kwallet",
+    // The two of a Mac are called differently in every language, as their bundles say. First Passwords, and with it 1Password.
+    "passw", "passord", "contrase", "mots de passe", "senhas", "palavras‑passe", "wachtwoorden", "lösenord", "adgangskoder", "salasanat",
+    "hasła", "hesla", "heslá", "gesla", "lozinke", "jelszavak", "parole", "parolalar", "mật khẩu", "kata sandi", "kata laluan",
+    "пароли", "паролі", "συνθηματικά", "סיסמאות", "كلمات السر", "पासवर्ड", "รหัสผ่าน", "パスワード", "암호", "密码", "密碼",
+    // Then Keychain Access.
+    "keychain", "schlüsselbund", "trousseau", "llaveros", "clauers", "portachiavi", "porta‑chaves", "às chaves", "sleutelhanger",
+    "nyckelhanterare", "nøkkelring", "nøglering", "avainnippu", "pęku kluczy", "klíčenka", "kľúčenka", "verig ključev",
+    "privjesku ključeva", "kulcskarika", "portchei", "anahtar zinciri", "chuỗi khóa", "rantai kunci", "связка ключей", "ключар",
+    "κλειδοθήκη", "צרור המפתחות", "سلسلة المفاتيح", "कीचेन", "พวงกุญแจ", "キーチェーン", "키체인", "钥匙串", "鑰匙圈",
+];
 #[rustfmt::skip]
 const WITH_COMMAND: &[&str] = &[
     "f", "l", "n", "t", "o", "r", "b", "i", "u", "p", "k", "j", "g", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "=", "+",
@@ -605,12 +690,13 @@ const RISKY: &[&str] = &[
     "delete", "remove", "erase", "trash", "bin", "discard", "clear", "reset", "format", "revoke", "deactivate", "overwrite", "replace",
     "uninstall", "eject", "close", "quit", "exit", "end", "leave", "stop", "abort", "cancel", "terminate", "kill", "interrupt",
     "restart", "logout", "signout", "block", "unfriend", "unfollow", "ban", "sign", "confirm", "approve", "authorize", "accept",
-    "agree", "allow", "grant", "install", "update", "ok", "okay", "yes", "continue", "proceed", "done", "finish", "apply", "enter",
-    "return",
+    "agree", "allow", "grant", "install", "update", "ok", "okay", "yes", "continue", "proceed", "done", "finish", "apply", "print",
+    "record", "enter", "return",
 ];
 #[rustfmt::skip]
 const PHRASES: &[&str] = &[
     "log out", "log off", "log in", "shut down", "check out", "dont save", "do not save", "hang up", "turn off", "switch off", "erase all",
+    "start recording", "begin recording", "new recording", "resume recording",
 ];
 const GLUED: &[&str] = &["send", "delete", "purchase", "checkout", "unsubscribe"];
 

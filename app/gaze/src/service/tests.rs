@@ -201,7 +201,7 @@ fn a_real_camera_comes_before_that_of_a_program_and_the_chosen_one_before_both()
     next.until("the chosen one", 2.0, |_| {}, |stage| stage.uses() == Some("obs"));
 }
 
-/// A webcam on a hub with too little power, on the first day: gone and back 58 times in a minute.
+/// A webcam on a hub with too little power can come and go each second.
 #[test]
 fn a_camera_that_comes_and_goes_is_named_and_nothing_jumps() {
     let mut stage = Stage::new(&[camera("usb", false), camera("obs", true)], None, folder().join("eyes.json"));

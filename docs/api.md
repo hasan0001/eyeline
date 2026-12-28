@@ -152,6 +152,14 @@ A place is one of these:
   the window of a picture taken with `app`. `w`, `h` are the size of that image (default the frame's working size; a
   client that was sent a smaller JPEG passes its `X-Width` and `X-Height`).
 
+With `name` and without `element`, `within` (seconds, at most 20 for all of a request) lets a control still come. It has to be called
+exactly so, and is used as soon as it is there and not greyed out. Other clients go on meanwhile.
+
+A `click` with `area: [x, y, w, h]`, a part of the image, presses whatever newly appears there, one after the other: `times` is how many at
+most (1 to 60, without it 1) and `within` how long for all of them (at most 30 s, without it 10). It ends sooner when nothing new comes,
+when something large opens, at the owner's hands or first word, and before anything that sends, buys or deletes. The answer tells in `says`
+how many there were, and why it has ended. Its `result` is `done` when there were as many as `times`, and else `sent`.
+
 `open` with a `name` looks for what is called exactly so, then for the same words with other signs between them, then for
 names that contain them. What is hidden, thrown away or put away by programs does not count. If several fit equally well,
 nothing is opened (409), and the answer names their paths. On macOS the index of Spotlight is asked, elsewhere the folders of
@@ -238,9 +246,45 @@ Beside `actions` a client may give:
 
 - `check`: `false` leaves all of this out.
 - `tells`: `true` for whoever tells the user at once that it is done. The last step is watched for up to 0.8 s, whatever it opens
-  is right, and its `result` is `done` only if something was seen to come of that very step.
+  is right, and its `result` is `done` only if something was seen to come of that very step. If others went before it, the window
+  first comes to rest, for 0.8 s at most, so that what they bring about does not count for it.
+- `claims`: `true` beside `tells` if the user is told something that cannot be taken back or that they rely on: it is deleted,
+  sent, bought or saved. The same goes without it for a last step on a button that is called "Send", "Delete" or the like. Then
+  `result` is `done` only if the thing itself was seen to go from its place: what was chosen before, or the text from its field.
+  Where nobody knows what was chosen, the button has to go, and the page to hold fewer words than before. A menu or a question
+  that only closes, a button with another name and another page are no proof.
+- `loads`: `true` for whoever looks at the window right after the steps. When the last one is a click on a link, the answer comes only
+  when the page that it opens is there, 2.5 s later at the latest. Else a picture shows a page that is still loading.
 - `before` and `more`, for a script that sends its steps in parts: how many went before these, from which the steps are
   counted, and whether more may come, so that the last one is watched too.
+
+### What changes, in words
+
+A flash, a message that goes again or the order in which things light up is over before anybody can look. So beside `actions` a client
+may give `watch`, 1 to 20 seconds. The screen is watched from before the first step until that long after the last one, and the answer has
+`changes` as well:
+
+```json
+{"ok": true, "did": [{"by": "background", "result": "done"}],
+ "changes": {"says": "Watched for 3.0 s.\n1.0 s: A at 412, 300 turned white for 0.3 s", "looks": 90,
+             "list": [{"at": 1.0, "for": 0.3, "place": "A", "x": 412, "y": 300, "w": 110, "h": 110, "from": "blue", "to": "white", "yours": false}],
+             "picture": {"w": 1254, "h": 784, "window": 812}}}
+```
+
+- `says` is all of it in few words, for an AI. `list` has at most 30 changes, the largest ones. `looks` is how many pictures were looked at.
+- Times are seconds after the last step. A place keeps its letter. `x` and `y` are its middle, in pixels of the picture that `/frame` gives
+  with the same parameters (`preset`, `max_w`, `max_h`, `app`), which go into the address of `/act`. With `app` only that window counts.
+- `for` is missing when the place did not go back to how it was. `yours` marks what a click, a drag or a scroll of the client itself has
+  changed.
+- What moves all the time, such as a film, a clock or the owner's pointer, is left out.
+- When the screen gives no picture or another window lies over this one, the steps are done all the same, and `says` tells that nobody
+  could watch.
+
+`GET /changes?seconds=N` watches in the same way without a step and answers with what stands in `changes`, or with 503 when the screen gives
+no picture. Over the WebSocket, `act` takes `watch` and `app` as well.
+
+`POST /changes/end`, without a body, is for an eye whose owner begins to speak: what its conversation watches ends at once with what was
+seen until then and `"early": true`, also what begins within the next second. Tasks in the background and other clients watch on.
 
 ### Who gives way
 
@@ -322,9 +366,21 @@ are. `rest` are the words that they do not deal with, always the end of `text`, 
 the sentence, and `{"more": true}`, only while it is not over, that the next words may make an order of it. A `hint` can stand
 beside any of these: one line for the AI, such as the files that could be meant.
 
+An eye that can press things sends `"presses": true`. Then an order of several steps is carried out one by one: "open Slack, go to
+the design channel and open the files tab". With `"again": true` in the answer, ask for `rest` as soon as the steps are done, and
+not an AI, since then the screen is another one. A step that they take back ("open Slack, no wait, open Notes") is left out.
+
+With `"flows": true` they are still speaking, and `text` holds only the words that will not change any more. The first step comes
+as soon as two words of the next one have been said, so that Slack opens while they say the rest. Until then, and for what is
+typed, asked, deleted, sent or taken back, the answer is `{"more": true}`.
+
+In a pause, where `is_over` is `false`, the answer can already press something that only opens or shows, if nothing else on the screen can
+be meant. Then `rest` is its name and `again` is `true`: ask for it once more when the sentence is over, since the ear may have heard
+another word by then. If nothing is left to do, `done` is `nothing more` and the only step a `wait` of 1 ms.
+
 Known are, in English:
 
-- a page by its address or by the name of one of about 100 well-known sites, also "in Safari", and "in Helium, ..." before all of
+- a page by its address or by the name of one of about 100 well-known sites, also "in Safari", and "in Firefox, ..." before all of
   it, and two of them in one sentence: "open YouTube and Gmail"
 - a search of the web, of YouTube, Google Maps, Wikipedia, Amazon, GitHub, Gmail and others. "Search for ..." alone only where
   the browser in front has an empty new tab, or after an order that opens one
@@ -370,7 +426,8 @@ after 20 s:
 `drag`, `key`, `open` or `still`. The news comes right before the action, which does not wait for anybody to draw it.
 
 `GET /done?within=N` says what the eye's own AI did in the last N milliseconds, the oldest first, so that the eye can do it by
-itself when the owner says the same again. It is kept in memory only, at most 64 actions:
+itself when the owner says the same again, and knows which app the AI has worked in last when another one is in front. It is kept in
+memory only, at most 64 actions:
 
 ```json
 {"done": [{"doing": "click", "app": "Mail", "role": "button", "label": "Archive", "worked": true},
@@ -398,7 +455,25 @@ After a page was opened, `act` also names what can be filled in there, in a text
 names it within 1.5 s.
 
 When the engine stops a row of steps, `act` answers with the new picture of that window and one text that begins with
-`STOPPED`, not with an error. A script ends there, and what it printed is told too.
+`STOPPED`, not with an error. A script ends there, and what it printed is told too. The same goes for a step that is refused and that nobody
+can put right without a look, such as a control that is gone or greyed out. Everything else that goes wrong has `isError`. Go by that and not
+by the first words, since only some of it begins with `Not done`.
+
+The steps that a stop has left are kept for 3 minutes, and the answer ends by saying how many. `{"rest": true}` does them, after the
+`actions` beside it if there are any, with the `done` and the `watch` of the act that they are from. They go through the same checks as any
+others. The rest ends before a step that may send, buy or delete something, as far as its words tell: also before a click on an `element`
+whose name nobody has told the connector, before a shortcut that does more than choose, copy, save or open, and before a click at a place
+that comes after all that is typed. Nothing is kept when the window had changed before the first step, because the steps were written for
+what was there before. The rest is refused when the window has another size since. A script that was stopped on its way has none, but
+the steps at its end are kept like any others. A few steps of another act in between change nothing in it. But it is gone after a script,
+after a step that opens something, after as many steps as were left, and when nobody knows how far it came. If nothing is left, the `actions`
+beside it are done alone, and the answer says so.
+
+A step of `act` may fill many cells of a board, a table or a form of even cells: `{"type": "type", "grid": [left, top, right, bottom],
+"rows": ["..6", "3.."]}`, with the outer edges in pixels of the picture. Each cell has a letter, or a longer text between two `|` or in a
+list of its own. A point leaves it as it is. It counts as one step for each cell that is filled, in reading order. Rows that can be meant
+in two ways, such as with a blank for a cell, are refused before anything is done. A script does the same with
+`type([left, top, right, bottom], rows)`. It may think for 15 s between two steps.
 
 | Variable | Meaning |
 |---|---|
@@ -406,5 +481,7 @@ When the engine stops a row of steps, `act` answers with the new picture of that
 | `EYELINE_APP`, `EYELINE_BAR` | another place for the engine and for the bar |
 | `EYELINE_SEES=1` | the program that runs the connector shows the AI the screen itself, as `GET /frame?preset=claude` gives it. `act` then takes pixels in a picture of that size without a `look` before it |
 | `EYELINE_TELLS=1` | that program tells the user at once what `act` has done. `act` then takes `done`, the words for it. If all steps went well, and the last one was seen to work or changed the window, a text part of the answer begins with `They have just been told: ` and these words as a JSON string, for the program to say |
+| `EYELINE_READS=1` | that program gives the AI pictures as files, and to open one is another step. `look` and `act` then also tell the words in the window, and a refused step tells them and what can be pressed there instead of the picture. Of apps that keep passwords neither is told, only that they do, and by that `eyeline-mind shows-picture` leaves their pictures where they are. When the AI was told the words of that window less than 3 minutes ago, and no other's since, it gets only what is new in them and what has gone, unless it asks with `look` |
+| `EYELINE_REST=FILE` | where that program writes down an act that it has held back because the user began to speak: `{"args": <its arguments>, "at": <seconds since 1970>}`. `act` with `"rest": true` then does that one if it is newer than what a stop has left, and removes the file. Without arguments, `{"args": {}, "at": ...}`, that act was given up, and what an older stop has left is not done either. A script is run anew, up to a step that may send, buy or delete something |
 | `EYELINE_WAITS=1` | that program lets a tool go on in the background and tells the AI what came of it. The AI then gets `tell_me_when` too, which watches an app or a file for up to 25 minutes, and `act` takes the `task` of `POST /act` from the program |
 | `EYELINE_WAITS=FOLDER` | for an AI whose program cannot do that. `tell_me_when` answers at once and writes what is wanted into this folder, as a JSON file. The program watches the folder, runs a connector of its own with `EYELINE_WAITS=1` and tells the AI what that one says |

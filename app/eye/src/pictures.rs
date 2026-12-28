@@ -204,11 +204,13 @@ fn calm(taste: Taste, place: Option<(f64, f64)>) -> Panel {
     panel.hear(News::Providers(providers::sample()), start);
     let may_click = Some(true);
     let usage = [
+        "Your Claude plan, with everything that uses it:",
+        "This week: 40 % used, until Friday 2:00 PM",
+        "These 5 hours: 62 % used, until 3:00 PM",
+        "Only Eyeline, today: less than 1 % of a week",
+        "Only Eyeline, in 7 days: about 4 % of a week",
         "Today: 81 orders, 30 of them without Claude",
         "In 7 days: 402 orders, 131 of them without Claude",
-        "Your Claude plan, with everything that uses it:",
-        "These 5 hours: 62 % used, until 3:00 PM",
-        "This week: 40 % used, until Friday 2:00 PM",
     ];
     let state = State {
         mode: Mode::Listening,
@@ -216,6 +218,7 @@ fn calm(taste: Taste, place: Option<(f64, f64)>) -> Panel {
         mind: "Claude".into(),
         may_click,
         usage: usage.map(Into::into).into(),
+        week: "40 % this week".into(),
         saving: Some(Saving::Automatic),
         ..State::default()
     };

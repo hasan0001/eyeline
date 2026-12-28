@@ -90,6 +90,132 @@ fn the_same_order_with_other_words_needs_no_ai_the_next_time() {
     }
 }
 
+/// "Skip" comes some seconds into the film, and this time perhaps later than the last.
+#[test]
+fn what_had_to_be_waited_for_gets_its_time_again() {
+    let comes = |app: &str, label: &str, seconds: Option<u64>| {
+        let within = seconds.map(Duration::from_secs);
+        let at = Place::Named { name: label.into(), role: None, within, came: None };
+        let what = Do::Click { at, button: Button::Left, count: 1 };
+        Seen { on: Some(Called { role: "button", label: label.into() }), ..did(app, what) }
+    };
+    let all = Routines::default();
+    let film = |seconds| vec![comes("Helium", "Skip", seconds)];
+    assert!(learn(&all, "Press skip", "Done.", film(Some(12))));
+    // It was there at once, and that is no other order.
+    assert!(learn(&all, "Press skip", "Done.", film(None)));
+    let click = |name: &str| json!({"type": "click", "name": name, "role": "button", "app": "Helium"});
+    let mut skip = click("Skip");
+    skip["within"] = json!(12.0);
+    assert_eq!(known(&all, "Press skip", "Notes"), Some(json!([skip])));
+    assert!(learn(&all, "Press skip", "Done.", film(Some(20))));
+    skip["within"] = json!(20.0);
+    assert_eq!(known(&all, "Press skip", "Notes"), Some(json!([skip])));
+    // The engine takes it as it is written down.
+    assert!(crate::input::parse_items(&skip).is_ok());
+    // Another button is another order, whatever its time.
+    assert!(learn(&all, "Press skip", "Done.", vec![comes("Helium", "Mute", Some(20))]));
+    assert_eq!(known(&all, "Press skip", "Notes"), None);
+    // And so does a text that waits for its field.
+    let into = Place::Named { name: "Search".into(), role: None, within: Some(Duration::from_secs(5)), came: None };
+    let mut types = types("Mail", "Search", "cats\n");
+    types.step.what = Do::Type { into: Some(into), text: "cats\n".into() };
+    assert_eq!(one("search Mail for cats", "Done.", vec![types]).unwrap().steps[0]["within"], 5.0);
+}
+
+#[test]
+fn what_only_opens_is_found_in_other_words_too_unless_they_say_something_else() {
+    let all = Routines::default();
+    let opens = |url: &str| vec![did("Helium", Do::Open { which: Which::Page(url.into()), front: true })];
+    learn(&all, "I need to open Reefhub on in browser.", "Done.", opens("https://reefhub.example/"));
+    learn(&all, "Open the tide watch test.", "Done.", opens("https://tides.example/test"));
+    learn(&all, "Open the calendar.", "Done.", opens("https://dates.example/"));
+    learn(&all, "Look for red shoes in the shop.", "Done.", opens("https://shop.example/find?q=red+shoes"));
+    learn(
+        &all,
+        "Open the harbour notes.",
+        "Done.",
+        vec![opens("https://harbour.example/").remove(0), key("Helium", "f", true)],
+    );
+    let alike = |text: &str| {
+        let fit = all.alike(text, &words::split(text), Some("Notes"))?;
+        Some(fit.steps[0]["url"].as_str().unwrap().to_string())
+    };
+    for (text, url) in [
+        ("Go to Reefhub.", "https://reefhub.example/"),
+        ("Can you pull up Reefhub in my browser?", "https://reefhub.example/"),
+        ("Take me to the tide watch test.", "https://tides.example/test"),
+        ("Show me my calendar.", "https://dates.example/"),
+    ] {
+        assert_eq!(alike(text).as_deref(), Some(url), "{text}");
+    }
+    for text in [
+        "Open Reefhub Desktop.",
+        "Open the Reefhub page of Ann.",
+        "Close the calendar.",
+        "Turn off the calendar.",
+        "Open the last calendar.",
+        "Don't open Reefhub.",
+        "Open the calendar or the notes.",
+        "What is Reefhub?",
+        "Do the tide watch test.",
+        "Take me to the tide watch.",
+        "Run the tide watch test.",
+        "Start the tide watch test.",
+        "Go to the test.",
+        "Open the typing test.",
+        "Show me red shoes in the shop.",
+        "Go to the harbour notes.",
+        "Open it.",
+        "Reefhub.",
+    ] {
+        assert_eq!(alike(text), None, "{text}");
+    }
+}
+
+/// The narrower page is not the one that they mean, and nobody would tell them that it is another one.
+#[test]
+fn who_says_less_or_another_kind_of_thing_than_was_learnt_does_not_get_that() {
+    let page = || vec![did("Helium", Do::Open { which: Which::Page("https://one.example/".into()), front: true })];
+    for (learnt, said) in [
+        ("Open the reef tracker archive.", "Go to the reef tracker."),
+        ("Open the garden plan of Tom.", "Open the garden plan."),
+        ("Open the staging admin console.", "Open the admin console."),
+        ("Open the harbour project invoices.", "Show me the harbour project."),
+        ("Open the quarterly budget draft.", "Go to the quarterly budget."),
+        ("Open Blue Harbour Desktop.", "Go to Blue Harbour."),
+        ("Open Anna's travel plan.", "Open the travel plan."),
+        ("Open the test garden plan.", "Go to the garden plan."),
+        ("Open the garden mail.", "Go to the garden chat."),
+        ("Open the garden video.", "Show me the garden document."),
+        ("Open the garden folder.", "Go to the garden."),
+        ("Open the letter to Tom.", "Go to the letter from Tom."),
+        ("Open the reef tracker.", "Go to the reef tracker archive."),
+        ("Open the reef app.", "Go to the reef page."),
+        ("Open the reef tracker.", "Go to the reef tracker tab."),
+        ("Open Back Garden.", "Open the garden."),
+        ("Open the check in page.", "Go to the check page."),
+    ] {
+        let all = Routines::default();
+        assert!(learn(&all, learnt, "Done.", page()), "{learnt}");
+        let fit = all.alike(said, &words::split(said), Some("Notes"));
+        assert!(fit.is_none(), "{learnt} ... {said}");
+    }
+}
+
+/// The AI opened one page and then another one for the same words, so nobody knows which of them is right.
+#[test]
+fn what_once_was_something_else_is_not_taken_in_other_words_either() {
+    let all = Routines::default();
+    for url in ["https://a.example/", "https://b.example/"] {
+        let opens = Do::Open { which: Which::Page(url.into()), front: true };
+        assert!(learn(&all, "Open the reef tracker.", "Done.", vec![did("Helium", opens)]));
+    }
+    for text in ["Open the reef tracker.", "Go to the reef tracker.", "Show me the reef tracker."] {
+        assert!(all.alike(text, &words::split(text), Some("Notes")).is_none(), "{text}");
+    }
+}
+
 #[test]
 fn what_only_opens_is_used_after_once_and_anything_else_after_twice() {
     let all = Routines::default();

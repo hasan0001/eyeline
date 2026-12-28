@@ -102,11 +102,11 @@ fn nothing_is_sent_early_that_lacks_its_end() {
 #[test]
 fn somebody_who_looks_for_words_is_not_sent_again_and_again() {
     let mut bar = bar();
-    bar.pause("I want");
-    bar.pause("I want this mail");
-    bar.pause("I want this mail gone");
+    bar.pause("I see");
+    bar.pause("I see this mail");
+    bar.pause("I see this mail again");
     assert_eq!(bar.outside().told.len(), 2);
-    bar.said("I want this mail gone.");
+    bar.said("I see this mail again.");
     assert_eq!(bar.outside().told.len(), 3);
 }
 
@@ -120,40 +120,161 @@ fn closing_the_microphone_takes_it_back() {
     assert!(bar.outside().said.is_empty());
 }
 
+/// The words lack nothing, and they are silent. It is ready a second before the ear is sure that this was all.
+#[test]
+fn what_does_no_harm_waits_only_for_a_moment() {
+    for (said, after) in [
+        ("What is this", Some(350)),
+        ("The blue one", Some(750)),
+        ("Delete the blue one", None),
+        ("What is this and type hello", None),
+    ] {
+        let mut bar = bar();
+        bar.pause(said);
+        assert_eq!(bar.outside().told.len(), 1, "{said}");
+        bar.pass(ms(after.unwrap_or(3000) - 40));
+        assert!(bar.outside().lets_harmless.is_empty(), "{said}");
+        bar.pass(ms(40));
+        assert_eq!(bar.outside().lets_harmless.len(), usize::from(after.is_some()), "{said}");
+        bar.hear([Heard::Begins]);
+        assert_eq!(bar.outside().lets_harmless.last(), after.map(|_| &false), "{said}: they speak again");
+        assert_eq!(bar.outside().interrupts, 0);
+    }
+}
+
+#[test]
+fn what_was_done_in_a_pause_stays_and_the_rest_is_told() {
+    for (goes_on, told) in [(true, 2), (false, 1)] {
+        let mut bar = bar();
+        bar.pause("What is this");
+        bar.pass(ms(400));
+        bar.think([Thought::Doing(text("Clicking")), Thought::WentOut, saying("A garden. ")]);
+        assert!(bar.outside().said.is_empty(), "nothing is said into their pause");
+        if goes_on {
+            bar.hear([Heard::Begins]);
+            bar.words("What is this and who made it");
+            assert_eq!(bar.outside().hands_wait, [true], "its next step waits for them");
+            assert_eq!(bar.outside().releases, 0);
+        }
+        bar.said(if goes_on { "What is this and who made it?" } else { "What is this?" });
+        bar.pass(ms(1500));
+        assert_eq!((bar.outside().interrupts, bar.outside().told.len()), (0, told));
+        assert_eq!(bar.outside().releases, 1);
+        if goes_on {
+            let told = bar.outside().told[1].0.clone();
+            assert!(
+                told.starts_with("What is this and who made it?\n(You had “What is this” of this already"),
+                "{told}"
+            );
+        }
+    }
+}
+
+/// The ear was too quick, and they go on. The first step is done already, so nothing begins anew.
+#[test]
+fn what_was_done_in_a_pause_stays_when_they_go_on_after_the_end() {
+    let mut bar = bar();
+    bar.pause("What is this");
+    bar.pass(ms(400));
+    bar.think([Thought::WentOut]);
+    bar.said("What is this?");
+    bar.pass(ms(700));
+    bar.words("and who made it");
+    assert_eq!((bar.outside().interrupts, bar.outside().hands_wait.last()), (0, Some(&true)));
+    bar.said("And who made it?");
+    bar.pass(ms(1500));
+    assert_eq!(bar.outside().told_texts(), ["What is this", "And who made it?"]);
+}
+
+/// The ear had heard another word for a moment.
+#[test]
+fn nobody_hears_twice_what_was_begun_in_a_pause() {
+    let mut bar = bar();
+    bar.pause("What is this");
+    bar.pass(ms(400));
+    bar.think([Thought::WentOut]);
+    bar.words("What is this and");
+    bar.said("What is this?");
+    bar.pass(ms(1500));
+    assert_eq!((bar.outside().interrupts, bar.outside().told.len(), bar.outside().releases), (0, 1, 1));
+}
+
+#[test]
+fn it_begins_in_a_pause_as_soon_as_the_answer_before_has_ended() {
+    let mut bar = bar();
+    bar.said("Where do I put it?");
+    bar.think([saying("Which one do you mean? ")]);
+    bar.tell(News::Silence);
+    bar.pause("I mean the blue one");
+    assert_eq!(bar.outside().told.len(), 1, "it is busy");
+    bar.think([Thought::Done]);
+    bar.rest();
+    assert_eq!(bar.outside().told_texts(), ["Where do I put it?", "I mean the blue one"]);
+    assert!(bar.outside().is_holding);
+    bar.said("I mean the blue one.");
+    assert_eq!(bar.outside().told.len(), 2);
+    assert!(!bar.outside().is_holding);
+}
+
+/// They answer while the voice still asks.
+#[test]
+fn it_begins_while_the_voice_is_silent_for_them() {
+    let mut bar = bar();
+    bar.said("Where do I put it?");
+    bar.think([saying("Which one do you mean? There are two of them. "), Thought::Done]);
+    bar.words("I mean the blue one");
+    assert!(bar.outside().is_paused);
+    bar.pause("I mean the blue one");
+    assert_eq!(bar.outside().told.len(), 2);
+    bar.said("I mean the blue one.");
+    assert!(bar.outside().is_paused, "the new answer takes the place of the old one");
+    bar.think([saying("On the shelf. ")]);
+    assert_eq!((bar.outside().hushes, bar.outside().said.last().cloned()), (1, Some(text("On the shelf."))));
+}
+
 /// Everything in every order: a mind that acts and speaks as fast as it can and hears of everything late, and a person who
 /// goes on, stops, types, or is only noise.
 #[test]
 fn half_a_sentence_never_causes_anything() {
-    let (mut early, mut joined) = (0, 0);
+    let (mut early, mut joined, mut begun) = (0, 0, 0);
     for seed in 1..=400 {
         let world = World::live(seed, false);
         let outside = world.outside.borrow();
         let (last, told) = (outside.last.as_deref(), words(&outside.told).join(" "));
         assert!(last.is_none_or(|last| told.ends_with(last)), "{seed}: {last:?} was lost, it heard {told}");
         early += outside.early;
+        begun += outside.begun.len();
         joined += u32::from(last.is_some_and(|last| told != last));
     }
     // Otherwise it proves nothing.
     assert!(early > 200, "only {early} sentences were sent before their end");
+    assert!(begun > 40, "only for {begun} sentences something was done before their end");
     assert!(joined > 30, "only {joined} sentences went on after their end");
 }
 
 /// The same with an engine that knows some of the sentences, or a part of them, and says so sooner or later.
 #[test]
 fn every_sentence_is_carried_out_once_by_the_engine_or_the_ai() {
-    let (mut early, mut by_engine, mut dropped, mut settled) = (0, 0, 0, 0);
+    let (mut early, mut by_engine, mut dropped, mut settled, mut broken_off) = (0, 0, 0, 0, 0);
     for seed in 1..=1500 {
         let world = World::live(seed, true);
         let outside = world.outside.borrow();
         let (told, carried) = (words(&outside.told).join(" "), outside.carried.join(" "));
-        let is_done = |last: &str| told.ends_with(last) || carried.ends_with(last);
+        // A step of the sentence before can come between two of the last one.
+        let is_carried = |last: &str| {
+            let mut all = carried.split(' ');
+            last.split(' ').all(|word| all.any(|one| one == word))
+        };
+        let is_done = |last: &str| told.ends_with(last) || is_carried(last);
         let last = outside.last.as_deref();
         assert!(last.is_none_or(is_done), "{seed}: {last:?} was lost, the AI heard {told}, the engine did {carried}");
         early += outside.early;
         by_engine += outside.carried.len();
         dropped += outside.dropped;
         settled += outside.settled;
+        broken_off += outside.broken_off;
     }
+    assert!(broken_off > 25, "only {broken_off} times something else took the place of the work");
     assert!(early > 500, "only {early} sentences were sent before their end");
     assert!(by_engine > 500, "only {by_engine} were carried out by the engine");
     assert!(dropped > 50, "only {dropped} times the AI had begun with one that the engine knew");
@@ -192,6 +313,9 @@ struct Outsiders {
     asked: BTreeMap<String, String>,
     held: Vec<String>,
     is_holding: bool,
+    /// What does no harm goes out all the same, and for these beginnings of sentences it has.
+    lets_harmless: bool,
+    begun: BTreeSet<String>,
     ids: u32,
     said: Vec<String>,
     /// Everything the person has finished saying.
@@ -209,6 +333,9 @@ struct Outsiders {
     /// So often the AI had to forget something that the engine has carried out, and so many answers were settled.
     dropped: u32,
     settled: u32,
+    /// The end of the old work is on its way to the engine, and so often that was so.
+    ends_old: bool,
+    broken_off: u32,
 }
 
 impl Outsiders {
@@ -227,7 +354,12 @@ impl Outsiders {
     }
 
     fn check(&mut self, text: &str, what: &str) {
-        if !self.is_meant(&words(text)) {
+        // Once something was done for a beginning, the rest of that counts too, but not before they have finished.
+        let said = words(text);
+        let begins_one = |last: &[String]| self.meant.iter().any(|all| all.starts_with(&last.join(" ")));
+        let is_begun = self.begun.contains(&said.join(" "))
+            && (0..said.len()).any(|end| self.is_meant(&said[..end]) && begins_one(&said[end..]));
+        if !is_begun && !self.is_meant(&said) {
             self.wrongs.push(format!("{what} for “{text}”"));
         }
         if self.whole.contains(&words(text).join(" ")) {
@@ -263,17 +395,25 @@ impl Outsiders {
                 self.early += u32::from(self.is_holding);
                 self.told.clone_from(&text);
                 // The newest message counts, and it can want everything at once.
-                let steps = ["say", "act", "ask", "say", "act", "done"];
-                let ends = ["do", "act", "say", "settle", "look", "done"];
+                let steps = ["show", "say", "act", "ask", "say", "act", "done"];
+                let ends = ["show", "do", "act", "say", "settle", "look", "done"];
+                // One step takes long, and they say something else meanwhile.
+                let long = [&["do"][..], &["wait"; 40], &["act", "say", "done"]].concat();
                 self.ids += 1;
-                let steps = if self.has_engine && self.ids.is_multiple_of(2) { &ends[..] } else { &steps[..] };
+                let steps = match self.ids % 4 {
+                    1 if self.has_engine => &long[..],
+                    0 | 2 if self.has_engine => &ends,
+                    _ => &steps,
+                };
                 self.plan = steps.iter().map(|step| (text.clone(), *step)).collect();
             }
             Order::Hold => {
-                self.is_holding = self.plan.is_empty();
+                (self.is_holding, self.lets_harmless) = (self.plan.is_empty(), false);
                 self.thinks(Thought::Holds(self.is_holding));
             }
-            Order::Wait => self.is_holding = true,
+            Order::Wait => (self.is_holding, self.lets_harmless) = (true, false),
+            Order::Harmless(on) => self.lets_harmless = on && self.is_holding,
+            Order::Forget => {}
             Order::Release => {
                 self.is_holding = false;
                 for text in std::mem::take(&mut self.held) {
@@ -306,9 +446,17 @@ impl Outsiders {
         match step {
             // In words that nobody takes for its echo when the person says them.
             "say" => self.thinks(saying(&format!("({}). ", words(&text).join("x ") + "x"))),
+            // It waits, or goes out before they have finished.
+            "show" if self.is_holding && !self.lets_harmless => self.plan.push_front((text, "show")),
+            "show" if self.is_holding => {
+                self.begun.insert(words(&text).join(" "));
+                self.thinks(Thought::WentOut);
+            }
+            "show" => {}
             "act" if self.is_holding => self.held.push(text),
             "act" => self.act(&text),
             "do" => self.thinks(Thought::Doing("Clicking".into())),
+            "wait" => {}
             "look" => self.thinks(Thought::Doing("Looking at the screen".into())),
             "settle" => {
                 self.settled += 1;
@@ -330,7 +478,11 @@ struct Outsider(Rc<RefCell<Outsiders>>);
 
 impl Mind for Outsider {
     fn order(&mut self, order: Order) {
-        self.0.borrow_mut().orders.push_back(order);
+        let mut outside = self.0.borrow_mut();
+        if outside.ends_old && matches!(order, Order::Tell { .. }) {
+            outside.wrongs.push("told while the end of the old work could still end the new".into());
+        }
+        outside.orders.push_back(order);
     }
 }
 
@@ -377,6 +529,9 @@ impl Hands for Outsider {
     }
     fn act(&mut self, id: u64, deed: &Deed, _: Option<&str>) {
         let mut outside = self.0.borrow_mut();
+        if outside.ends_old {
+            outside.wrongs.push("a step of the eye that ends with the old work".into());
+        }
         let Deed::Steps(steps) = deed else { return outside.wrongs.push(format!("{deed:?}")) };
         let carried = steps[0]["words"].as_str().unwrap().to_string();
         if steps[0]["whole"] == true {
@@ -387,6 +542,9 @@ impl Hands for Outsider {
     }
     fn handled(&mut self, id: u64, _: Duration) {
         self.0.borrow_mut().news.push_back(News::Handled { id, done: Vec::new() });
+    }
+    fn clear_step(&mut self, id: u64, _: &str, _: Option<&str>) {
+        self.0.borrow_mut().news.push_back(News::Known { id, known: crate::Known::default() });
     }
     fn order(&mut self, id: u64, text: &str, _: Option<&str>, is_over: bool) {
         self.0.borrow_mut().news.push_back(News::Known { id, known: Outsiders::knows(text, is_over) });
@@ -401,6 +559,17 @@ impl Hands for Outsider {
     fn lift(&mut self, id: u64) {
         self.0.borrow_mut().news.push_back(News::Lifted { id, done: true });
     }
+    fn break_off(&mut self, id: u64) {
+        {
+            let mut outside = self.0.borrow_mut();
+            if outside.news.iter().any(|news| matches!(news, News::Acted { .. })) {
+                outside.wrongs.push("its own step was under way when the old work was ended".into());
+            }
+            (outside.ends_old, outside.broken_off) = (true, outside.broken_off + 1);
+        }
+        self.lift(id);
+    }
+    fn they_speak(&mut self) {}
 }
 
 struct World {
@@ -420,7 +589,7 @@ impl World {
         for _ in 0..world.chance.within(1, 3) {
             world.speak();
         }
-        (0..30).for_each(|_| world.settle());
+        (0..60).for_each(|_| world.settle());
         {
             let outside = world.outside.borrow();
             assert!(outside.wrongs.is_empty(), "{seed}: {:?}", outside.wrongs);
@@ -469,6 +638,9 @@ impl World {
                 }
                 1 => {
                     let news = self.outside.borrow_mut().news.pop_front();
+                    if matches!(news, Some(News::Lifted { .. })) {
+                        self.outside.borrow_mut().ends_old = false;
+                    }
                     self.tell(news.unwrap_or(News::Clock));
                 }
                 _ => self.outside.borrow_mut().step(),
@@ -487,12 +659,18 @@ impl World {
     fn speak(&mut self) {
         let mut all = vec!["kindly", "tidy", "this", "folder", "now", "carefully", "never"];
         let mut said: Vec<&str> = Vec::new();
+        // Half of them order something else than what the AI is at.
+        let begins =
+            [["softly", "slowly", "neatly"], ["finish", "summarize", "translate"]][self.chance.within(0, 1) as usize];
+        let first = begins[self.sentences];
+        self.sentences += 1;
         if self.outside.borrow().has_engine {
             // Or nobody could tell a sentence that is said twice from one that is done twice. And the eye itself takes "now"
             // for politeness.
             all[4] = "gladly";
-            said.push(["softly", "slowly", "neatly"][self.sentences]);
-            self.sentences += 1;
+            said.push(first);
+        } else if self.chance.one_in(2) {
+            said.push(first);
         }
         self.hear(Heard::Begins);
         self.settle();
@@ -520,6 +698,8 @@ impl World {
         }
         let said = said.join(" ");
         self.outside.borrow_mut().meant.insert(said.clone());
+        // The AI may have it without the "please" behind it.
+        self.outside.borrow_mut().meant.extend(said.strip_suffix(" please").map(String::from));
         self.outside.borrow_mut().last = Some(said.clone());
         self.hear(Heard::Said(said[..1].to_uppercase() + &said[1..] + "."));
         self.settle();

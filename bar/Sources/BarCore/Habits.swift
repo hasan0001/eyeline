@@ -236,7 +236,19 @@ import Foundation
         """)
     /// It keeps passwords, by its name.
     static func isVault(_ app: String) -> Bool { vaults.contains(where: app.lowercased().contains) }
-    private static let vaults = ["password", "keychain", "bitwarden", "lastpass", "dashlane", "keepass"]
+    /// The same as in `src/mcp/tools.rs`.
+    private static let vaults = [
+        "bitwarden", "lastpass", "dashlane", "keepass", "enpass", "nordpass", "proton pass", "protonpass", "roboform", "seahorse", "kwallet",
+        // The two of a Mac are called differently in every language, as their bundles say. First Passwords, and with it 1Password.
+        "passw", "passord", "contrase", "mots de passe", "senhas", "palavras‑passe", "wachtwoorden", "lösenord", "adgangskoder", "salasanat",
+        "hasła", "hesla", "heslá", "gesla", "lozinke", "jelszavak", "parole", "parolalar", "mật khẩu", "kata sandi", "kata laluan",
+        "пароли", "паролі", "συνθηματικά", "סיסמאות", "كلمات السر", "पासवर्ड", "รหัสผ่าน", "パスワード", "암호", "密码", "密碼",
+        // Then Keychain Access.
+        "keychain", "schlüsselbund", "trousseau", "llaveros", "clauers", "portachiavi", "porta‑chaves", "às chaves", "sleutelhanger",
+        "nyckelhanterare", "nøkkelring", "nøglering", "avainnippu", "pęku kluczy", "klíčenka", "kľúčenka", "verig ključev",
+        "privjesku ključeva", "kulcskarika", "portchei", "anahtar zinciri", "chuỗi khóa", "rantai kunci", "связка ключей", "ключар",
+        "κλειδοθήκη", "צרור המפתחות", "سلسلة المفاتيح", "कीचेन", "พวงกุญแจ", "キーチェーン", "키체인", "钥匙串", "鑰匙圈",
+    ]
     private static let withCommand = list("f l n t o r b i u p k j g 0 1 2 3 4 5 6 7 8 9 = + - [ ] , up down left right home end pageup pagedown")
     private static let alone = list("playpause up down left right home end pageup pagedown f5 f11")
 }

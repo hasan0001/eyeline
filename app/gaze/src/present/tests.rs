@@ -15,7 +15,7 @@ fn those_that_are_there_from_the_start_can_be_used_at_once() {
     assert_eq!(present.steady(6.6), [camera("usb"), camera("phone")]);
 }
 
-/// A real one did this 58 times in a minute, on a hub with a mouse and a receiver.
+/// A webcam on a hub with too little power can come and go each second.
 #[test]
 fn a_camera_that_comes_and_goes_is_not_offered_and_told() {
     let mut present = Present::default();

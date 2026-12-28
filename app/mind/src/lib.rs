@@ -7,18 +7,23 @@
 mod accounts;
 mod acp;
 mod agents;
+mod brake;
 mod briefing;
 mod child;
 mod claude;
 mod codex;
+mod early;
 mod find;
 mod kept;
 mod login;
 mod memory;
 mod models;
 mod past;
+mod rest;
 mod running;
+mod shown;
 mod sight;
+mod spent;
 mod system;
 mod talk;
 mod tasks;
@@ -80,6 +85,14 @@ pub fn open(provider: &str, mut setup: Setup, tell: Tell<Thought>) -> Option<Box
         }
     };
     Some(Box::new(running))
+}
+
+/// How this program is started by an AI's program that wants the picture of a tool's answer, and its answer to that. See `shown`.
+pub use shown::WORD as SHOWS_PICTURE;
+
+/// `about`: all that it is told.
+pub fn shows_picture(about: &str) -> String {
+    shown::picture(about).to_string()
 }
 
 /// Another AI that the person is signed in to, so that it can go on at once. It asks the programs of the usual ones, which can

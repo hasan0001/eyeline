@@ -262,16 +262,24 @@ impl Elements {
             let known = kept.1.iter().find(|known| known.id == id).ok_or_else(gone)?;
             (known.node.clone(), known.target.clone(), known.role, known.facts.clone())
         };
+        // The AI goes on from what is there now, as for a name that is not there.
+        let not_it = |why: &str| {
+            let all = self.list(&target, false).unwrap_or_default();
+            ActError {
+                look: true,
+                ..ActError::new(409, format!("STOPPED: {why}. {} shows {}.", target.app.name, told(&all)))
+            }
+        };
         let now = node.facts().map(|facts| labelled(&node, facts)).map_err(|fault| match fault {
-            Fault::Gone => ActError::new(409, GONE),
+            Fault::Gone => not_it(GONE),
             Fault::Perhaps => ActError::new(409, format!("{} does not answer", target.app.name)),
             Fault::No(why) => ActError::new(409, why),
         })?;
         // A list may give the same row to another entry.
         if now.role != was.role || (now.label != was.label && !was.is_text()) {
-            return Err(ActError::new(409, format!("element {id} is another one by now; list the elements again")));
+            return Err(not_it(&format!("element {id} is another one by now, so nothing was done")));
         }
-        let target = desk::target_of(&node, &target).ok_or_else(|| ActError::new(409, GONE))?;
+        let target = desk::target_of(&node, &target).ok_or_else(|| not_it(GONE))?;
         let seen = now.frame.within(&target.frame);
         let label = now.label.trim().to_string();
         let called = (!label.is_empty() && !now.is_secret()).then_some(Called { role, label });
@@ -327,14 +335,7 @@ impl Elements {
         match found.as_slice() {
             // Whoever named it has not seen the window, or it has changed.
             [] => {
-                let shown =
-                    |one: &&Listed| one.enabled && !one.label.trim().is_empty() && one.label.chars().count() <= NAME;
-                let mut told: Vec<_> =
-                    all.iter().filter(shown).map(|one| format!("{} {:?}", one.role, one.label)).collect();
-                told.dedup();
-                told.truncate(TOLD);
-                let shows = if told.is_empty() { "nothing that can be used".into() } else { told.join(", ") };
-                let why = format!("STOPPED: {} {ABSENT} {name:?}. It shows {shows}.", target.app.name);
+                let why = format!("STOPPED: {} {ABSENT} {name:?}. It shows {}.", target.app.name, told(&all));
                 Err(ActError { look: true, ..ActError::new(409, why) })
             }
             [one] => self.find(one.id),
@@ -348,6 +349,15 @@ impl Elements {
             }
         }
     }
+}
+
+/// What a window shows, for whoever asked for something that is not there.
+fn told(all: &[Listed]) -> String {
+    let shown = |one: &&Listed| one.enabled && !one.label.trim().is_empty() && one.label.chars().count() <= NAME;
+    let mut told: Vec<_> = all.iter().filter(shown).map(|one| format!("{} {:?}", one.role, one.label)).collect();
+    told.dedup();
+    told.truncate(TOLD);
+    if told.is_empty() { "nothing that can be used".into() } else { told.join(", ") }
 }
 
 /// The same control keeps its number.
@@ -471,7 +481,7 @@ fn lines(window: Node, frame: Rect) -> Vec<String> {
 
 /// The word for something that a person can use, or none for everything else.
 /// The kind that an AI means by this word, as `role_of` calls it. A word that is no kind here says nothing.
-fn kind_of(role: &str) -> Option<&'static str> {
+pub(super) fn kind_of(role: &str) -> Option<&'static str> {
     const KINDS: [&str; 14] = [
         "button",
         "link",
@@ -497,7 +507,7 @@ fn kind_of(role: &str) -> Option<&'static str> {
     }
 }
 
-fn role_of(facts: &Facts, inside: &str) -> Option<&'static str> {
+pub(super) fn role_of(facts: &Facts, inside: &str) -> Option<&'static str> {
     if facts.subrole == "AXTabButton" || (inside == "AXTabGroup" && facts.role == "AXRadioButton") {
         return Some("tab");
     }

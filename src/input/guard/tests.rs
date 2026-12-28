@@ -4,7 +4,7 @@ use super::*;
 use crate::hub::Hub;
 use crate::input::driver::{Board, DESKTOP, Desktop, desktop};
 use crate::input::tests::{TOKEN, act_with, acts, published_frame, served};
-use crate::input::{ActError, By, How, Input, Outcome};
+use crate::input::{ActError, Asker, By, How, Input, Outcome, Task};
 use crate::quiet::desk::Part;
 use crate::settings::Store;
 use serde_json::{Value, json};
@@ -99,7 +99,7 @@ impl Game {
         self.act_so(steps, Care::default())
     }
 
-    fn act_so(&self, steps: Value, care: Care) -> Result<Vec<Outcome>, ActError> {
+    pub fn act_so(&self, steps: Value, care: Care) -> Result<Vec<Outcome>, ActError> {
         act_with("ai", care, &self.input, &self.hub, steps)
     }
 
@@ -328,7 +328,8 @@ fn an_app_that_draws_its_own_canvas_may_draw_in_red() {
         board(|board| (board.wrong, board.chosen) = ("", (9, 9)));
         change(|now| now.parts[1].kind = Some(kind));
         game.look();
-        change(|now| now.next = Some(Box::new(|now| now.board.as_mut().unwrap().wrong = "8")));
+        // It is where the drag went.
+        change(|now| now.next = Some(Box::new(|now| now.board.as_mut().unwrap().wrong = "3")));
         match goes_on {
             true => assert_eq!(game.act(json!([drag(100), drag(200)])).map_err(|e| e.message).unwrap().len(), 2),
             false => game.stops(json!([drag(100), drag(200)]), 1, "STOPPED after step 1 of 2: something red"),
@@ -369,8 +370,8 @@ fn whoever_draws_in_red_switches_the_check_off_and_without_a_picture_nothing_is_
     assert_eq!(change(|now| now.looks), before);
     game.look();
     change(|now| now.board = None);
-    let sent = Outcome { by: By::Background, result: How::Sent };
-    assert_eq!(game.act(row()).unwrap(), [sent; 3]);
+    let sent = Outcome::of(By::Background, How::Sent);
+    assert_eq!(game.act(row()).unwrap(), vec![sent; 3]);
 }
 
 #[test]
@@ -859,4 +860,901 @@ fn rows_far_away_that_are_just_going_out_are_no_reason_to_stop() {
     let (done, keys) = goes_out(|digit| digit);
     assert_eq!(done.map_err(|e| e.message).unwrap().len(), 4);
     assert_eq!(keys, ["7", "8", "9"]);
+}
+
+/// Something of the page at these squares, from the first column and row to the last.
+fn on_page(role: &str, label: &str, [left, top, right, bottom]: [i32; 4]) -> Part {
+    let points = |squares: i32| f64::from(squares * 40);
+    let frame = Rect { x: points(left), y: points(top), w: points(right - left + 1), h: points(bottom - top + 1) };
+    let facts = Facts { role: role.into(), label: label.into(), enabled: true, frame, ..Facts::default() };
+    let sets: &[&str] = if role == "AXTextField" { &["AXFocused", "AXSelectedText", "AXValue"] } else { &[] };
+    Part { pid: 2, inside: 1, facts, can: &["AXPress"], sets, ..Part::default() }
+}
+
+/// So many milliseconds after now something on the desktop changes.
+type Turn = (u64, Box<dyn FnOnce(&mut Desktop) + Send>);
+
+fn turns(changes: Vec<Turn>) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let began = Instant::now();
+        for (after, f) in changes {
+            sleep(Duration::from_millis(after).saturating_sub(began.elapsed()));
+            change(f);
+        }
+    })
+}
+
+#[test]
+fn what_changes_while_a_name_is_waited_for_stops_nothing_and_no_place_is_known_after_it() {
+    let skip = || json!({"type": "click", "name": "Skip", "within": 2, "app": "Games"});
+    let comes = |now: &mut Desktop| now.parts.push(on_page("AXButton", "Skip", [9, 9, 10, 9]));
+    // Something red comes with it.
+    let game = game();
+    game.look();
+    let turned = turns(vec![
+        (
+            250,
+            Box::new(|now| {
+                let board = now.board.as_mut().unwrap();
+                board.wrong = "9";
+                board.holds.insert((10, 8), "9".into());
+            }),
+        ),
+        (500, Box::new(comes)),
+    ]);
+    assert_eq!(game.act(json!([key("escape"), skip()])).map_err(|e| e.message).unwrap().len(), 2);
+    turned.join().unwrap();
+    // The same if the two are parts of a script, whose steps are one row.
+    change(|now| now.parts.truncate(4));
+    board(|board| (board.wrong, _) = ("", fill(board, OLD)));
+    game.look();
+    let part = |before| Care { before, more: true, ..Care::default() };
+    game.act_so(json!([entry(EMPTY[0], "5")]), part(0)).unwrap();
+    let turned = turns(vec![
+        (
+            200,
+            Box::new(|now| {
+                let board = now.board.as_mut().unwrap();
+                board.wrong = "9";
+                board.holds.insert((10, 8), "9".into());
+            }),
+        ),
+        (400, Box::new(comes)),
+    ]);
+    assert_eq!(game.act_so(json!([skip()]), part(1)).map_err(|e| e.message).unwrap().len(), 1);
+    turned.join().unwrap();
+    change(|now| now.parts.truncate(4));
+    // It comes with another page, on which the AI knows no place.
+    board(|board| (board.wrong, _) = ("", fill(board, OLD)));
+    game.look();
+    change(|now| now.got.clear());
+    let turned = turns(vec![(250, Box::new(|now| fill(now.board.as_mut().unwrap(), NEW))), (500, Box::new(comes))]);
+    let row = json!([step("click", EMPTY[0]), skip(), step("click", EMPTY[1])]);
+    game.stops(row, 2, "STOPPED before step 3 of 3: the window no longer looks as in your last picture");
+    assert_eq!(change(|now| now.got.last().cloned()).unwrap(), "Games got AXPress \"Skip\"");
+    turned.join().unwrap();
+    change(|now| now.parts.truncate(4));
+    // The same with fields to fill in.
+    board(|board| fill(board, OLD));
+    game.look();
+    let turned = turns(vec![
+        (250, Box::new(|now| fill(now.board.as_mut().unwrap(), NEW))),
+        (
+            500,
+            Box::new(|now| {
+                now.parts.push(on_page("AXTextField", "Street", [3, 8, 8, 8]));
+                now.parts.push(on_page("AXTextField", "Town", [3, 9, 8, 9]));
+            }),
+        ),
+    ]);
+    let row = json!([
+        {"type": "type", "name": "Street", "text": "High Street", "within": 2, "app": "Games"},
+        {"type": "type", "name": "Town", "text": "Anytown", "app": "Games"},
+    ]);
+    assert_eq!(game.act(row).map_err(|e| e.message).unwrap().len(), 2);
+    turned.join().unwrap();
+}
+
+#[test]
+fn an_entry_that_turns_red_while_a_name_is_waited_for_is_the_last_one() {
+    let send = || json!({"type": "click", "name": "Send", "within": 2, "app": "Games"});
+    let turned = || {
+        turns(vec![
+            (900, Box::new(|now: &mut Desktop| now.board.as_mut().unwrap().wrong = "7") as Box<_>),
+            (1100, Box::new(|now: &mut Desktop| now.parts.push(on_page("AXButton", "Send", [9, 9, 10, 9])))),
+        ])
+    };
+    let sent = || change(|now| std::mem::take(&mut now.got)).iter().any(|got| got.contains("Send"));
+    // In one request, and as the parts of a script.
+    let game = game();
+    game.look();
+    let turning = turned();
+    let row = json!([entry(EMPTY[0], "7"), send(), key("escape")]);
+    game.stops(row, 1, "STOPPED after step 1 of 3: something red appeared");
+    turning.join().unwrap();
+    assert!(!sent());
+    change(|now| now.parts.truncate(4));
+    board(|board| (board.wrong, _) = ("", fill(board, OLD)));
+    game.look();
+    let part = |before| Care { before, more: true, ..Care::default() };
+    let turning = turned();
+    game.act_so(json!([entry(EMPTY[0], "7")]), part(0)).unwrap();
+    game.stops_so(json!([send()]), part(1), 0, "STOPPED after step 1 of 2: something red appeared");
+    turning.join().unwrap();
+    assert!(!sent());
+}
+
+#[test]
+fn a_name_that_is_there_already_is_a_step_like_any_other() {
+    // The button opens something, and its field is there already, at once or a moment later.
+    for (task, after) in ["", "a"].into_iter().flat_map(|task| [None, Some(0), Some(1), Some(30)].map(|at| (task, at)))
+    {
+        let game = game();
+        let field = || on_page("AXTextField", "To", [3, 8, 8, 8]);
+        change(|now| {
+            now.parts.extend(after.is_none().then(field));
+            now.next = Some(Box::new(move |now| {
+                fill(now.board.as_mut().unwrap(), NEW);
+                if let Some(after) = after {
+                    turns(vec![(after, Box::new(move |now| now.parts.push(field())))]);
+                }
+            }));
+        });
+        game.look();
+        let row = json!([new_game(), {"type": "type", "name": "To", "text": "Kim", "within": 2, "app": "Games"}]);
+        let asker = Asker {
+            session: "ai".into(),
+            task: Task { id: task.into(), ..Task::default() },
+            waits: Arc::new(|| true),
+            since: 0,
+            care: Care::default(),
+        };
+        let did = game.input.act(&game.hub, crate::input::parse_items(&row).unwrap(), asker);
+        assert_eq!(did.map_err(|e| e.message).map(|did| did.len()), Ok(2), "task {task:?}, {after:?} ms");
+    }
+}
+
+#[test]
+fn what_comes_between_the_first_look_for_a_name_and_the_second_was_waited_for_too() {
+    let game = game();
+    change(|now| {
+        // Each look takes this app a quarter of a second.
+        now.slow = Duration::from_millis(25);
+        now.parts.extend((2..8).map(|column| on_page("AXButton", "Other", [column, 9, column, 9])));
+        now.next = Some(Box::new(|now| {
+            fill(now.board.as_mut().unwrap(), NEW);
+            turns(vec![(460, Box::new(|now| now.parts.push(on_page("AXTextField", "To", [3, 8, 8, 8]))))]);
+        }));
+    });
+    game.look();
+    let row = json!([new_game(), {"type": "type", "name": "To", "text": "Kim", "within": 2, "app": "Games"}]);
+    let did = game.act(row).map_err(|e| e.message);
+    change(|now| now.slow = Duration::ZERO);
+    assert_eq!(did.map(|did| did.len()), Ok(2));
+}
+
+#[test]
+fn after_a_wait_nobody_knows_what_lies_at_a_place_so_the_ai_looks_first() {
+    let words = |label: &str| on_page("AXStaticText", label, [2, 1, 11, 10]);
+    let wait = json!({"type": "wait", "ms": 1500, "app": "Games"});
+    // Many pages do not say what of them can be pressed, so also what the app calls mere words may delete or buy something.
+    for comes in ["Now", "Delete everything", "Buy now"] {
+        let game = game();
+        change(|now| now.parts.push(words("One moment")));
+        game.look();
+        let turned = turns(vec![(
+            250,
+            Box::new(move |now| {
+                fill(now.board.as_mut().unwrap(), NEW);
+                now.parts.truncate(4);
+                now.parts.push(words(comes));
+            }),
+        )]);
+        // On the old board a 1 stands there, and on the new one a 4.
+        let row = json!([wait, step("click", (3, 4))]);
+        game.stops(row, 1, "STOPPED before step 2 of 2: the window no longer looks as in your last picture");
+        assert_eq!(change(|now| std::mem::take(&mut now.got)), [""; 0], "{comes}");
+        turned.join().unwrap();
+    }
+}
+
+#[test]
+fn the_owner_is_not_told_that_it_is_done_for_what_came_before_the_press() {
+    for answers in [false, true] {
+        let game = game();
+        game.look();
+        let turned = turns(vec![(
+            300,
+            Box::new(move |now| {
+                fill(now.board.as_mut().unwrap(), NEW);
+                now.parts.push(on_page("AXButton", "Skip", [9, 9, 10, 9]));
+                if answers {
+                    now.next = Some(Box::new(|now| fill(now.board.as_mut().unwrap(), OLD)));
+                }
+            }),
+        )]);
+        let care = Care { tells: true, ..Care::default() };
+        let skip = json!([{"type": "click", "name": "Skip", "within": 2, "app": "Games"}]);
+        let did = game.act_so(skip, care).map_err(|e| e.message).unwrap();
+        assert_eq!(did[0].result, if answers { How::Done } else { How::Sent });
+        turned.join().unwrap();
+    }
+}
+
+type Happens = fn(&mut Board);
+
+/// Squares without a digit, those in the row under the banner last.
+const BANNER: std::ops::Range<i32> = 5..6;
+const BESIDE_IT: [(i32, i32); 4] = [(4, 2), (5, 3), (5, 4), (4, 7)];
+const BELOW_IT: [(i32, i32); 2] = [(4, 5), (6, 5)];
+
+/// The AI sees a board on which a banner lies, and works its list out from that. When it comes back with it, this has happened.
+fn after_a_banner(happens: impl FnOnce(&mut Board)) -> Game {
+    let game = game();
+    board(|board| board.banner = Some(BANNER));
+    game.look();
+    board(|board| {
+        (board.banner, board.clock) = (None, 34);
+        happens(board);
+    });
+    game
+}
+
+#[test]
+fn a_banner_that_has_left_and_a_clock_that_runs_throw_no_list_away() {
+    let row = || json!(BESIDE_IT.iter().chain(&BELOW_IT).map(|at| entry(*at, "7")).collect::<Vec<_>>());
+    let game = after_a_banner(|_| {});
+    assert_eq!(game.act(row()).map_err(|e| e.message).unwrap().len(), 6);
+    assert_eq!(typed(), ["7"; 6]);
+    drop(game);
+    // The same if it leaves while the list goes on, and with a click and a key for each cell.
+    let game = after_a_banner(|board| board.banner = Some(BANNER));
+    soon(100, |board| board.banner = None);
+    assert_eq!(game.act(row()).map_err(|e| e.message).unwrap().len(), 6);
+    typed();
+    drop(game);
+    let game = after_a_banner(|_| {});
+    let presses: Vec<_> = BESIDE_IT.iter().chain(&BELOW_IT).flat_map(|at| [step("click", *at), key("5")]).collect();
+    assert_eq!(game.act(json!(presses)).map_err(|e| e.message).unwrap().len(), 12);
+    assert_eq!(typed(), ["5"; 6]);
+}
+
+#[test]
+fn what_lay_under_a_banner_gets_a_text_where_nothing_stands_and_nothing_else() {
+    // An 8 stands there, so the whole list was worked out from a wrong guess.
+    let game = after_a_banner(|_| {});
+    let row = json!([entry(BESIDE_IT[0], "7"), entry(BESIDE_IT[1], "9"), entry((7, 5), "7")]);
+    game.stops(row, 0, "STOPPED before step 1 of 3: the window no longer looks as in your last picture");
+    assert_eq!(typed(), [""; 0]);
+    drop(game);
+    // Nobody knows what a click would press there. What comes before it is done.
+    let game = after_a_banner(|_| {});
+    let row = json!([entry(BESIDE_IT[0], "7"), entry(BESIDE_IT[1], "9"), step("click", BELOW_IT[0])]);
+    game.stops(row, 2, "STOPPED before step 3 of 3: the window no longer looks as in your last picture");
+    assert_eq!(typed(), ["7", "9"]);
+    // Also when the next request comes without a new picture.
+    game.stops(json!([step("click", BELOW_IT[1])]), 0, "STOPPED before step 1 of 1: ");
+    game.look();
+    assert_eq!(game.act(json!([step("click", BELOW_IT[1])])).map_err(|e| e.message).unwrap().len(), 1);
+}
+
+#[test]
+fn a_banner_that_has_left_hides_nothing_else_that_happened() {
+    let row = || json!([entry(BESIDE_IT[0], "7"), entry(BESIDE_IT[1], "8")]);
+    let cases: [(&str, Happens); 5] = [
+        ("another board", |board| fill(board, NEW)),
+        ("a message", |board| board.message = true),
+        ("the board has moved", |board| {
+            board.holds = std::mem::take(&mut board.holds).into_iter().map(|((x, y), one)| ((x, y + 1), one)).collect();
+        }),
+        ("another banner in its place", |board| (board.banner, board.message) = (Some(3..6), true)),
+        ("the next cell is taken", |board| _ = board.holds.insert(BESIDE_IT[1], "4".into())),
+    ];
+    for (what, happens) in cases {
+        let game = after_a_banner(happens);
+        let stop = game.act(row()).err().unwrap_or_else(|| panic!("{what}, and it went on"));
+        assert!(stop.message.starts_with("STOPPED before step"), "{what}: {}", stop.message);
+        assert!(!typed().contains(&"8".to_string()), "{what}");
+    }
+    // One that has come covers what the list goes to.
+    let game = game();
+    game.look();
+    board(|board| board.banner = Some(2..5));
+    game.stops(row(), 0, "STOPPED before step 1 of 2: ");
+}
+
+/// Half of a board is done: a box of it turns, and in the corner a face and scraps of paper come and go.
+fn cheers(board: &mut Board) {
+    (board.cheers, board.turns) = (Some(Instant::now()), Some(([3, 5, 5, 7], Instant::now())));
+}
+
+#[test]
+fn a_page_that_cheers_does_not_say_that_the_entry_was_wrong() {
+    // In a cell of the box itself, beside it, and in the corner that is closest to the scraps.
+    let row = [(4, 5), (4, 2), (5, 3), (10, 3), (5, 4), (4, 7), (3, 7), (7, 8), (6, 5)];
+    for after in [1, 60, 150] {
+        let game = game();
+        game.look();
+        soon(after, cheers);
+        let done = game.act(json!(row.map(|at| entry(at, "7"))));
+        assert_eq!(done.map_err(|e| e.message).unwrap().len(), 9, "{after} ms");
+        assert_eq!(typed(), ["7"; 9], "{after} ms");
+    }
+}
+
+#[test]
+fn a_mistake_is_seen_also_while_the_page_cheers() {
+    let red = [217, 48, 37];
+    let cases: [(&str, Happens); 4] = [
+        ("the digit", |board| board.wrong = "9"),
+        ("its cell", |board| (board.wrong, board.red_cells) = ("9", Some([229, 92, 108]))),
+        ("its cell, pale", |board| (board.wrong, board.red_cells) = ("9", Some([247, 207, 214]))),
+        ("the digit, late", |board| (board.wrong, board.late) = ("9", Duration::from_millis(100))),
+    ];
+    for (cheer, (what, happens)) in [false, true].into_iter().flat_map(|cheer| cases.map(|case| (cheer, case))) {
+        let game = game();
+        board(happens);
+        game.look();
+        if cheer {
+            soon(1, cheers);
+        }
+        let row = free().into_iter().take(16).enumerate();
+        let row: Vec<_> = row.map(|(i, at)| entry(at, if i == 1 { "9" } else { "7" })).collect();
+        let stop = game.act(json!(row)).err().unwrap_or_else(|| panic!("{what}, and it went on"));
+        // One that comes late is seen at one of the next steps.
+        let most = if board(|board| board.late.is_zero()) { 2 } else { 2 + LATELY };
+        assert!(stop.message.contains("something red") && stop.did.len() <= most, "{what}: {}", stop.message);
+        assert_eq!(typed().len(), stop.did.len(), "{what}");
+    }
+    // "Mistakes 1/3" in the corner, and a message right below the cell.
+    for at in [(350, 60), (150, 122)] {
+        let game = game();
+        game.look();
+        soon(80, move |board| board.note = Some((at, red)));
+        let row = json!([entry(EMPTY[0], "7"), entry(EMPTY[2], "7")]);
+        game.stops(row, 1, "STOPPED after step 1 of 2: something red appeared");
+    }
+}
+
+#[test]
+fn red_that_goes_away_again_or_is_only_a_badge_stops_nothing() {
+    let row = || json!([entry(EMPTY[0], "7"), entry(EMPTY[1], "8"), entry(EMPTY[2], "9")]);
+    // The digit itself lights up for a moment, and words in the corner do.
+    let flashes: [(Happens, Happens); 2] = [
+        (|board| board.wrong = "7", |board| board.wrong = ""),
+        (|board| board.note = Some(((350, 60), [217, 48, 37])), |board| board.note = None),
+    ];
+    for (comes, goes) in flashes {
+        let game = game();
+        game.look();
+        soon(20, move |now| {
+            comes(now);
+            thread::spawn(move || {
+                sleep(Duration::from_millis(200));
+                board(goes);
+            });
+        });
+        assert_eq!(game.act(row()).map_err(|e| e.message).unwrap().len(), 3);
+        assert_eq!(typed(), ["7", "8", "9"]);
+    }
+    // Far away a single red digit comes and stays, such as the number of new messages.
+    let game = game();
+    board(|board| board.wrong = "4");
+    game.look();
+    soon(20, |board| _ = board.holds.insert((11, 10), "4".into()));
+    assert_eq!(game.act(row()).map_err(|e| e.message).unwrap().len(), 3);
+}
+
+#[test]
+fn a_hint_far_from_the_list_does_not_end_it_and_one_on_its_way_does() {
+    let row = || json!([entry(EMPTY[0], "7"), entry(EMPTY[1], "8"), entry(EMPTY[2], "9")]);
+    let game = game();
+    game.look();
+    soon(20, |board| board.banner = Some(7..10));
+    assert_eq!(game.act(row()).map_err(|e| e.message).unwrap().len(), 3);
+    typed();
+    board(|board| (board.banner, _) = (None, fill(board, OLD)));
+    game.look();
+    soon(20, |board| board.banner = Some(3..6));
+    let stop = game.act(row()).unwrap_err();
+    assert!(stop.look && stop.did.len() == 1, "{}", stop.message);
+    assert_eq!(typed(), ["7"]);
+}
+
+#[test]
+fn a_red_frame_that_goes_along_with_the_chosen_cell_is_no_mistake() {
+    let game = game();
+    let red = [217, 48, 37];
+    board(|board| (board.ring, board.chosen) = (Some(red), (3, 7)));
+    board(|board| board.holds.retain(|(_, row), _| *row != 7));
+    game.look();
+    // It comes back to the cell beside one that was filled in before.
+    let row = [(3, 7), (9, 3), (4, 7), (9, 6), (5, 7), (3, 2), (6, 7)].map(|at| entry(at, "5"));
+    assert_eq!(game.act(json!(row)).map_err(|e| e.message).unwrap().len(), 7);
+    assert_eq!(typed(), ["5"; 7]);
+}
+
+#[test]
+fn a_hint_that_lay_there_when_the_picture_was_taken_may_be_gone_when_the_list_comes() {
+    let game = game();
+    let row = || json!([entry(EMPTY[0], "7"), entry(EMPTY[1], "8")]);
+    let text = |board: &mut Board, holds: &str| {
+        (6..8).flat_map(|row| (5..11).map(move |column| (column, row))).zip(holds.chars()).for_each(|(at, digit)| {
+            board.holds.insert(at, digit.to_string());
+        });
+    };
+    board(|board| text(board, "123456789123"));
+    game.look();
+    let known = board(|board| board.holds.clone());
+    sleep(SOON);
+    // White as the page, with other words, so it is not seen that it lay on top.
+    board(|board| text(board, "777188844456"));
+    game.look();
+    board(|board| board.holds = known);
+    assert_eq!(game.act(row()).map_err(|e| e.message).unwrap().len(), 2);
+    // Something else that stands there afterwards is the next record. Two pictures right after each other are of a page that
+    // moves, and there it would not be told.
+    sleep(SOON);
+    board(|board| {
+        fill(board, OLD);
+        text(board, "777188844456");
+    });
+    game.look();
+    typed();
+    board(|board| text(board, "381294675318"));
+    game.stops(row(), 0, "STOPPED before step 1 of 2: ");
+    assert_eq!(typed(), [""; 0]);
+}
+
+#[test]
+fn a_picture_of_a_page_that_still_plays_after_the_last_step_throws_the_next_list_away_no_more() {
+    let box_of_nine = |board: &mut Board| board.turns = Some(([3, 5, 5, 7], Instant::now()));
+    let row = || json!([entry((3, 5), "7"), entry((4, 5), "8"), entry((6, 6), "9")]);
+    let game = game();
+    game.look();
+    sleep(SOON);
+    soon(1, box_of_nine);
+    game.act(json!([entry((5, 5), "7"), entry((4, 7), "8")])).unwrap();
+    sleep(Duration::from_millis(100));
+    game.look();
+    sleep(Duration::from_millis(1500));
+    assert_eq!(game.act(row()).map_err(|e| e.message).unwrap().len(), 3);
+    // Another board after that is no game that the page has played.
+    board(|board| fill(board, OLD));
+    game.look();
+    soon(1, box_of_nine);
+    game.act(json!([entry((5, 5), "7"), entry((4, 7), "8")])).unwrap();
+    sleep(Duration::from_millis(100));
+    game.look();
+    board(|board| (board.turns, _) = (None, fill(board, NEW)));
+    typed();
+    game.stops(row(), 0, "STOPPED before step 1 of 3: ");
+    assert_eq!(typed(), [""; 0]);
+}
+
+type Boxes = &'static [([i32; 4], [u8; 3], bool)];
+
+/// A dark message over a large part of the board, with some words.
+const MESSAGE: Boxes = &[([104, 130, 460, 330], [45, 45, 52], false), ([130, 146, 420, 158], [240; 3], true)];
+const PAPER: Boxes = &[([80, 40, 480, 440], [255; 3], false), ([100, 60, 460, 120], [52, 72, 97], true)];
+const FIELD: Boxes = &[([140, 204, 400, 238], [150, 150, 160], false), ([141, 205, 399, 237], [45, 45, 52], false)];
+const PALE_FIELD: Boxes = &[([140, 204, 400, 238], [95, 95, 105], false)];
+
+#[test]
+fn what_was_meant_for_a_message_that_has_closed_does_not_go_to_the_page_below() {
+    // The page goes on evenly below it, and a field was there or what lies there is no cell.
+    let cases: [(&str, Boxes, Boxes); 3] =
+        [("a field", &[], FIELD), ("a field without a frame", &[], PALE_FIELD), ("a page without cells", PAPER, &[])];
+    for (what, page, field) in cases {
+        let game = game();
+        board(|board| board.over = [page, MESSAGE, field].concat());
+        game.look();
+        board(|board| board.over = page.to_vec());
+        for step in [entry((6, 5), "7"), step("click", (6, 5))] {
+            let stop = game.act(json!([step])).err().unwrap_or_else(|| panic!("{what}, and it went on"));
+            assert!(stop.message.starts_with("STOPPED before step 1 of 1: "), "{what}: {}", stop.message);
+        }
+        assert_eq!(typed(), [""; 0], "{what}");
+    }
+}
+
+#[test]
+fn what_opened_after_the_last_step_and_has_closed_since_gets_nothing() {
+    let menu = |board: &mut Board| (board.chosen, board.list) = ((4, 2), true);
+    let panel = |board: &mut Board| fill(board, "..3.2.6.9..3.5..1..18.64.....7.5..4.1..3...9.8.2.1..3.7.4.6..");
+    // An item of the menu, a text there, and a button that stands in both panels.
+    let cases: [(&str, Happens, Value); 3] = [
+        ("an item", menu, step("click", (6, 4))),
+        ("a text", menu, entry((5, 4), "7")),
+        ("a button beside another panel", panel, step("click", (4, 2))),
+    ];
+    for (what, opens, then) in cases {
+        let game = game();
+        game.look();
+        sleep(SOON);
+        game.act(json!([step("click", (4, 3)), step("click", (4, 2))])).map_err(|e| e.message).unwrap();
+        let was = board(|board| board.holds.clone());
+        board(opens);
+        game.look();
+        board(|board| (board.list, board.holds) = (false, was));
+        let stop = game.act(json!([then])).err().unwrap_or_else(|| panic!("{what}, and it went on"));
+        assert!(stop.message.starts_with("STOPPED before step 1 of 1: "), "{what}: {}", stop.message);
+        assert_eq!(typed(), [""; 0], "{what}");
+    }
+}
+
+#[test]
+fn nothing_is_dragged_to_where_a_banner_lay_and_every_empty_cell_below_it_gets_its_text() {
+    let game = after_a_banner(|_| {});
+    let drag = json!({"type": "drag", "from": [100, 60], "to": [100, 180], "window": NUMBER, "app": "Games"});
+    game.stops(json!([drag]), 0, "STOPPED before step 1 of 1: ");
+    drop(game);
+    // Each entry marks another column, and what is known of the row changes with it.
+    for (row, chosen) in [(2, (9, 9)), (5, (3, 2)), (8, (7, 8))] {
+        let game = self::game();
+        board(|board| (board.chosen, board.banner) = (chosen, Some(row..row + 1)));
+        game.look();
+        board(|board| board.banner = None);
+        let below: Vec<_> = free().into_iter().filter(|at| at.1 == row).map(|at| entry(at, "6")).collect();
+        assert_eq!(game.act(json!(below)).map_err(|e| e.message).unwrap().len(), below.len(), "{row}");
+    }
+}
+
+#[test]
+fn a_row_that_is_marked_no_longer_can_be_pressed_as_before() {
+    let marked = |row: i32| Some((row..row + 1, Instant::now() + Duration::from_secs(60)));
+    for now in [None, Some(7)] {
+        let game = game();
+        board(|board| board.marks = marked(4));
+        game.look();
+        board(|board| board.marks = now.and_then(marked));
+        let row = json!([step("click", (4, 2)), step("click", (3, 4)), step("click", (5, 4))]);
+        assert_eq!(game.act(row).map_err(|e| e.message).unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn what_opens_after_a_press_may_be_its_answer_and_red_ground_is_no_hint() {
+    let message = |ground: [u8; 3], ink: [u8; 3]| {
+        vec![
+            ([190, 316, 476, 436], [120, 120, 130], false),
+            ([192, 318, 474, 434], ground, false),
+            ([204, 330, 460, 420], ink, true),
+        ]
+    };
+    let (white, red) = (message([255; 3], [30; 3]), message([211, 47, 47], [255; 3]));
+    for (first, opens, goes_on) in [
+        (entry((4, 2), "7"), &white, true),
+        (step("click", (4, 2)), &white, false),
+        (entry((4, 2), "7"), &red, false),
+        (step("click", (4, 2)), &red, false),
+    ] {
+        let game = game();
+        board(|board| board.holds.retain(|(_, row), _| *row < 8));
+        game.look();
+        let opens = opens.clone();
+        soon(5, move |board| board.over = opens);
+        let row = json!([first, entry((5, 3), "8"), entry((5, 4), "9")]);
+        match goes_on {
+            true => assert_eq!(game.act(row).map_err(|e| e.message).unwrap().len(), 3),
+            false => game.stops(row, 1, "STOPPED after step 1 of 3: the window changed far beyond that step"),
+        }
+    }
+}
+
+/// A bar over the board, as pages show one for what is chosen, and a hint far below it.
+const BAR_ABOVE: Boxes = &[([120, 58, 440, 78], [49, 90, 180], false), ([130, 62, 420, 76], [255; 3], true)];
+const HINT_BELOW: Boxes = &[([120, 400, 440, 420], [49, 90, 180], false), ([130, 404, 420, 418], [255; 3], true)];
+
+/// How the key went that came after a click on a digit. The click brings the bar about so many milliseconds later, and the key
+/// does this.
+fn key_after_a_click(key_: &str, bar_after: u64, claims: bool, does: Option<Happens>) -> How {
+    let game = game();
+    game.look();
+    change(|now| {
+        now.next = Some(Box::new(move |now| {
+            thread::spawn(move || {
+                sleep(Duration::from_millis(bar_after));
+                board(|board| board.over = BAR_ABOVE.to_vec());
+            });
+            now.next = does.map(|does| -> Box<dyn FnOnce(&mut Desktop) + Send> {
+                Box::new(move |_| {
+                    thread::spawn(move || {
+                        sleep(Duration::from_millis(80));
+                        board(does);
+                    });
+                })
+            });
+        }));
+    });
+    let care = Care { tells: true, claims, ..Care::default() };
+    game.act_so(json!([step("click", (5, 2)), key(key_)]), care).map_err(|e| e.message).unwrap()[1].result
+}
+
+#[test]
+fn what_the_click_before_a_key_brought_about_does_not_say_that_the_key_has_worked() {
+    for after in [0, 60, 200] {
+        for claims in [false, true] {
+            let how = key_after_a_click("backspace", after, claims, None);
+            assert_eq!(how, How::Sent, "the bar came after {after} ms, claims: {claims}");
+        }
+    }
+    let gone: Happens = |board| _ = board.holds.remove(&(5, 2));
+    assert_eq!(key_after_a_click("backspace", 30, false, Some(gone)), How::Done);
+    assert_eq!(key_after_a_click("backspace", 30, true, Some(gone)), How::Done);
+}
+
+#[test]
+fn what_is_deleted_sent_or_saved_has_to_be_seen_where_it_was() {
+    // "You cannot delete this." comes up somewhere, and what was chosen still stands there.
+    let hint: Happens = |board| board.over = HINT_BELOW.to_vec();
+    assert_eq!(key_after_a_click("backspace", 0, true, Some(hint)), How::Sent);
+    assert_eq!(key_after_a_click("backspace", 0, false, Some(hint)), How::Done);
+    let told = |steps: Value, does: Happens| {
+        let game = game();
+        game.look();
+        soon(20, does);
+        let care = Care { tells: true, claims: true, ..Care::default() };
+        game.act_so(steps, care).map_err(|e| e.message).unwrap().last().unwrap().result
+    };
+    // The button goes with what it was for, stays there, or asks first while the page goes dark.
+    let press = || json!([step("click", (5, 2))]);
+    assert_eq!(told(press(), |board| _ = board.holds.remove(&(5, 2))), How::Done);
+    assert_eq!(told(press(), hint), How::Sent);
+    // A message leaves its field when it is sent.
+    let sends = || json!([entry(EMPTY[0], "5"), key("return")]);
+    let sent = |leaves: bool| {
+        let game = game();
+        game.look();
+        change(|now| {
+            now.next = Some(Box::new(move |now| {
+                now.next = Some(Box::new(move |now| {
+                    now.next = Some(Box::new(move |now| {
+                        let board = now.board.as_mut().unwrap();
+                        board.over = HINT_BELOW.to_vec();
+                        if leaves {
+                            board.holds.remove(&EMPTY[0]);
+                        }
+                    }));
+                }));
+            }));
+        });
+        let care = Care { tells: true, claims: true, ..Care::default() };
+        game.act_so(sends(), care).map_err(|e| e.message).unwrap()[1].result
+    };
+    assert_eq!((sent(true), sent(false)), (How::Done, How::Sent));
+}
+
+#[test]
+fn a_clock_that_runs_says_nothing_about_a_press() {
+    let game = game();
+    board(|board| board.clock = 1111);
+    game.look();
+    board(|board| board.clock = 2222);
+    soon(30, |board| board.clock = 3333);
+    let care = Care { tells: true, ..Care::default() };
+    let did = game.act_so(json!([step("click", EMPTY[1])]), care).map_err(|e| e.message).unwrap();
+    assert_eq!(did[0].result, How::Sent);
+}
+
+/// A column at the right with other words in it, as a page tells of what is chosen.
+fn beside(board: &mut Board, by: i32) {
+    for (column, row) in (5..9).flat_map(|row| (9..12).map(move |column| (column, row))) {
+        board.holds.insert((column, row), ((column * 3 + row * 7 + by) % 10).to_string());
+    }
+}
+
+#[test]
+fn what_goes_from_a_column_beside_the_list_after_an_own_step_throws_no_press_away() {
+    let digits = |board: &mut Board| {
+        let squares = (2..10).flat_map(|row| (2..12).map(move |column| (column, row)));
+        board.holds = squares.map(|at| (at, ((at.0 * 7 + at.1 * 3) % 10).to_string())).collect();
+        beside(board, 1);
+    };
+    let empties: Happens = |board| board.holds.retain(|(column, row), _| *column < 9 || !(5..9).contains(row));
+    let tells_of_another: Happens = |board| beside(board, 4);
+    let asks: Happens = |board| board.over = vec![([366, 204, 476, 356], [52, 72, 97], true)];
+    let press = |at| json!([step("click", at)]);
+    // The picture is taken while the column still tells of what has just been deleted. What has become of that when the AI comes
+    // back with its press, where that goes, and whether it goes out.
+    for (what, then, at, goes_out) in [
+        ("it is empty", empties, (3, 5), true),
+        ("it is empty, right beside the press", empties, (8, 5), false),
+        ("the next record stands there", tells_of_another, (3, 5), false),
+        ("a question stands there", asks, (3, 5), false),
+    ] {
+        let game = game();
+        board(digits);
+        game.look();
+        sleep(SOON);
+        game.act(json!([step("click", (4, 2)), step("click", (3, 3))])).map_err(|e| e.message).unwrap();
+        board(|board| beside(board, 3));
+        game.look();
+        board(then);
+        let went = game.act(press(at)).map_err(|e| e.message);
+        assert_eq!(went.is_ok(), goes_out, "{what}: {went:?}");
+    }
+    // Where nothing stood a question has come, and what has gone while the AI did nothing somebody else has taken away.
+    let game = game();
+    board(|board| (digits(board), empties(board)));
+    game.look();
+    sleep(SOON);
+    game.act(json!([step("click", (4, 2)), step("click", (3, 3))])).map_err(|e| e.message).unwrap();
+    game.look();
+    board(asks);
+    game.stops(press((3, 5)), 0, "STOPPED before step 1 of 1: ");
+    drop(game);
+    let game = self::game();
+    board(digits);
+    game.look();
+    sleep(SOON);
+    board(|board| beside(board, 3));
+    game.look();
+    board(empties);
+    game.stops(press((3, 5)), 0, "STOPPED before step 1 of 1: ");
+}
+
+/// A menu, or a question, beside the square (5, 2), white as the page or not.
+const MENU: [Boxes; 2] = [
+    &[([246, 126, 356, 236], [255; 3], false), ([250, 132, 350, 232], [52, 72, 97], true)],
+    &[([246, 126, 356, 236], [70, 90, 120], false), ([250, 132, 350, 232], [255; 3], true)],
+];
+
+/// What stands at the lower edge for a while, as large as pages show it.
+const TOLD_BELOW: Boxes = &[([120, 384, 440, 432], [49, 60, 80], false), ([140, 402, 230, 412], [255; 3], true)];
+/// A question that leaves the page around it as light as before.
+const ASKS: Boxes = &[([130, 250, 370, 390], [226, 232, 240], false), ([140, 260, 360, 380], [52, 72, 97], true)];
+
+/// What is said of this step if this comes of it so many milliseconds later.
+fn told_of(game: &Game, last: Value, after: u64, does: Happens) -> How {
+    soon(after, does);
+    let care = Care { tells: true, claims: true, ..Care::default() };
+    game.act_so(json!([last]), care).map_err(|e| e.message).unwrap()[0].result
+}
+
+#[test]
+fn a_menu_that_closes_does_not_say_that_the_thing_is_deleted() {
+    fn takes(board: &mut Board) {
+        board.over.clear();
+        board.holds.remove(&(5, 2));
+    }
+    for (menu, chooses) in MENU.into_iter().flat_map(|menu| [(menu, false), (menu, true)]) {
+        let deletes = |after, does: Happens| {
+            let game = game();
+            board(|board| board.chosen = (10, 2));
+            game.look();
+            if chooses {
+                game.act(json!([step("click", (5, 2))])).map_err(|e| e.message).unwrap();
+            }
+            board(|board| board.over = menu.to_vec());
+            game.look();
+            told_of(&game, step("click", (6, 4)), after, does)
+        };
+        assert_eq!(deletes(20, |board| board.over.clear()), How::Sent, "it only closes, {chooses}");
+        assert_eq!(deletes(20, |board| board.over = TOLD_BELOW.to_vec()), How::Sent, "it is refused, {chooses}");
+        assert_eq!(deletes(20, |board| board.over = ASKS.to_vec()), How::Sent, "it is asked first, {chooses}");
+        assert_eq!(deletes(20, takes), How::Done, "it has gone, {chooses}");
+        assert_eq!(
+            deletes(400, |board| (takes(board), board.over = TOLD_BELOW.to_vec()).1),
+            How::Done,
+            "and says so, {chooses}"
+        );
+    }
+}
+
+#[test]
+fn a_button_with_another_name_and_another_page_do_not_say_that_it_is_done() {
+    const BUTTON: Boxes = &[([120, 58, 200, 78], [49, 90, 180], false), ([126, 62, 190, 76], [255; 3], true)];
+    let press = || {
+        let mut press = step("click", (3, 1));
+        (press["x"], press["y"]) = (78.into(), 28.into());
+        press
+    };
+    let told = |does: Happens| {
+        let game = game();
+        board(|board| board.over = BUTTON.to_vec());
+        game.look();
+        told_of(&game, press(), 20, does)
+    };
+    // "Sure?" and "Press again to delete it".
+    let shorter: Happens = |board| board.over[1].0 = [140, 62, 170, 76];
+    let longer: Happens =
+        |board| board.over = vec![([120, 58, 300, 78], [49, 90, 180], false), ([131, 60, 290, 74], [255; 3], true)];
+    // "Thank you", or "Your card was declined".
+    let another: Happens = |board| {
+        board.over.clear();
+        fill(board, NEW);
+        board.holds.retain(|(column, _), _| *column < 8);
+        board.holds.iter_mut().for_each(|(at, digit)| *digit = ((at.0 * 7 + at.1 * 3 + 1) % 10).to_string());
+    };
+    assert_eq!([told(shorter), told(longer), told(another)], [How::Sent; 3]);
+    let goes: Happens = |board| board.over.clear();
+    assert_eq!(told(goes), How::Done);
+}
+
+#[test]
+fn a_text_that_was_sent_with_its_last_key_has_to_stand_somewhere() {
+    let sent = |does: Happens| {
+        let game = game();
+        game.look();
+        // It is written and sent, or nobody has taken it.
+        board(|board| board.deaf = true);
+        change(|now| {
+            now.next = Some(Box::new(move |now| {
+                now.next = Some(Box::new(move |now| does(now.board.as_mut().unwrap())));
+            }));
+        });
+        let care = Care { tells: true, claims: true, ..Care::default() };
+        game.act_so(json!([entry(EMPTY[0], "hello\n")]), care).map_err(|e| e.message).unwrap()[0].result
+    };
+    assert_eq!(sent(|board| board.over = TOLD_BELOW.to_vec()), How::Sent, "only a hint has come");
+    assert_eq!(sent(|board| board.over = vec![([300, 330, 440, 380], [52, 72, 97], true)]), How::Done);
+}
+
+#[test]
+fn a_key_that_deletes_what_an_earlier_press_has_chosen_is_proved_there() {
+    let deleted = |does: Happens| {
+        let game = game();
+        game.look();
+        game.act(json!([step("click", (5, 2))])).map_err(|e| e.message).unwrap();
+        board(|board| board.over = BAR_ABOVE.to_vec());
+        game.look();
+        told_of(&game, key("backspace"), 100, does)
+    };
+    assert_eq!(deleted(|board| (board.over.clear(), board.holds.remove(&(5, 2))).0), How::Done);
+    assert_eq!(deleted(|board| board.over.clear()), How::Sent, "it is only no longer chosen");
+}
+
+#[test]
+fn done_is_not_said_of_a_button_that_deletes_or_sends_before_it_is_seen() {
+    let told = |label: &str, does: Happens| {
+        let game = game();
+        change(|now| now.parts[3].facts.label = label.into());
+        game.look();
+        soon(20, does);
+        let care = Care { tells: true, ..Care::default() };
+        let press = json!([{"type": "click", "name": label, "app": "Games"}]);
+        game.act_so(press, care).map_err(|e| e.message).unwrap()[0].result
+    };
+    let refuses: Happens = |board| board.over = TOLD_BELOW.to_vec();
+    assert_eq!(["Delete", "Move to trash", "Send now", "Save score"].map(|label| told(label, refuses)), [How::Sent; 4]);
+    assert_eq!(["New game", "Sender", "Postpone"].map(|label| told(label, refuses)), [How::Done; 3]);
+}
+
+#[test]
+fn a_button_that_stays_is_proved_by_what_was_chosen_or_written_before() {
+    let game = || {
+        let game = game();
+        change(|now| now.parts[3].facts.label = "Delete".into());
+        game.look();
+        game
+    };
+    let press = || json!({"type": "click", "name": "Delete", "app": "Games"});
+    let chosen = |does: Happens| {
+        let game = game();
+        game.act(json!([step("click", (5, 2))])).map_err(|e| e.message).unwrap();
+        game.look();
+        told_of(&game, press(), 100, does)
+    };
+    assert_eq!(chosen(|board| _ = board.holds.remove(&(5, 2))), How::Done);
+    assert_eq!(chosen(|board| board.over = TOLD_BELOW.to_vec()), How::Sent);
+    // A question over it, and a page that goes dark.
+    assert_eq!(
+        chosen(|board| board.over =
+            vec![([130, 70, 370, 210], [226, 232, 240], false), ([140, 80, 360, 200], [52, 72, 97], true)]),
+        How::Sent
+    );
+    let written = |does: Happens| {
+        let game = game();
+        change(|now| {
+            now.next = Some(Box::new(move |now| {
+                now.next =
+                    Some(Box::new(move |now| now.next = Some(Box::new(move |now| does(now.board.as_mut().unwrap())))));
+            }))
+        });
+        let care = Care { tells: true, claims: true, ..Care::default() };
+        game.act_so(json!([entry(EMPTY[0], "5"), press()]), care).map_err(|e| e.message).unwrap()[1].result
+    };
+    assert_eq!(written(|board| _ = board.holds.remove(&EMPTY[0])), How::Done);
+    assert_eq!(written(|board| board.over = TOLD_BELOW.to_vec()), How::Sent);
 }

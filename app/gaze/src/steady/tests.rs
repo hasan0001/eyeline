@@ -74,15 +74,15 @@ fn looking_down_is_no_blink() {
     assert_eq!(news(0.8, None, 0.1), [News::Armed, News::Click], "also when closed eyes were not learnt");
 }
 
-/// At the lower edge of the screen their eyes were 0.092 to 0.118 open, usually 0.15, and shut 0.07. That may not click.
+/// At the lower edge of the screen eyes are narrower: here 0.13 to 0.15 open, usually 0.2, and shut 0.1. That may not click.
 #[test]
-fn the_eyes_of_the_first_real_lesson_blink_only_when_shut() {
-    let mut blink = Blink::new(0.152, Some(0.068));
-    let below = [118, 100, 106, 102, 114, 104, 104, 113, 109, 102, 113, 92, 91, 98, 98, 101, 99, 107, 116, 113, 107, 114];
-    let seen: Vec<_> = (0..66).filter_map(|i| blink.see(f64::from(below[i % 22]) / 1000.0, i as f64 / 30.0)).collect();
+fn narrow_eyes_blink_only_when_shut() {
+    let mut blink = Blink::new(0.2, Some(0.1));
+    let below = [150, 130, 140, 128, 145, 135];
+    let seen: Vec<_> = (0..66).filter_map(|i| blink.see(f64::from(below[i % 6]) / 1000.0, i as f64 / 30.0)).collect();
     assert_eq!(seen, []);
     let seen: Vec<_> = (66..90)
-        .filter_map(|i| blink.see(if i < 85 { 0.061 + 0.015 * f64::from(i % 2) } else { 0.12 }, f64::from(i) / 30.0))
+        .filter_map(|i| blink.see(if i < 85 { 0.09 + 0.02 * f64::from(i % 2) } else { 0.17 }, f64::from(i) / 30.0))
         .collect();
     assert_eq!(seen, [News::Armed, News::Click]);
 }

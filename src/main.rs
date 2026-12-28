@@ -9,6 +9,7 @@ mod bus;
 mod capture;
 #[cfg(any(target_os = "linux", test))]
 mod cast;
+mod changes;
 mod control;
 #[cfg(any(windows, test))]
 mod duplication;

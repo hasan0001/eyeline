@@ -60,13 +60,19 @@ struct Turn {
     mutating func hear(_ loudness: Float, for seconds: Double, isOther: Bool = false) -> Step {
         let loud = !isOther && isLoud(loudness)
         floor = min(floor + 3 * Float(seconds), max(loudness, -75))
+        // After the last word a single loud piece is a key, a chair or a breath, and the silence goes on under it.
+        let click = loudFor <= Self.click && state != .speaking ? loudFor : 0
         loudFor = loud ? loudFor + seconds : 0
-        if quietFor > 0 { lastQuiet = quietFor }
-        quietFor = loud ? 0 : quietFor + seconds
+        if !loud {
+            quietFor += click + seconds
+            lastQuiet = quietFor
+        } else if state == .speaking || loudFor > Self.click {
+            quietFor = 0
+        }
         sameWords += seconds
 
         if state == .idle {
-            guard loudFor > 0.07 else { return .quiet }
+            guard loudFor > Self.click else { return .quiet }
             // It was cut off, and they go on. Next time it waits longer.
             if let quietBefore, quietBefore + lastQuiet < Self.soon { pace.goesOn(after: quietBefore + lastQuiet) }
             state = .speaking
@@ -81,18 +87,23 @@ struct Turn {
             isSettled = false
             return .breath
         }
-        if loudFor > 0.07 {
+        if loudFor > Self.click {
             state = .speaking
             pace.goesOn(after: lastQuiet)
             return .resume
         }
+        // The next piece tells whether they go on.
+        if loud { return .quiet }
         // A recogniser that has nothing new to say may not say so.
         guard isSettled || quietFor > 0.99 else { return .quiet }
-        if quietFor > pace.patience(Self.patience(after: words, isBengali: isBengali)) - 0.01 { return .over }
+        if quietFor > pace.patience(Self.patience(after: words, isBengali: isBengali), most: most) - 0.01 { return .over }
         guard state == .still, quietFor > 0.24 else { return .quiet }
         state = .paused
         return .pause
     }
+
+    /// Nobody says anything in so short a time.
+    private static let click = 0.07
 
     /// Whoever speaks again after such a time has begun something new.
     private static let soon = 2.5
@@ -106,5 +117,11 @@ struct Turn {
         case .open: words.isEmpty ? 0.8 : 1.2
         case .hanging: 2.2
         }
+    }
+
+    /// So many times as long at most for somebody who pauses long. Nothing goes wrong for half a sentence that could be all: what they say
+    /// then still belongs to it. But not where something could be sent, deleted or typed for it.
+    private var most: Double {
+        !isBengali && !words.isEmpty && Ending(of: words) == .open && Ending.needsNoCare(words) ? 1.35 : 1.7
     }
 }

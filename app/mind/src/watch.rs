@@ -50,7 +50,7 @@ impl Watches {
         let (id, queue) = (format!("watch-{}", self.count), self.queue.clone());
         let call = json!({"name": "tell_me_when", "arguments": wanted});
         child.write(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}));
-        self.all.push((Work::new(&id, &tasks::watch(wanted)), child));
+        self.all.push((Work::new(&id, &tasks::watch(wanted), true), child));
         thread::spawn(move || {
             // It ends without a word when nobody wants to know any more.
             if let Ok(Event::Said(_, said)) = hears.recv() {

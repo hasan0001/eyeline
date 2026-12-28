@@ -114,3 +114,6 @@ impl Blink {
         (self.since, self.is_armed, self.is_shut) = (None, false, false);
     }
 }
+
+#[cfg(test)]
+mod tests;

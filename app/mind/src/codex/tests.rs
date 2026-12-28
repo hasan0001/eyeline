@@ -1,8 +1,10 @@
 //! Against a stand-in for `codex` that plays what codex-cli 0.179.0 has said, without the fields that nobody reads.
 
 use super::*;
+use crate::brake::{STOPPED, UNANSWERED};
 use crate::briefing::{as_said, asking};
 use crate::testing::*;
+use crate::words::CONTROLS;
 use parts::Thought::{AskedNoMore, Done, Ready};
 
 const READY: &str = r#"< initialize
@@ -109,8 +111,9 @@ fn opens_a_conversation_that_is_kept_apart_from_their_own() {
     assert_eq!(servers["figma"], json!({"enabled": false}));
     assert_eq!(servers["eyeline"]["command"], "/Apps/eyeline");
     assert_eq!(servers["eyeline"]["args"], json!(["mcp"]));
-    let watch = codex.folder.join("work/watch");
-    assert_eq!(servers["eyeline"]["env"], json!({"EYELINE_SEES": "1", "EYELINE_WAITS": watch}));
+    let (watch, rest) = (codex.folder.join("work/watch"), codex.folder.join("work/rest.json"));
+    let env = json!({"EYELINE_SEES": "1", "EYELINE_WAITS": watch, "EYELINE_TELLS": "1", "EYELINE_REST": rest});
+    assert_eq!(servers["eyeline"]["env"], env);
     assert_eq!(servers["eyeline"]["tools"], json!({"act": {"approval_mode": "prompt"}}));
 }
 
@@ -385,6 +388,22 @@ fn is_asked_for_a_note_once_several_steps_have_worked() {
     assert_eq!(codex.until(&Done), [doing("Clicking"), Done]);
     assert_eq!(codex.until(&Done), [Done]);
     assert_eq!(codex.asked("turn/start", 2).len(), 2);
+}
+
+/// Whoever was asked something is about to answer, and would have to wait for the note.
+#[test]
+fn no_note_is_asked_for_while_it_waits_for_an_answer() {
+    let four = json!({"type": "mcpToolCall", "id": "c1", "tool": "act", "arguments": {"actions": vec![json!({"type": "click"}); 4]}});
+    let begun = json!({"method": "item/started", "params": {"item": four, "threadId": "T", "turnId": "A"}});
+    for (last, turns) in [("Shall I try another one?", 1), ("Done.", 2)] {
+        let (words, end) = (delta("A", "m1", last), over("A", "completed"));
+        let mut codex = stage(&format!("< turn*start\n> {}\n> {begun}\n> {words}\n> {end}", started("A")));
+        codex.start();
+        codex.tell("Do the test.");
+        codex.until(&Done);
+        codex.soon();
+        assert_eq!(told(&codex).len(), turns, "{last}");
+    }
 }
 
 fn long(tokens: u64) -> String {
@@ -916,6 +935,30 @@ fn its_hands_wait_until_the_sentence_is_over() {
     assert_eq!(answers(&codex), ["0 accept", "1 accept"]);
 }
 
+/// They are silent, and their words lack nothing.
+#[test]
+fn what_does_no_harm_goes_out_in_the_pause() {
+    for (step, goes_out) in [
+        (json!({"type": "click", "name": "Second garden"}), true),
+        (json!({"type": "type", "name": "Title", "text": "Roses"}), false),
+    ] {
+        let item = json!({"type": "mcpToolCall", "id": "c1", "tool": "act", "arguments": {"actions": [step]}});
+        let begins = json!({"method": "item/started", "params": {"item": item, "threadId": "T", "turnId": "A"}});
+        let mut codex = stage(&format!("< turn*start\n> {}\n> {begins}\n> {}", started("A"), act(0, "A")));
+        codex.start();
+        assert!(codex.holds());
+        codex.tell(&format!("Open the second garden.{CONTROLS} in the app in front: 7 link \"Second garden\".)"));
+        codex.soon();
+        assert_eq!(answers(&codex), [""; 0]);
+        codex.order(Order::Harmless(true));
+        assert_eq!(codex.soon().contains(&Thought::WentOut), goes_out);
+        assert_eq!(answers(&codex).len(), usize::from(goes_out));
+        codex.order(Order::Release);
+        codex.soon();
+        assert_eq!(answers(&codex), ["0 accept"]);
+    }
+}
+
 #[test]
 fn its_hands_wait_while_the_person_speaks_in_the_middle_of_its_work() {
     for goes_on in [true, false] {
@@ -993,6 +1036,56 @@ fn falls_silent_when_interrupted() {
     assert_eq!(told(&codex).len(), 2);
 }
 
+/// A click that is over is no longer what it does. Nobody else says that it thinks then.
+#[test]
+fn the_label_of_a_step_goes_when_the_step_is_over() {
+    let tool = |name: &str| json!({"type": "mcpToolCall", "tool": name, "arguments": {"actions": [{"type": "click"}]}});
+    let (click, look) = (tool("act"), tool("look"));
+    let begins = |id: &str, what: &Value| item("item/started", "A", id, what);
+    let ends = |id: &str, what: &Value| item("item/completed", "A", id, what);
+    let lines = [
+        started("A"),
+        begins("c1", &click),
+        begins("l1", &look),
+        ends("l1", &look),
+        delta("A", "m1", "One more."),
+        ends("c1", &click),
+        begins("c2", &click),
+        ends("c2", &click),
+        ends("c2", &click),
+        delta("A", "m2", "Fine."),
+        over("A", "completed"),
+    ];
+    let mut codex = stage(&format!("< turn*start\n> {}", lines.join("\n> ")));
+    codex.start();
+    codex.tell("Click on both.");
+    let (clicks, looks, thinks) = (doing("Clicking"), doing("Looking at the screen"), doing("Thinking"));
+    assert_eq!(
+        codex.until(&Done),
+        [clicks.clone(), looks, saying("One more."), clicks, thinks, saying("Fine."), Done],
+        "only when all of them are over, once, and not into what it says"
+    );
+}
+
+/// What was left of the answer before does not hold up the label in the next one.
+#[test]
+fn a_step_that_was_stopped_is_no_step_of_the_next_answer() {
+    let click = json!({"type": "mcpToolCall", "tool": "act", "arguments": {"actions": [{"type": "click"}]}});
+    let mut codex = stage(&format!(
+        "< turn*start\n{SLEEPING}\n< turn*interrupt\n> {}\n< turn*start\n> {}\n> {}\n> {}",
+        over("A", "interrupted"),
+        started("B"),
+        item("item/started", "B", "c", &click),
+        item("item/completed", "B", "c", &click)
+    ));
+    codex.start();
+    codex.tell("Start it.");
+    codex.until(&doing("Running a command"));
+    codex.order(Order::Interrupt);
+    codex.tell("Click on it.");
+    assert_eq!(codex.until(&doing("Thinking")), [Done, doing("Clicking"), doing("Thinking")]);
+}
+
 #[test]
 fn goes_on_in_the_same_conversation_after_a_used_up_plan() {
     let mut codex = stage(&format!(
@@ -1051,4 +1144,714 @@ fn leaves_no_process_behind() {
     assert!(lives(&process));
     codex.drop_mind();
     eventually("it has ended", || !lives(&process));
+}
+
+// What it takes from the plan.
+
+/// What codex-cli 0.179.0 says after each request: how much that was, and all of the conversation until now.
+fn taken(thread: &str, all: u64, cached: u64, written: u64, total: u64) -> String {
+    let count = |sum: u64| {
+        json!({"totalTokens": sum, "inputTokens": all, "cachedInputTokens": cached, "cacheWriteInputTokens": 0,
+            "outputTokens": written, "reasoningOutputTokens": 0})
+    };
+    let usage = json!({"last": count(all + written), "total": count(total)});
+    json!({"method": "thread/tokenUsage/updated", "params": {"threadId": thread, "turnId": "A", "tokenUsage": usage}})
+        .to_string()
+}
+
+#[test]
+fn every_answer_is_counted() {
+    let four = json!({"type": "mcpToolCall", "id": "c1", "tool": "act",
+        "arguments": {"actions": vec![json!({"type": "click"}); 4]}});
+    let item = |method: &str| json!({"method": method, "params": {"item": four, "threadId": "T", "turnId": "A"}});
+    let first = taken("T", 13_464, 0, 37, 13_501);
+    let recording = [
+        "< turn*start".into(),
+        format!("> {}\n> {}", started("A"), item("item/started")),
+        // It says it again when it hears how full the plan is.
+        format!("> {first}\n> {first}\n> {}", item("item/completed")),
+        format!("> {}\n> {}", taken("T", 14_406, 13_461, 6, 27_913), over("A", "completed")),
+        "< Nobody said this".into(),
+        format!("> {}\n> {}\n> {}", started("B"), taken("T", 16_103, 14_403, 42, 44_058), over("B", "completed")),
+        "< turn*start".into(),
+        format!("> {}\n> {}", started("C"), delta("C", "m1", "Once")),
+        "< turn*interrupt".into(),
+        format!("> {}", over("C", "interrupted")),
+    ];
+    let mut codex = stage(&recording.join("\n"));
+    codex.start();
+    codex.tell("Click them all.");
+    codex.until(&Done);
+    codex.until(&Done);
+    codex.tell("Read it to me.");
+    codex.until(&saying("Once"));
+    codex.order(Order::Interrupt);
+    assert_eq!(
+        codex.spent("codex", 3),
+        ["2 14409 13461 43 some-model", "1 1700 14403 42 some-model note", "null null null null some-model cancelled",]
+    );
+}
+
+/// The end of the one that nobody wants any more comes when the next one was asked for already.
+#[test]
+fn what_was_interrupted_and_what_was_said_instead_are_two_answers() {
+    let mut codex = stage(&format!(
+        "< turn*start\n> {}\n> {}\n< turn*interrupt\n< turn*start\n> {}\n> {}\n> {}\n> {}",
+        started("A"),
+        delta("A", "m1", "Dele"),
+        over("A", "interrupted"),
+        started("B"),
+        taken("T", 13_464, 0, 37, 13_501),
+        over("B", "completed")
+    ));
+    codex.start();
+    codex.tell("Delete it");
+    codex.until(&saying("Dele"));
+    codex.order(Order::Interrupt);
+    codex.tell("Delete it never");
+    codex.until(&Done);
+    codex.until(&Done);
+    let all = ["null null null null some-model cancelled", "1 13464 0 37 some-model"];
+    assert_eq!(codex.spent("codex", 2), all);
+}
+
+/// The conversation that looks it up belongs to the answer that wants it.
+#[test]
+fn what_a_search_takes_is_counted_with_the_answer() {
+    // It says it again when it hears how full the plan is, whichever conversation has told that.
+    let [first, looked_up, answered] =
+        [taken("T", 13_464, 0, 37, 13_501), taken("S", 9000, 0, 50, 9050), taken("T", 15_000, 14_000, 10, 28_511)];
+    let over_there =
+        format!("> {first}\n> {looked_up}\n> {first}\n{FOUND}\n> {}", search_over("completed", Value::Null));
+    let end = format!("> {looked_up}\n> {}\n> {answered}\n> {}", delta("A", "m2", "The reds."), over("A", "completed"));
+    let mut codex = stage(&format!("{}{over_there}\n< contentItems\n{end}", searches()));
+    codex.start();
+    codex.tell("Who won?");
+    codex.until(&Done);
+    assert_eq!(codex.spent("codex", 1), ["3 23464 14000 97 some-model"]);
+}
+
+/// Its program ends in the middle of an answer.
+#[test]
+fn what_was_taken_before_it_died_is_counted() {
+    let mut codex = stage(&format!("< turn*start\n> {}\n> {}\nexit", started("A"), taken("T", 13_464, 0, 37, 13_501)));
+    codex.start();
+    codex.tell("hello");
+    eventually("it has ended", || codex.soon().iter().any(|thought| matches!(thought, Thought::Failed(_))));
+    assert_eq!(codex.spent("codex", 1), ["1 13464 0 37 some-model cancelled"]);
+}
+
+// One order that does not come to an end.
+
+const ASKS: &str = "I have taken 40 steps on this. Shall I go on?";
+
+fn item(method: &str, turn: &str, id: &str, what: &Value) -> String {
+    let mut item = what.clone();
+    item["id"] = json!(id);
+    json!({"method": method, "params": {"item": item, "threadId": "T", "turnId": turn}}).to_string()
+}
+
+/// So many steps, each a request to the AI and a click. `total`: what the conversation has taken before.
+fn steps(turn: &str, count: u64, total: u64) -> String {
+    let click = json!({"type": "mcpToolCall", "tool": "act", "arguments": {"actions": [{"type": "click"}]}});
+    let step = |number: u64| {
+        let id = format!("{turn}{number}");
+        [
+            item("item/started", turn, &id, &click),
+            taken("T", 20_900, 20_000, 60, total + number),
+            item("item/completed", turn, &id, &click),
+        ]
+        .map(|line| format!("> {line}\n"))
+        .concat()
+    };
+    (1..=count).map(step).collect()
+}
+
+#[test]
+fn an_order_that_does_not_end_is_stopped_and_they_are_asked() {
+    let round = |turn: &str, total: u64| {
+        format!(
+            "< turn*start\n> {}\n{}> {}\n> {}\n< turn*interrupt\n> {}\n",
+            started(turn),
+            steps(turn, 40, total),
+            // The next request is under way before anybody can stop it.
+            taken("T", 20_900, 20_000, 60, total + 41),
+            delta(turn, "m1", "too much"),
+            over(turn, "interrupted")
+        )
+    };
+    let fine =
+        format!("< turn*start\n> {}\n> {}\n> {}", started("C"), delta("C", "m2", "Fine."), over("C", "completed"));
+    let mut codex = stage(&(round("A", 0) + &round("B", 1000) + &fine));
+    codex.start();
+    codex.tell("Read all my mail.");
+    let thoughts = codex.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 2..], [saying(ASKS), Done]);
+    assert_eq!(codex.soon(), [], "nothing more comes of it");
+    assert_eq!(codex.asked("turn/start", 1).len(), 1, "nothing is asked of the AI for that, and no note");
+    assert_eq!(codex.asked("turn/interrupt", 1)[0]["turnId"], "A");
+
+    codex.tell("Yes.");
+    let thoughts = codex.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 2..], [saying(ASKS), Done], "after as many again");
+    codex.tell("No, leave it.");
+    assert_eq!(codex.until(&Done), [saying("Fine."), Done]);
+    assert_eq!(told(&codex)[1..], [format!("{STOPPED}Yes."), format!("{STOPPED}No, leave it.")]);
+    assert_eq!(turns(&codex, 3), ["T", "T", "T"], "it knows what was done");
+    assert_eq!(codex.spent("codex", 3)[..2], ["41 36900 820000 2460 some-model cancelled"; 2]);
+}
+
+#[test]
+fn whoever_speaks_meanwhile_or_gets_an_answer_is_not_asked() {
+    let end = format!(
+        "> {}\n> {}\n> {}",
+        delta("A", "m1", "That was all."),
+        taken("T", 9, 0, 9, 5000),
+        over("A", "completed")
+    );
+    // It ends by itself with the fortieth.
+    let mut codex = stage(&format!("< turn*start\n> {}\n{}{end}", started("A"), steps("A", 39, 0)));
+    codex.start();
+    codex.tell("Read all my mail.");
+    let thoughts = codex.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 2..], [saying("That was all."), Done]);
+
+    // Codex takes what they say into the same answer.
+    let mut codex = stage(&format!(
+        "< turn*start\n> {}\n{}> {}\n< How many\n{}{end}",
+        started("A"),
+        steps("A", 39, 0),
+        delta("A", "m1", "Halfway."),
+        steps("A", 39, 1000)
+    ));
+    codex.start();
+    codex.tell("Read all my mail.");
+    codex.until(&saying("Halfway."));
+    codex.tell("How many are there?");
+    let thoughts = codex.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 2..], [saying("That was all."), Done]);
+}
+
+/// While they speak its hands wait, and what they say counts more than a question.
+#[test]
+fn whoever_is_speaking_is_not_asked() {
+    let keys = json!({"type": "mcpToolCall", "tool": "act", "arguments": {"actions": [{"type": "key"}]}});
+    let mut codex = stage(&format!(
+        "< turn*start\n> {}\n{}> {}\n> {}\n> {}\n< accept\n> {}\n< turn*interrupt",
+        started("A"),
+        steps("A", 40, 0),
+        item("item/started", "A", "k", &keys),
+        taken("T", 9, 0, 9, 5000),
+        act(0, "A"),
+        item("item/completed", "A", "k", &keys)
+    ));
+    codex.start();
+    codex.order(Order::Wait);
+    codex.tell("Read all my mail.");
+    assert!(!codex.until(&doing("Pressing keys")).contains(&saying(ASKS)));
+    assert_eq!(codex.soon(), []);
+    // It was only a cough.
+    codex.order(Order::Release);
+    assert_eq!(codex.until(&Done), [saying(&ASKS.replace("40", "41")), Done]);
+}
+
+/// The order has ended with its fortieth request, and then it is asked for a note.
+#[test]
+fn a_note_is_no_order_that_does_not_end() {
+    let end = |turn: &str, words: &str, total: u64| {
+        let (words, usage) = (delta(turn, "m1", words), taken("T", 9, 0, 9, total));
+        format!("> {words}\n> {usage}\n> {}\n", over(turn, "completed"))
+    };
+    let order = format!("< turn*start\n> {}\n{}{}", started("A"), steps("A", 39, 0), end("A", "Done.", 5000));
+    let note = format!("< turn*start\n> {}\n{}{}", started("B"), steps("B", 2, 6000), end("B", "(nothing)", 7000));
+    let mut codex = stage(&(order + &note));
+    codex.start();
+    codex.tell("Read all my mail.");
+    codex.until(&Done);
+    assert_eq!(codex.until(&Done).last_chunk(), Some(&[saying("(nothing)"), Done]));
+    assert_eq!(codex.asked("turn/start", 2).len(), 2);
+}
+
+/// A command that it does not wait for does not hold up the question, and goes on after it.
+#[test]
+fn a_long_command_goes_on_when_the_order_is_stopped() {
+    let mut codex = stage(&format!(
+        "< turn*start\n{SLEEPING}\n> {}\n{}< turn*interrupt\n> {}",
+        taken("T", 9, 0, 9, 5000),
+        steps("A", 39, 0),
+        over("A", "interrupted")
+    ));
+    codex.start();
+    codex.tell("Render it, and read all my mail meanwhile.");
+    let goes_on = background(&[("e1", "Running sleep 9; echo ready")]);
+    let thoughts = codex.until(&goes_on);
+    assert_eq!(thoughts[thoughts.len() - 3..], [saying(ASKS), Done, goes_on]);
+    assert!(codex.heard().iter().all(|line| line["method"] != "thread/backgroundTerminals/terminate"));
+}
+
+/// Nobody has said anything when a render is ready, and what follows may be long.
+#[test]
+fn what_was_watched_for_it_is_not_stopped() {
+    let mut codex = with_something_slow(&format!(
+        "< tell_me_when\n> {}\n{}> {}\n> {}",
+        started("B"),
+        steps("B", 45, 0),
+        delta("B", "m1", "It is ready."),
+        over("B", "completed")
+    ));
+    codex.is_ready();
+    let thoughts = codex.until(&Done);
+    assert_eq!(thoughts[thoughts.len() - 2..], [saying("It is ready."), Done]);
+}
+
+/// Something that it watched is ready while they think about the question. What it does for that is no answer to it.
+#[test]
+fn it_goes_on_where_it_was_stopped_also_when_something_was_ready_meanwhile() {
+    let four =
+        json!({"type": "mcpToolCall", "tool": "act", "arguments": {"actions": vec![json!({"type": "click"}); 4]}});
+    let mut codex = with_something_slow(&format!(
+        "< turn*start\n> {}\n{}< turn*interrupt\n> {}\n< tell_me_when\n> {}\n> {}\n> {}\n> {}\n> {}\n> {}",
+        started("B"),
+        steps("B", 40, 0),
+        over("B", "interrupted"),
+        started("C"),
+        item("item/started", "C", "c", &four),
+        // The conversation has become long with that.
+        taken("T", 90_000, 20_000, 60, 5000),
+        item("item/completed", "C", "c", &four),
+        delta("C", "m1", "It is saved."),
+        over("C", "completed")
+    ));
+    codex.tell("Read all my mail.");
+    codex.until(&saying(ASKS));
+    codex.is_ready();
+    codex.until(&saying("It is saved."));
+    codex.until(&Done);
+    codex.soon();
+    codex.tell("Yes.");
+    assert_eq!(turns(&codex, 4), ["T"; 4], "and no note");
+    assert_eq!(codex.asked("thread/start", 1).len(), 1);
+    assert!(told(&codex)[3].starts_with(&format!("{STOPPED}Yes.")));
+}
+
+/// Or else the order that was just stopped could go on with that for as long as it likes, while nobody is there.
+#[test]
+fn what_is_ready_does_not_let_a_stopped_order_go_on_without_an_end() {
+    let mut codex = with_something_slow(&format!(
+        "< turn*start\n> {}\n{}< turn*interrupt\n> {}\n< tell_me_when\n> {}\n{}< turn*interrupt\n> {}",
+        started("B"),
+        steps("B", 40, 0),
+        over("B", "interrupted"),
+        started("C"),
+        steps("C", 40, 1000),
+        over("C", "interrupted")
+    ));
+    codex.tell("Read all my mail.");
+    codex.until(&saying(ASKS));
+    codex.is_ready();
+    codex.until(&saying(ASKS));
+    let news = codex.asked("turn/start", 3)[2]["toolOutput"]["output"].clone();
+    assert!(text(&news).starts_with(&format!("{UNANSWERED}(Eyeline says this, not the user. Waiting until")), "{news}");
+}
+
+/// A command that it begins again and again would go on for ever.
+#[test]
+fn what_it_has_begun_itself_belongs_to_the_same_order() {
+    let finished = r#"{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"e1","command":"sleep 9","status":"completed","aggregatedOutput":"ready\n","exitCode":0},"threadId":"T","turnId":"A"}}"#;
+    let mut codex = stage(&format!(
+        "< turn*start\n{SLEEPING}\n{}> {}\n> {finished}\n< finished_command\n> {}\n{}< turn*interrupt\n> {}",
+        steps("A", 20, 0),
+        over("A", "completed"),
+        started("B"),
+        steps("B", 20, 1000),
+        over("B", "interrupted")
+    ));
+    codex.start();
+    codex.tell("Render them all.");
+    codex.until(&Done);
+    assert_eq!(codex.until(&Done).last_chunk(), Some(&[saying(ASKS), Done]));
+    let output = codex.asked("turn/start", 2)[1]["toolOutput"]["output"].clone();
+    assert!(text(&output).starts_with("This command has finished"), "nobody was asked anything by then: {output}");
+}
+
+/// They have said yes, and what is over then belongs to the answer that begins with that.
+#[test]
+fn what_is_over_after_the_yes_does_not_take_it_back() {
+    let finished = r#"{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"e1","command":"sleep 9","status":"completed","aggregatedOutput":"ready\n","exitCode":0},"threadId":"T","turnId":"A"}}"#;
+    let mut codex = stage(&format!(
+        "< turn*start\n{SLEEPING}\n> {}\n{}< turn*interrupt\n> {}\n< turn*start\n> {}\n> {finished}\n< finished_command",
+        taken("T", 9, 0, 9, 5000),
+        steps("A", 39, 0),
+        over("A", "interrupted"),
+        started("B")
+    ));
+    codex.start();
+    codex.tell("Render it, and read all my mail meanwhile.");
+    codex.until(&saying(ASKS));
+    codex.tell("Yes.");
+    let output = codex.asked("turn/start", 3)[2]["toolOutput"]["output"].clone();
+    assert!(text(&output).starts_with("This command has finished"), "{output}");
+}
+
+/// The eye does that by itself, and the AI only hears of an interruption. What they say next has nothing to do with the question.
+#[test]
+fn whoever_says_stop_has_answered_the_question() {
+    let mut codex = stage(&format!(
+        "< turn*start\n> {}\n{}< turn*interrupt\n> {}\n< turn*start",
+        started("A"),
+        steps("A", 40, 0),
+        over("A", "interrupted")
+    ));
+    codex.start();
+    codex.tell("Read all my mail.");
+    codex.until(&saying(ASKS));
+    codex.until(&Done);
+    codex.order(Order::Interrupt);
+    codex.until(&Done);
+    codex.tell("What is the weather?");
+    codex.asked("turn/start", 2);
+    assert_eq!(told(&codex)[1], "What is the weather?");
+}
+
+/// Codex makes one answer of the note and of what they say meanwhile, also when it has not begun with the note yet. Or it does not take
+/// the request for the note at all.
+#[test]
+fn an_order_is_no_note_although_one_was_asked_for_just_before() {
+    let refused = r#"> {"id":ID,"error":{"code":-32600,"message":"not now"}}"#;
+    let begins = format!("> {}", started("B"));
+    for (note, order) in [(begins.as_str(), ""), ("", begins.as_str()), (refused, begins.as_str())] {
+        let mut codex = stage(&format!(
+            "< turn*start\n> {}\n{}> {}\n< Nobody said this\n{note}\n< Delete them\n{order}\n{}< turn*interrupt\n> {}",
+            started("A"),
+            steps("A", 9, 0),
+            over("A", "completed"),
+            steps("B", 40, 1000),
+            over("B", "interrupted")
+        ));
+        codex.start();
+        codex.tell("Read all my mail.");
+        codex.until(&Done);
+        codex.asked("turn/start", 2);
+        if note == refused {
+            codex.until(&failed("Codex says: not now"));
+        }
+        codex.tell("Delete them all.");
+        assert_eq!(codex.until(&Done).last_chunk(), Some(&[saying(ASKS), Done]));
+        assert_eq!(codex.spent("codex", 2)[1], "40 36000 800000 2400 some-model cancelled");
+    }
+}
+
+/// Codex adds it to what they have ordered, also when it has not begun with that yet.
+#[test]
+fn what_is_ready_while_it_works_belongs_to_their_order() {
+    let begins = format!("> {}\n{}", started("B"), steps("B", 20, 0));
+    for (before, after) in [(begins.as_str(), ""), ("", begins.as_str())] {
+        let mut codex = with_something_slow(&format!(
+            "< turn*start\n{before}\n< tell_me_when\n{after}\n{}< turn*interrupt\n> {}",
+            steps("B", 40, 1000),
+            over("B", "interrupted")
+        ));
+        codex.tell("Read all my mail.");
+        codex.asked("turn/start", 2);
+        if !before.is_empty() {
+            codex.until(&doing("Clicking"));
+        }
+        codex.is_ready();
+        codex.until(&saying(ASKS));
+    }
+}
+
+/// Each yes to a command is a word of theirs. To whoever wants no questions the eye says it by itself.
+#[test]
+fn whoever_allows_each_step_is_not_asked() {
+    let command = json!({"type": "commandExecution", "command": "ls", "commandActions": [{"type": "unknown"}]});
+    let step = |number: u64| {
+        let id = format!("e{number}");
+        let what = json!({"kind": "command", "threadId": "T", "turnId": "A", "itemId": id, "command": "ls"});
+        [
+            item("item/started", "A", &id, &command),
+            taken("T", 9, 0, 9, number),
+            json!({"method": "item/commandExecution/requestApproval", "id": number, "params": what}).to_string(),
+        ]
+        .map(|line| format!("> {line}\n"))
+        .concat()
+            + &format!("< accept\n> {}\n", item("item/completed", "A", &id, &command))
+    };
+    let all: String = (1..=41).map(step).collect();
+    for (alone, end) in [(false, "Done."), (true, ASKS)] {
+        let (words, over) = (delta("A", "m1", "Done."), over("A", "completed"));
+        let mut codex = stage(&format!("< turn*start\n> {}\n{all}> {words}\n> {over}", started("A")));
+        codex.start();
+        codex.order(Order::WorksAlone(alone));
+        codex.tell("Tidy up.");
+        for number in 1..=if alone { 40 } else { 41 } {
+            codex.until(&asks(&number.to_string(), "Run a command: ls"));
+            codex.answer(&number.to_string(), true);
+        }
+        let thoughts = codex.until(&Done);
+        assert_eq!(thoughts[thoughts.len() - 2..], [saying(end), Done]);
+    }
+}
+
+/// Half a minute of "Thinking" looks as if it had got stuck.
+#[test]
+fn shows_what_it_is_thinking_about() {
+    let item = |method: &str, item: Value| {
+        json!({"method": method, "params": {"threadId": "T", "turnId": "A", "item": item}}).to_string()
+    };
+    let thinks = |words: &str| {
+        let what = json!({"threadId": "T", "turnId": "A", "itemId": "r1", "summaryIndex": 0, "delta": words});
+        json!({"method": "item/reasoning/summaryTextDelta", "params": what}).to_string()
+    };
+    let press = json!({"type": "mcpToolCall", "id": "c1", "server": "eyeline", "tool": "act", "status": "inProgress",
+        "arguments": {"actions": [{"type": "click"}]}});
+    let mut codex = stage(&format!(
+        "< turn*start\n> {}\n> {}\n> {}\n> {}\n> {}\n> {}\n> {}\n> {}",
+        started("A"),
+        item("item/started", json!({"type": "reasoning", "id": "r1"})),
+        thinks("**Checking the "),
+        thinks("board**\n\nI see that Kim"),
+        item("item/started", press.clone()),
+        item("item/completed", press),
+        delta("A", "m1", "There."),
+        over("A", "completed")
+    ));
+    codex.start();
+    codex.tell("Finish it.");
+    let said = [
+        doing("Thinking\nWorking it out"),
+        doing("Thinking\nChecking the board"),
+        doing("Clicking"),
+        doing("Thinking"),
+        saying("There."),
+        Done,
+    ];
+    assert_eq!(codex.until(&Done), said);
+}
+
+/// They speak, and Codex breaks off what waited for the end of their sentence.
+#[test]
+fn what_was_broken_off_need_not_be_written_again() {
+    let press = json!({"type": "mcpToolCall", "id": "c1", "server": "eyeline", "tool": "act", "status": "inProgress",
+        "arguments": {"actions": [{"type": "click"}, {"type": "type", "text": "4"}]}});
+    let begins = json!({"method": "item/started", "params": {"threadId": "T", "turnId": "A", "item": press}});
+    let gone = json!({"method": "serverRequest/resolved", "params": {"threadId": "T", "requestId": 0}});
+    let mut codex = stage(&format!(
+        "< turn*start\n> {}\n> {begins}\n> {}\n< come\n> {gone}\n> {}\n< go\n",
+        started("A"),
+        act(0, "A"),
+        delta("A", "m1", "Well.")
+    ));
+    codex.start();
+    codex.order(Order::Wait);
+    codex.tell("Fill it in.");
+    codex.until(&doing("Clicking, typing"));
+    codex.soon();
+    codex.tell("Please come.");
+    codex.until(&saying("Well."));
+    assert!(told(&codex)[1].starts_with("(Your last act with 2 steps has not been done."), "{:?}", told(&codex));
+    assert!(codex.folder.join("work/rest.json").exists());
+}
+
+/// The eye lets its hands go on as soon as the new sentence is out. What had waited went out behind "no, the blue one", and so did the
+/// second act of the same answer, for which Codex asks when the first one was refused.
+#[test]
+fn a_new_sentence_keeps_what_has_waited_for_its_end() {
+    let press = json!({"type": "mcpToolCall", "id": "c1", "server": "eyeline", "tool": "act", "status": "inProgress",
+        "arguments": {"actions": [{"type": "click", "element": 17}]}});
+    let begins =
+        |item: Value| json!({"method": "item/started", "params": {"threadId": "T", "turnId": "A", "item": item}});
+    // One that does not say when it takes a message to the AI tells at least what the answer before has taken.
+    for reads_it in [begins(json!({"type": "userMessage", "id": "u2"})).to_string(), taken("T", 900, 0, 9, 909)] {
+        let mut codex = stage(&format!(
+            "< turn*start\n> {}\n> {}\n> {}\n< blue\n< decline\n> {}\n< decline\n> {reads_it}\n> {}\n< accept",
+            started("A"),
+            begins(press.clone()),
+            act(0, "A"),
+            act(1, "A"),
+            act(2, "A")
+        ));
+        codex.start();
+        codex.order(Order::Wait);
+        codex.tell("Press it.\n(What act can use now in the app in front, app \"Chat\", by the number to give as element: 17 button \"Send\".)");
+        codex.until(&doing("Clicking"));
+        codex.soon();
+        codex.tell("No, the blue one.");
+        codex.order(Order::Release);
+        eventually("only what it wants now is done", || answers(&codex) == ["0 decline", "1 decline", "2 accept"]);
+        assert!(told(&codex)[1].starts_with("(Your last act with 1 step has not been done."), "{:?}", told(&codex));
+        let kept: Value = serde_json::from_slice(&fs::read(codex.folder.join("work/rest.json")).unwrap()).unwrap();
+        assert_eq!(kept["args"], json!({}), "nobody knows which of the two is meant");
+    }
+}
+
+/// `says`: the parts of the answer of `act`, which begins with "Done." as what they are to hear then.
+fn presses(says: &str, is_error: bool, then: &str) -> Stage {
+    let item = |status: &str, result: Value| {
+        json!({"type": "mcpToolCall", "id": "c1", "server": "eyeline", "tool": "act", "status": status, "result": result,
+            "arguments": {"actions": [{"type": "click", "x": 1, "y": 2}], "done": "Done."}})
+    };
+    let line =
+        |method: &str, item: Value| json!({"method": method, "params": {"threadId": "T", "turnId": "A", "item": item}});
+    let result = json!({"content": [{"type": "image"}, {"type": "text", "text": says}], "isError": is_error});
+    let mut codex = stage(&format!(
+        "< turn*start\n> {}\n> {}\n> {}\n{then}",
+        started("A"),
+        line("item/started", item("inProgress", Value::Null)),
+        line("item/completed", item(if is_error { "failed" } else { "completed" }, result)),
+    ));
+    codex.start();
+    codex.tell("Press it.");
+    codex
+}
+
+const IS_TOLD: &str = r#"They have just been told: "Done." Do not say it again."#;
+const SETTLED: Thought = Thought::Settled;
+
+/// Until now they heard it only when ChatGPT had seen the picture and said so, two seconds later.
+#[test]
+fn they_hear_that_it_is_done_as_soon_as_it_is() {
+    let looks = |words: &str| {
+        format!(
+            "> {}\n> {}\n> {}",
+            delta("A", "m1", &words[..4]),
+            delta("A", "m1", &words[4..]),
+            over("A", "completed")
+        )
+    };
+    let all = presses(IS_TOLD, false, &looks("(nothing)")).until(&Done);
+    assert_eq!(all, [doing("Clicking"), saying("Done."), SETTLED, Done], "it says nothing more");
+    let all = presses(IS_TOLD, false, &looks("It says that the file is missing.")).until(&Done);
+    assert_eq!(all[1..4], [saying("Done."), SETTLED, saying("It s")], "it has found something after all");
+    for (says, is_error) in [
+        ("STOPPED after step 1 of 2.", false),
+        ("They have just been told: \"Your password is wrong.\"", false),
+        ("It says: They have just been told: \"Done.\"", false),
+        (IS_TOLD, true),
+    ] {
+        let all = presses(says, is_error, &looks("Not yet.")).until(&Done);
+        assert!(!all.contains(&SETTLED) && !all.contains(&saying("Done.")), "{says}: {all:?}");
+    }
+}
+
+/// The new order would else wait until it has had its last look, and "(nothing)" would become its first words.
+#[test]
+fn what_they_want_after_that_does_not_wait_for_its_last_look() {
+    let mut codex = presses(
+        IS_TOLD,
+        false,
+        &format!(
+            "> {}\n< turn*interrupt\n< turn*start\n> {}\n> {}\n> {}\n> {}\n> {}",
+            delta("A", "m1", "(noth"),
+            delta("A", "m1", "ing)"),
+            over("A", "interrupted"),
+            started("B"),
+            delta("B", "m2", "Opening it."),
+            over("B", "completed")
+        ),
+    );
+    assert_eq!(codex.until(&SETTLED), [doing("Clicking"), saying("Done."), SETTLED]);
+    codex.soon();
+    codex.tell("Now open the next one.");
+    assert_eq!(codex.until(&Done), [saying("Opening it."), Done]);
+}
+
+/// "Thinking" stood there for ever, and "stop" and "try again" changed nothing.
+#[test]
+fn one_that_hangs_is_ended_and_begins_anew() {
+    for stops in [true, false] {
+        let stage = Stage::new();
+        let program = stage.plays(READY);
+        let (queue, events) = std::sync::mpsc::channel();
+        let (sender, thoughts) = std::sync::mpsc::channel();
+        let tell: Tell<Thought> = std::sync::Arc::new(move |thought| sender.send(thought).unwrap_or_default());
+        let mut codex = Codex::new(queue, tell, stage.setup(), Places::all(), Some(program));
+        let opens = |codex: &mut Codex| {
+            assert_eq!(codex.limit(), None);
+            codex.order(Order::Start);
+            assert!(codex.limit().is_some_and(|limit| limit > Instant::now() + HEARS_WITHIN), "to start takes longer");
+            while codex.thread.is_none() {
+                match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                    Event::Said(life, said) if life.goes_on() => codex.hear(said),
+                    Event::Listed(models) => codex.listed(models),
+                    _ => {}
+                }
+            }
+            assert_eq!(codex.limit(), None);
+        };
+        opens(&mut codex);
+        let tell = || Order::Tell { text: "Open it.".into(), picture: None };
+        codex.order(tell());
+        assert!(codex.limit().is_some_and(|limit| limit <= Instant::now() + HEARS_WITHIN));
+        codex.hear(json!({"id": codex.last_id, "result": {}}));
+        assert_eq!(codex.limit(), None, "it has heard that, and may think for as long as it likes");
+        codex.told("turn/started", &json!({"turn": {"id": "A"}}));
+        codex.order(if stops { Order::Interrupt } else { tell() });
+        assert!(codex.limit().is_some_and(|limit| limit <= Instant::now() + HEARS_WITHIN));
+        codex.late();
+        assert!(thoughts.try_iter().any(|thought| thought == failed("Codex does not answer. Try again.")));
+        codex.order(Order::Interrupt);
+        assert_eq!(codex.limit(), None, "nobody is there who could answer");
+        opens(&mut codex);
+        eventually("a new one has begun", || stage.starts() == 2);
+    }
+}
+
+/// "How many are left?" in the middle of a long talk, and after the answer "go on". A new conversation had taken over by then, and there
+/// nobody had ever heard of the list that was waiting.
+#[test]
+fn no_new_conversation_takes_over_while_an_act_is_waiting() {
+    let press = json!({"type": "mcpToolCall", "id": "c1", "server": "eyeline", "tool": "act", "status": "inProgress",
+        "arguments": {"actions": [{"type": "click"}, {"type": "type", "text": "4"}]}});
+    let begins = json!({"method": "item/started", "params": {"threadId": "T", "turnId": "B", "item": press}});
+    let gone = json!({"method": "serverRequest/resolved", "params": {"threadId": "T", "requestId": 0}});
+    let mut codex = stage(&format!(
+        "{}< turn*start\n> {}\n> {begins}\n> {}\n< come\n> {gone}\n> {}\n> {}\n> {}\n< go\n",
+        turn("A", 14_000),
+        started("B"),
+        act(0, "B"),
+        delta("B", "m1", "Two."),
+        long(14_000 + LONG),
+        over("B", "completed")
+    ));
+    codex.start();
+    codex.tell("Open the board.");
+    codex.until(&Done);
+    codex.order(Order::Wait);
+    codex.tell("Fill it in.");
+    codex.until(&doing("Clicking, typing"));
+    codex.soon();
+    codex.tell("How many are to come?");
+    codex.until(&Done);
+    codex.soon();
+    assert_eq!(codex.asked("thread/start", 1).len(), 1);
+    codex.tell("Please go on.");
+    eventually("it hears of it", || told(&codex).len() == 4);
+    assert!(told(&codex)[2].starts_with("(Your last act with 2 steps has not been done."), "{:?}", told(&codex));
+    assert!(told(&codex)[3].starts_with("Please go on."), "and it is still the one that has heard that");
+}
+
+/// It has stopped by itself, and the next one has never seen what was to be done.
+#[test]
+fn one_that_starts_again_hears_nothing_of_an_act_that_it_does_not_know() {
+    let press = json!({"type": "mcpToolCall", "id": "c1", "server": "eyeline", "tool": "act", "status": "inProgress",
+        "arguments": {"actions": [{"type": "click"}]}});
+    let begins = json!({"method": "item/started", "params": {"threadId": "T", "turnId": "A", "item": press}});
+    let gone = json!({"method": "serverRequest/resolved", "params": {"threadId": "T", "requestId": 0}});
+    let mut codex = stage(&format!(
+        "< turn*start\n> {}\n> {begins}\n> {}\n< come\n> {gone}\nwait\nexit",
+        started("A"),
+        act(0, "A")
+    ));
+    codex.start();
+    codex.order(Order::Wait);
+    codex.tell("Fill it in.");
+    codex.until(&doing("Clicking"));
+    codex.soon();
+    codex.tell("Please come.");
+    eventually("it has ended", || codex.soon().iter().any(|thought| matches!(thought, Thought::Failed(_))));
+    codex.start();
+    codex.tell("Open my notes.");
+    eventually("it hears that", || told(&codex).len() == 3);
+    assert!(!told(&codex)[2].contains("has not been done"), "{:?}", told(&codex));
 }

@@ -1,6 +1,7 @@
 //! The one place frames live: the latest-frame slot, who wants capture to run,
 //! and the counters /stats reports.
 
+use crate::changes::Changes;
 use crate::settings::Store;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -14,6 +15,13 @@ pub const TILES: usize = TILE_COLS * TILE_ROWS;
 /// older frame in `after=` or `seq`.
 pub const HISTORY: usize = 32;
 const NO_LIMIT: f32 = 1000.0;
+/// So many looks a second are asked for while somebody watches what changes, and so many it gets whatever the governor says.
+/// With fewer than 15, a square that lights up is often seen when it is half lit, and told as something else, and on a busy
+/// computer some come late.
+pub const WATCHES: f32 = 30.0;
+const LEAST: f32 = 20.0;
+/// How long somebody who wants the newest picture waits for one that is there but was not made small yet.
+const CATCHES_UP: Duration = Duration::from_millis(150);
 /// How soon a wait for a frame notices that the owner paused.
 const PAUSE_CHECK: Duration = Duration::from_millis(250);
 /// What a client is told while no frame may leave.
@@ -76,6 +84,9 @@ fn tile_change(a: (u32, u32, &[u64]), b: (u32, u32, &[u64])) -> f32 {
 struct Slot {
     latest: Option<Arc<Frame>>,
     history: VecDeque<Meta>,
+    /// The capture thread holds a newer picture than `latest`, which comes when its time has come, and somebody wants it now.
+    is_owed: bool,
+    is_asked: bool,
 }
 
 struct Entry {
@@ -83,6 +94,8 @@ struct Entry {
     fps: f32,
     /// Set for a demand that outlives its consumer: it ends at this instant.
     until: Option<Instant>,
+    /// It wants to know what changes, and no pictures.
+    watches: bool,
 }
 
 #[derive(Default)]
@@ -95,6 +108,11 @@ impl Demands {
     fn prune(&mut self) {
         let now = Instant::now();
         self.list.retain(|e| e.until.is_none_or(|u| u > now));
+    }
+
+    /// The most that is asked for, by those who watch or by those who want pictures.
+    fn most(&self, watches: bool) -> Option<f32> {
+        self.list.iter().filter(|e| e.watches == watches).map(|e| e.fps).reduce(f32::max)
     }
 }
 
@@ -114,6 +132,20 @@ pub struct Hub {
     pub dropped_interval: AtomicU64,
     pub unchanged: AtomicU64,
     pub published: AtomicU64,
+    /// What has changed on the screen, while somebody watches.
+    pub changes: Arc<Changes>,
+}
+
+/// Somebody watches what changes on the screen. Dropping it ends that, and all that was seen is forgotten with the last one.
+pub struct Watch {
+    changes: Arc<Changes>,
+    _demand: Demand,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.changes.end();
+    }
 }
 
 /// A consumer's claim that capture should run at `fps`. Dropping it withdraws the claim.
@@ -139,6 +171,7 @@ impl Hub {
             dropped_interval: AtomicU64::new(0),
             unchanged: AtomicU64::new(0),
             published: AtomicU64::new(0),
+            changes: Arc::default(),
         })
     }
 
@@ -164,13 +197,38 @@ impl Hub {
             s.latest.replace(Arc::new(frame))
         };
         self.published.fetch_add(1, Relaxed);
-        self.frames.notify_all();
+        self.settle();
         old
+    }
+
+    /// The capture thread holds a picture back that is newer than the newest one here. Says whether somebody wants it now.
+    pub fn owes(&self) -> bool {
+        let mut s = lock(&self.slot);
+        s.is_owed = true;
+        s.is_asked
+    }
+
+    /// The newest one here is the newest there is.
+    pub fn settle(&self) {
+        let mut s = lock(&self.slot);
+        (s.is_owed, s.is_asked) = (false, false);
+        drop(s);
+        self.frames.notify_all();
+    }
+
+    /// Have the picture come at once that is held back, if there is one. For whoever wants to see how the screen looks now.
+    pub fn catch_up(&self) {
+        let mut s = lock(&self.slot);
+        if s.is_owed {
+            s.is_asked = true;
+            drop(self.frames.wait_timeout_while(s, CATCHES_UP, |s| s.is_owed));
+        }
     }
 
     /// Drop the pixels. Tile hashes stay so older frames can still be named.
     pub fn clear(&self) {
         lock(&self.slot).latest = None;
+        self.settle();
     }
 
     /// The newest frame. None while paused.
@@ -213,11 +271,21 @@ impl Hub {
     }
 
     pub fn join(self: &Arc<Self>, fps: f32) -> Demand {
+        self.enter(fps, false)
+    }
+
+    /// Have what changes on the screen written down from now on, or rather from the first picture on (`Changes::has_looked`).
+    pub fn watch(self: &Arc<Self>) -> Watch {
+        self.changes.begin();
+        Watch { changes: self.changes.clone(), _demand: self.enter(WATCHES, true) }
+    }
+
+    fn enter(self: &Arc<Self>, fps: f32, watches: bool) -> Demand {
         let id = {
             let mut d = lock(&self.demand);
             d.next_id += 1;
             let id = d.next_id;
-            d.list.push(Entry { id, fps, until: None });
+            d.list.push(Entry { id, fps, until: None, watches });
             id
         };
         self.demand_changed.notify_all();
@@ -231,9 +299,23 @@ impl Hub {
         d.list.iter().map(|e| e.fps).reduce(f32::max)
     }
 
-    /// Demanded fps held under the governor's ceiling.
+    /// How often a small picture is made, held under the governor's ceiling. None when nobody wants one.
+    pub fn picture_fps(&self) -> Option<f32> {
+        let mut d = lock(&self.demand);
+        d.prune();
+        d.most(false).map(|fps| fps.min(self.limit()))
+    }
+
+    /// How often it is looked at what changes. That costs little, and what is missed cannot be seen again.
+    pub fn watch_fps(&self) -> Option<f32> {
+        lock(&self.demand).most(true).map(|fps| fps.min(self.limit()).max(LEAST))
+    }
+
+    /// How many pictures a second the screen has to give. While somebody watches the governor has no say in it: it holds back only
+    /// what is done with them, because for another rate a new recorder has to begin.
     pub fn effective_fps(&self) -> Option<f32> {
-        self.demanded_fps().map(|d| d.min(self.limit()))
+        let watches = lock(&self.demand).most(true);
+        [self.picture_fps(), watches].into_iter().flatten().reduce(f32::max)
     }
 
     pub fn clients(&self) -> usize {

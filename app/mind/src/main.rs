@@ -11,7 +11,7 @@ use eye_mind::Setup;
 use parts::{Order, Thought};
 use serde::Serialize;
 use std::env;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::process::exit;
 use std::sync::Arc;
 
@@ -27,6 +27,13 @@ fn main() {
         ["list"] => write(&eye_mind::providers()),
         ["models", provider] => write(&eye_mind::models(provider).unwrap_or_else(|| no_such(provider))),
         ["run", provider, ref rest @ ..] => run(provider, rest),
+        // Not for people: Antigravity starts it.
+        [eye_mind::SHOWS_PICTURE] => {
+            let mut about = String::new();
+            // Whatever is wrong, the answer has to be one that it understands.
+            let _ = io::stdin().read_to_string(&mut about);
+            println!("{}", eye_mind::shows_picture(&about));
+        }
         _ => wrong("What do you want?"),
     }
 }

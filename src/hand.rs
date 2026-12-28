@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 /// How many deeds are remembered. What one answer of an AI needs is far less.
 const DEEDS: usize = 64;
+/// How many steps are remembered with their times. One request has at most 100, and some of them go out in two parts.
+const STEPS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,16 +61,55 @@ pub struct Called {
     pub label: String,
 }
 
+/// One step of the hand: when it began, what it was and at which point of the desktop.
+#[derive(Clone, Copy, Debug)]
+pub struct Went {
+    pub when: Instant,
+    pub doing: Doing,
+    pub at: (f64, f64),
+}
+
+/// The newest steps, each with the session and the task that it was done for, and for whom the next ones are.
+#[derive(Default)]
+struct Steps {
+    of: (String, String),
+    went: VecDeque<((String, String), Went)>,
+}
+
 #[derive(Default)]
 pub struct Hand {
     news: Mutex<News>,
     changed: Condvar,
     deeds: Mutex<VecDeque<(Instant, Deed)>>,
+    steps: Mutex<Steps>,
 }
 
 impl Hand {
+    /// What it does from now on is for this session and this one of its tasks.
+    pub fn works_for(&self, (session, task): (&str, &str)) {
+        lock(&self.steps).of = (session.into(), task.into());
+    }
+
+    /// What it has done for that one since then, the oldest first.
+    pub fn went(&self, (session, task): (&str, &str), since: Instant) -> Vec<Went> {
+        let steps = lock(&self.steps);
+        let own = steps
+            .went
+            .iter()
+            .filter(|((s, t), went)| (s.as_str(), t.as_str()) == (session, task) && went.when >= since);
+        own.map(|(_, went)| *went).collect()
+    }
+
     /// Say what comes next, right before it is done. Nobody is waited for.
     pub fn tell(&self, (x, y): (f64, f64), doing: Doing, app: &str, by: By) {
+        {
+            let mut steps = lock(&self.steps);
+            if steps.went.len() >= STEPS {
+                steps.went.pop_front();
+            }
+            let of = steps.of.clone();
+            steps.went.push_back((of, Went { when: Instant::now(), doing, at: (x, y) }));
+        }
         let mut news = lock(&self.news);
         *news = News { seq: news.seq + 1, x, y, doing, app: app.into(), by };
         self.changed.notify_all();
@@ -136,6 +177,20 @@ mod tests {
             serde_json::to_value(&news).unwrap(),
             serde_json::json!({"seq": 2, "x": 10.0, "y": 20.0, "doing": "still", "app": "Mail", "by": "background"})
         );
+    }
+
+    #[test]
+    fn everybody_learns_of_their_own_steps_only() {
+        let (hand, began) = (Hand::default(), Instant::now());
+        for (task, x) in [("", 1.0), ("a", 2.0), ("", 3.0)] {
+            hand.works_for(("eye-1", task));
+            hand.tell((x, 0.0), Doing::Click, "Mail", By::Background);
+        }
+        let places = |of, since| hand.went(of, since).iter().map(|went| went.at.0).collect::<Vec<_>>();
+        assert_eq!((places(("eye-1", ""), began), places(("eye-1", "a"), began)), (vec![1.0, 3.0], vec![2.0]));
+        assert!(places(("claude", ""), began).is_empty() && places(("eye-1", ""), Instant::now()).is_empty());
+        (0..2 * STEPS).for_each(|_| hand.tell((4.0, 0.0), Doing::Key, "Mail", By::Background));
+        assert_eq!(lock(&hand.steps).went.len(), STEPS);
     }
 
     #[test]

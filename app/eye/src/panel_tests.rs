@@ -519,6 +519,31 @@ fn the_menu_can_be_used_with_the_keys() {
     assert!(!fixture.panel.has_menu());
 }
 
+/// Nobody has spoken since the week was over, and the eye only hears of that when the menu is opened.
+#[test]
+fn how_full_the_week_is_changes_in_the_open_menu() {
+    let mut fixture = Fixture::new();
+    fixture.set(|state| (state.week, state.usage) = ("95 % this week".into(), vec!["This week: 95 % used".into()]));
+    fixture.panel.open_menu();
+    let rows = |fixture: &mut Fixture, piece| match fixture.find(piece).map(|shown| shown.view) {
+        Some(View::List(list)) => list.rows,
+        _ => panic!("no menu"),
+    };
+    let usage = |now: &str| menu::Row::Opens { name: "Usage".into(), now: now.into() };
+    let index =
+        rows(&mut fixture, Piece::Menu).iter().position(|row| *row == usage("95 % this week")).expect("it is there");
+    fixture.click(Piece::Menu, Spot::One(index));
+    assert!(rows(&mut fixture, Piece::Submenu).contains(&menu::Row::Reads("This week: 95 % used".into())));
+    fixture.set(|state| {
+        (state.week, state.usage) = (String::new(), vec!["Claude has not told how full your plan is".into()])
+    });
+    assert_eq!(rows(&mut fixture, Piece::Menu)[index], usage(""));
+    assert!(
+        rows(&mut fixture, Piece::Submenu)
+            .contains(&menu::Row::Reads("Claude has not told how full your plan is".into()))
+    );
+}
+
 #[test]
 fn menus_are_seen_whole_wherever_the_eye_is() {
     for place in [(0.0, 45.0), (1460.0, 60.0), (1468.0, 860.0), (700.0, 860.0), (700.0, 500.0)] {

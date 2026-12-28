@@ -6,7 +6,7 @@ use parts::{Account, Heard, Saving, Thought, Window};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn today(bar: &Bar) -> &str {
-    &bar.talk.state().usage[0]
+    bar.talk.state().usage.iter().find(|line| line.starts_with("Today")).unwrap()
 }
 
 #[test]
@@ -200,6 +200,26 @@ fn half_a_sentence_goes_to_nobody_while_it_saves() {
     assert_eq!(bar.outside().told_texts(), ["What is this thing here?"]);
 }
 
+/// The AI has worked for minutes, and nothing else was said meanwhile.
+#[test]
+fn an_order_is_not_doubted_for_a_second_thought_before_it() {
+    let mut bar = small();
+    bar.said("Play the game.");
+    bar.think([Thought::Doing(text("Clicking"))]);
+    bar.pass(ms(90_000));
+    for (said, is_doubted) in [("Actually, open my mail.", false), ("Actually, she never came back.", true)] {
+        bar.said(said);
+        let told = bar.outside().told.last().unwrap().0.clone();
+        assert_eq!(
+            (told.starts_with(said), told.contains("does not sound like an order")),
+            (true, is_doubted),
+            "{told}"
+        );
+        bar.think([Thought::Doing(text("Clicking"))]);
+        bar.pass(ms(90_000));
+    }
+}
+
 #[test]
 fn a_film_costs_a_few_sentences_and_no_more() {
     let mut bar = beside_a_film();
@@ -252,19 +272,19 @@ fn thanks_need_no_answer() {
         (bar.outside().told.len(), bar.talk.state().is_unsure, bar.talk.state().mode),
         (1, false, Mode::Listening)
     );
-    // But to a question they are an answer, and while it works they can be one too.
-    talk(&mut bar, "Write to Sam.", "Shall I say that we are late?");
+    // But to a question they are an answer.
+    talk(&mut bar, "Write to Sam.", "Shall I say that we are late? He is there already.");
     talk(&mut bar, "Okay, good.", "Sent. ");
     bar.said("Open the calendar.");
     bar.think([Thought::Doing(text("Clicking"))]);
     bar.said("Perfect.");
-    assert_eq!(bar.outside().told.len(), 5);
+    assert_eq!(bar.outside().told.len(), 4, "the AI would begin anew");
     // And with a large plan the AI hears all of it.
     bar.think([saying("Done. "), Thought::Done]);
     bar.tell(News::Silence);
     bar.tell(News::Saving(Some(Saving::Never)));
     bar.said("Thank you.");
-    assert_eq!(bar.outside().told.len(), 6);
+    assert_eq!(bar.outside().told.len(), 5);
 }
 
 /// Somebody talks with it, and says something now and then that needs no answer.
@@ -318,6 +338,23 @@ fn the_ai_hears_that_it_was_perhaps_not_for_it() {
     assert!(!has_note(&bar), "whoever says it once more means it");
     talk(&mut bar, "The one from the left.", "It is loading. ");
     assert!(!has_note(&bar), "it has asked");
+}
+
+/// They have stopped it while it only thought. That does not say that the order was for somebody else.
+#[test]
+fn whoever_stops_an_order_is_no_film() {
+    let mut bar = small();
+    for order in ["Open the letter.", "Close the window.", "Look up the train.", "Write to Kim."] {
+        bar.hear_said(order, order);
+        bar.hear_said("Stop", "Stop.");
+        assert!(!bar.talk.state().is_unsure, "{order}");
+    }
+    let told = bar.outside().told.len();
+    bar.hear_said("Hello", "Hello?");
+    assert_eq!((bar.outside().said.last(), bar.outside().told.len()), (Some(&text("I'm here.")), told));
+    bar.tell(News::Silence);
+    assert!(chat(&mut bar, "He never came back."));
+    assert!(chat(&mut bar, "What did you eat yesterday?"), "it still hears more than orders");
 }
 
 #[test]

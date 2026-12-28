@@ -83,6 +83,8 @@ import AppKit
     }
 
     public func act(_ deed: Deed, in app: String?) async -> Outcome {
+        // What ends the work before it has to be there first, or this ends too.
+        _ = await halting?.value
         // An app that has to start first takes its time. Several steps can have waits between them.
         let steps: [String]? = if case .steps(let steps) = deed { steps } else { nil }
         let request = post("act", Self.action(deed, app), limit: steps == nil ? 15 : 60)
@@ -108,11 +110,19 @@ import AppKit
         // What is learnt or forgotten belongs to what was said before.
         await telling?.value
         if let isOldUntil, .now < isOldUntil { return nil }
-        let request = post("order", ["text": text, "front": front ?? NSNull(), "is_over": isOver], limit: 0.5)
+        let request = post("order", ["text": text, "front": front ?? NSNull(), "is_over": isOver, "presses": true], limit: 1)
         guard let (status, body) = try? await ask(request, patience: .zero) else { return nil }
         if status == 404 || status == 405 { isOldUntil = .now + oldFor }
         guard status == 200 else { return nil }
         return Self.known(body)
+    }
+
+    public func clearStep(of text: String) async -> Order? {
+        await telling?.value
+        if let isOldUntil, .now < isOldUntil { return nil }
+        let request = post("order", ["text": text, "front": front ?? NSNull(), "is_over": false, "presses": true, "flows": true], limit: 1)
+        guard let (status, body) = try? await ask(request, patience: .zero), status == 200 else { return nil }
+        return Self.known(body)?.order
     }
 
     private static func known(_ body: Data) -> Known? {
@@ -124,11 +134,18 @@ import AppKit
             (try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) }
         }
         guard !steps.isEmpty else { return known }
-        let doing = said["doing"] as? String ?? "", done = said["done"] as? String ?? ""
-        known.order = Order(
-            steps: steps, doing: doing.isEmpty ? "Doing it" : doing, done: done.isEmpty ? "carried out what was known" : done, rest: said["rest"] as? String ?? "")
+        var doing = said["doing"] as? String ?? "", done = said["done"] as? String ?? ""
+        if done == nothingMore {
+            // It was pressed before they had finished, and that was right. Nobody has to read or hear that nothing is left.
+            (doing, done) = ("", "")
+        } else {
+            (doing, done) = (doing.isEmpty ? "Doing it" : doing, done.isEmpty ? "carried out what was known" : done)
+        }
+        known.order = Order(steps: steps, doing: doing, done: done, rest: said["rest"] as? String ?? "", asksAgain: said["again"] as? Bool == true)
         return known
     }
+    /// In the words of `src/orders.rs`.
+    private static let nothingMore = "nothing more"
 
     public func learn(_ text: String, reply: String) {
         tell("order/learn", ["text": text, "reply": reply]) { [weak self] body in
@@ -183,8 +200,22 @@ import AppKit
         return lifted.0 && lifted.1
     }
 
-    @discardableResult private func tell(_ halt: [String: Any]) -> Task<Bool, Never> {
-        let request = post("halt", halt, limit: 0.5), before = halting
+    /// What was going on stays stopped, and only what begins from now on is free.
+    public func breakOff() async -> Bool {
+        // Somebody waits for these two.
+        tell(["task": ""], limit: 0.25)
+        return await tell(["task": "", "off": true], limit: 0.25).value
+    }
+
+    /// An older engine does not know it, and has nothing that would end.
+    public func theySpeak() {
+        var request = URLRequest(url: engine.appending(path: "changes/end"), timeoutInterval: 0.5)
+        request.httpMethod = "POST"
+        Task { [request] in _ = try? await ask(request, patience: .zero) }
+    }
+
+    @discardableResult private func tell(_ halt: [String: Any], limit: TimeInterval = 0.5) -> Task<Bool, Never> {
+        let request = post("halt", halt, limit: limit), before = halting
         let now = Task {
             _ = await before?.value
             do {

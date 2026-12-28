@@ -1,6 +1,6 @@
-/// What the bar never does by itself: it sends, buys, deletes, ends or agrees to something. The AI hears it instead.
-enum Risky {
-    static func isRisky(_ text: String) -> Bool {
+/// What the bar never does by itself: it sends, buys, deletes, prints, records, ends or agrees to something. The AI hears it instead.
+public enum Risky {
+    public static func isRisky(_ text: String) -> Bool {
         let said = Likeness.plain(text), all = " " + said.joined(separator: " ") + " "
         return !verbs.isDisjoint(with: said) || phrases.contains { all.contains(" \($0) ") }
             || said.contains { word in glued.contains { word.hasPrefix($0) } }
@@ -17,6 +17,9 @@ enum Risky {
     static func sends(_ label: String) -> Bool {
         ["send", "send now", "send message", "send email", "send mail", "send reply"].contains(plain(label))
     }
+
+    /// "Reply All…" is ["reply", "all"].
+    public static func words(of label: String) -> [String] { Likeness.plain(label) }
 
     private static func plain(_ label: String) -> String { Likeness.plain(label).joined(separator: " ") }
 
@@ -35,12 +38,15 @@ enum Risky {
         // Agrees to something.
         "sign", "confirm", "approve", "authorize", "accept", "agree", "allow", "grant", "install", "update", "ok", "okay", "yes", "continue",
         "proceed", "done", "finish", "apply",
+        // Cannot be taken back, or concerns whoever is heard.
+        "print", "record",
         // Keys that do any of it.
         "enter", "return",
     ]
     private static let messages: Set = ["message", "messages", "mail", "mails", "email", "emails"]
     private static let phrases = [
         "log out", "log off", "log in", "shut down", "check out", "dont save", "do not save", "hang up", "turn off", "switch off", "erase all",
+        "start recording", "begin recording", "new recording", "resume recording",
     ]
     private static let glued = ["send", "delete", "purchase", "checkout", "unsubscribe"]
 }

@@ -40,6 +40,18 @@ struct PastTests {
         #expect(!past.text.contains("not in front") && !past.text.contains("Archive"))
     }
 
+    /// Else the connector does not know that 17 is the button that sends, and presses it from a rest.
+    @Test func anActThatIsKeptHasTheNameBesideEachNumber() {
+        let click = { (more: [String: Any]) in ["actions": [["type": "click"].merging(more) { $1 }]] as [String: Any] }
+        let named = { (more: [String: Any]) in ((talk().named(click(more))["actions"] as? [[String: Any]])?.first?["name"]) as? String }
+        #expect(named(["element": 17]) == "Send")
+        #expect(named(["element": 18]) == nil && named(["x": 1, "y": 2]) == nil)
+        #expect(named(["element": 17, "name": "Next"]) == "Next")
+        var past = Past()
+        past.hear("Go on.\n(What act can use now in the app in front, app \"Chat\", by the number: 5 button \"\(String(repeating: "a", count: 50))\".)")
+        #expect(((past.named(click(["element": 5]))["actions"] as? [[String: Any]])?.first)?["name"] == nil, "nobody knows how it goes on")
+    }
+
     @Test func theDoubtOfTheBarIsNoPartOfWhatTheySaid() {
         var past = Past()
         past.hear("The one from the left.\n(What act can use now in the app in front, app \"Mail\", by the number to give as element: 17 button \"Archive\".)\n(This does not sound like an order. Perhaps it was said to a friend.)")
@@ -122,5 +134,29 @@ struct PastTests {
         past.did("mcp__eyeline__act", ["app": "Chat", "actions": [["type": "type", "x": 5, "y": 6, "text": "Kim"]]])
         past.read("STOPPED after step 1 of 1: something red appeared.")
         #expect(past.text.contains("[type \"Kim\" in Chat]  [that did not work]"))
+    }
+
+    /// It was told that it had typed nothing there, and of the board it knew nothing.
+    @Test func remembersWhatItHasFilledManyCellsWith() {
+        var past = Past()
+        past.hear("Fill in the board.")
+        let many: [(Any, String)] = [
+            (["12.", ".34"], "12. / .34"), ([["Kim", NSNull()], "tea | ."] as [Any], "[\"Kim\",null] / tea | ."), ("56.\n.78", "56. .78"),
+        ]
+        for (rows, says) in many {
+            past.did("act", ["app": "Chat", "actions": [["type": "type", "grid": [0, 0, 60, 40], "rows": rows] as [String: Any]]])
+            #expect(past.text.contains("[fill cells with \"\(says)\" in Chat]"), "\(past.text)")
+        }
+    }
+
+    /// Without a word and without a step the whole order was gone.
+    @Test func remembersThatItHasGoneOnWithAnAct() {
+        var past = Past()
+        past.hear("Go on.")
+        past.did("act", ["rest": true])
+        past.ended()
+        #expect(past.text.contains("User: Go on.\nYou: [what was left of the act before]"), "\(past.text)")
+        past.did("act", ["rest": true, "actions": [["type": "key", "key": "tab"]]])
+        #expect(past.text.contains("[press tab, what was left of the act before]"), "\(past.text)")
     }
 }

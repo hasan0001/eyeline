@@ -4,7 +4,12 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// So long a program may take until it says that it has heard something, whatever it is at. After that it hangs, and is ended.
+pub(crate) const HEARS_WITHIN: Duration = Duration::from_secs(10);
+/// And so long until it has started. Some look for updates first, or start a server.
+pub(crate) const STARTS_WITHIN: Duration = Duration::from_secs(60);
 
 /// What an adapter hears, one after the other: the orders, and what the AI's program says.
 pub(crate) enum Event {

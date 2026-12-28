@@ -23,7 +23,22 @@ impl Turns {
 
     /// Nothing that an interruption could hit.
     pub fn are_over(&self) -> bool {
-        self.is_clear && !self.is_running && self.open.is_empty() && !self.is_stale()
+        self.is_clear && !self.are_there()
+    }
+
+    /// It is answering something, or is about to.
+    pub fn are_there(&self) -> bool {
+        self.is_running || !self.open.is_empty() || self.is_stale()
+    }
+
+    /// Nobody has said anything, and what it answers was ready in the background.
+    pub fn are_its_own(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    /// It says that it has got a message, as soon as it has.
+    pub fn are_told(&self) -> bool {
+        self.is_clear
     }
 
     pub fn tell(&mut self, message: &str) {

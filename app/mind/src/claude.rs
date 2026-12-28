@@ -3,22 +3,26 @@
 
 use crate::Setup;
 use crate::accounts;
-use crate::briefing::{Briefing, GOES_ON, Hands, QUIET, helper};
+use crate::brake::Brake;
+use crate::briefing::{self, Briefing, GOES_ON, Hands, QUIET, helper};
 use crate::child::Child;
+use crate::early::does_no_harm;
 use crate::find::{Places, Program};
 use crate::login::{self, Login};
 use crate::memory::Memory;
 use crate::models::SMALL_CLAUDE;
 use crate::past::{LONG, Past};
-use crate::running::{Adapter, Event};
+use crate::rest::{self, Rest};
+use crate::running::{Adapter, Event, HEARS_WITHIN, STARTS_WITHIN};
 use crate::sight::Sight;
+use crate::spent::{Spent, Tokens, both};
 use crate::system::{self, System};
 use crate::tasks::{self, Work};
 use crate::turns::Turns;
-use crate::words::{self, NOTHING, list, shortened, text};
-use parts::{Order, Tell, Thought, Window};
+use crate::words::{self, NOTHING, list, shortened, text, told};
+use parts::{Order, THINKING, Tell, Thought, Window};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,11 +34,12 @@ use std::time::{Duration, Instant};
 const FREE: [&str; 5] = [ACT, WATCH, "WebSearch", "Agent", "TaskStop"];
 const ACT: &str = "mcp__eyeline__act";
 const WATCH: &str = "mcp__eyeline__tell_me_when";
+/// To an act that was ready when they said something new.
+const SPOKE: &str = "Not done: the user has said something first.";
 /// These change nothing.
 const LOOKS: [&str; 5] =
     ["mcp__eyeline__look", "mcp__eyeline__elements", "mcp__eyeline__watch", "mcp__eyeline__wait_for_change", "Read"];
 /// How Eyeline's connector begins to say that an `act` has finished the order. The words follow, as JSON.
-const TOLD: &str = "They have just been told: ";
 /// What is ready this soon needs no message to the AI.
 const AT_ONCE: Duration = Duration::from_millis(300);
 /// In tokens: what is worth a new beginning after a pause, when all of it would have to be read as new.
@@ -53,8 +58,16 @@ struct Wish {
     agent: Option<String>,
 }
 
+impl Wish {
+    /// What a helper in the background does has nothing to do with what the person says.
+    fn is_act(&self) -> bool {
+        self.tool == ACT && self.agent.is_none()
+    }
+}
+
 struct Closing {
-    words: String,
+    /// What may have been told when it is done.
+    words: Vec<String>,
     /// The person has said nothing else since.
     is_newest: bool,
 }
@@ -74,6 +87,8 @@ pub(crate) struct Claude {
     mid_sentence: bool,
     /// The person has interrupted it, and it has not finished an answer since.
     has_interrupted: bool,
+    /// Until when it has to have said that it has heard these, by the names of the messages and requests.
+    limits: HashMap<String, Instant>,
     /// Why the last answer failed, in Claude Code's own word.
     problem: Option<String>,
     turns: Turns,
@@ -88,6 +103,8 @@ pub(crate) struct Claude {
     has_gone_on: bool,
     /// The person may not have finished their sentence. What would touch the world waits in `waiting`.
     is_holding: bool,
+    /// They are silent and lack no word: what does no harm goes out all the same.
+    lets_harmless: bool,
     waiting: Vec<Wish>,
     /// What goes on in the background.
     works: Vec<Work>,
@@ -95,9 +112,23 @@ pub(crate) struct Claude {
     watches: HashMap<String, String>,
     /// The one of them that still keeps the AI waiting, and until when it may.
     in_the_way: Option<(String, Instant)>,
+    /// One of them is ready, and the AI has not gone on by itself since.
+    is_ready: bool,
     messages: u64,
     past: Past,
+    rest: Rest,
     sight: Sight,
+    spent: Spent,
+    /// The message that asks for a note.
+    note: Option<String>,
+    brake: Brake,
+    /// What it does in this step and has no result of yet, by the id of the tool.
+    steps: HashSet<String>,
+    /// They read what a step does that may be over by now.
+    shows_step: bool,
+    /// What it has told of the thought that it is at, and what they read of that.
+    thought: String,
+    thinks: String,
     /// How long the conversation was with its first message, and how long it is now, in tokens.
     length: Option<(u64, u64)>,
     /// The message that makes Claude Code begin anew, and whether it is at it.
@@ -127,6 +158,7 @@ impl Claude {
         program: Option<Program>,
         settings: PathBuf,
     ) -> Claude {
+        let rest = Rest::new(&setup.folder);
         Claude {
             login: Login::new(queue.clone()),
             queue,
@@ -135,10 +167,12 @@ impl Claude {
             program,
             settings,
             briefing: Briefing::new(Memory::new(setup.memory.clone())),
+            spent: Spent::new(&setup.memory, Some("claude")),
             setup,
             child: None,
             mid_sentence: false,
             has_interrupted: false,
+            limits: HashMap::new(),
             problem: None,
             turns: Turns::default(),
             closings: HashMap::new(),
@@ -146,13 +180,22 @@ impl Claude {
             muttered: String::new(),
             has_gone_on: false,
             is_holding: false,
+            lets_harmless: false,
             waiting: Vec::new(),
             works: Vec::new(),
             watches: HashMap::new(),
             in_the_way: None,
+            is_ready: false,
             messages: 0,
             past: Past::default(),
+            rest,
             sight: Sight::default(),
+            note: None,
+            brake: Brake::default(),
+            steps: HashSet::new(),
+            shows_step: false,
+            thought: String::new(),
+            thinks: String::new(),
             length: None,
             anew: None,
             is_new: false,
@@ -180,17 +223,17 @@ impl Claude {
             let why = "Your Claude Code settings cannot be read, so it is not clear what you forbid it.";
             return self.think(Thought::Failed(why.into()));
         };
-        self.mid_sentence = false;
+        (self.mid_sentence, self.shows_step) = (false, false);
         self.has_interrupted = false;
         self.problem = None;
         self.turns = Turns::default();
         self.forget_closings();
         self.has_gone_on = false;
-        self.is_holding = false;
+        (self.is_holding, self.lets_harmless) = (false, false);
         self.waiting.clear();
         self.works.clear();
         self.watches.clear();
-        self.in_the_way = None;
+        (self.in_the_way, self.is_ready) = (None, false);
         // After a failure too it knows what was before.
         (self.length, self.anew, self.is_new, self.is_stopped) = (None, None, !self.past.is_empty(), false);
         (self.asked, self.keeps_short) = (None, false);
@@ -207,6 +250,7 @@ impl Claude {
             }
         }
         self.send(json!({"type": "control_request", "request_id": "start", "request": {"subtype": "initialize"}}));
+        self.limits.insert("start".into(), Instant::now() + STARTS_WITHIN);
     }
 
     /// "now" from a human: a tool that is running goes on in the background, and Claude hears this at once.
@@ -235,6 +279,8 @@ impl Claude {
 
     fn tell(&mut self, words: &str, picture: Option<&str>) {
         self.is_stopped = false;
+        self.brake.heard();
+        self.rest.hears(picture.is_some());
         self.take_model();
         let idle = self.asked.map(|asked| asked.elapsed());
         if idle.is_some_and(|idle| idle > KEPT_SHORT) && self.can_begin_anew(COLD) && self.turns.are_over() {
@@ -249,19 +295,35 @@ impl Claude {
             (self.is_settled, self.has_gone_on) = (false, true);
         }
         self.closings.values_mut().for_each(|closing| closing.is_newest = false);
+        // Claude Code breaks these off when it hears the message, but the eye lets the hands go on right behind that.
+        let late: Vec<Wish> = self.waiting.extract_if(.., |wish| wish.tool == ACT && wish.agent.is_none()).collect();
+        self.rest.keep(&late.iter().map(|wish| self.past.named(&wish.input)).collect::<Vec<_>>());
         let before = self.before();
         let (picture, note) = self.sight.with(words, picture);
         self.past.hear(words);
         // What somebody types is never a command to Claude Code itself.
         let words = if words.starts_with('/') { &format!("The user says: {words}") } else { words };
-        let words = before + &self.briefing.words(words) + note + &tasks::list(&self.works);
+        let words = self.rest.before() + self.brake.before() + &before + &self.briefing.words(words) + note;
+        let words = words + &tasks::list(&self.works);
         let id = self.send_message(&words, picture.as_deref(), "now");
         self.turns.tell(&id);
+        // An older one says nothing of the sort.
+        if self.turns.are_told() {
+            self.has_to_hear(id);
+        }
+        for wish in late {
+            self.reply(&wish.id, json!({"behavior": "deny", "message": SPOKE}));
+        }
     }
 
     /// What was before, if the AI does not know it any more.
     fn before(&mut self) -> String {
         if std::mem::take(&mut self.is_new) { self.briefing.anew() + &self.past.text() } else { String::new() }
+    }
+
+    /// The AI has asked them something, or they were asked for it. The answer belongs to what it has seen in this conversation.
+    fn is_asking(&self) -> bool {
+        self.past.is_asking() || self.brake.is_asking()
     }
 
     /// Whether the conversation has grown by `most` tokens, and nobody needs what was seen in it any more.
@@ -272,7 +334,8 @@ impl Claude {
             && self.anew.is_none()
             && self.works.is_empty()
             && self.waiting.is_empty()
-            && !self.past.is_asking()
+            && !self.is_asking()
+            && !self.rest.is_waiting()
     }
 
     /// The model that does the talk. Every model reads the whole conversation as new, so the change comes with a new
@@ -300,6 +363,7 @@ impl Claude {
         let id = self.send_message("/clear", None, "now");
         self.turns.tell(&id);
         self.anew = Some((id, false));
+        self.rest.forget();
         self.is_new = true;
         self.sight.is_forgotten();
     }
@@ -333,16 +397,18 @@ impl Claude {
     }
 
     fn interrupt(&mut self) {
-        self.is_holding = false;
-        self.waiting.clear();
+        (self.is_holding, self.lets_harmless) = (false, false);
+        let acts = acts_of(std::mem::take(&mut self.waiting));
+        self.rest.is_interrupted(&acts);
         self.in_the_way = None;
         self.turns.interrupt();
         self.forget_closings();
         self.has_gone_on = false;
         self.past.cut();
+        self.brake.interrupted();
         self.is_stopped = true;
         self.briefing.rests = None;
-        self.mid_sentence = false;
+        (self.mid_sentence, self.shows_step) = (false, false);
         self.send_interrupt();
         self.think(Thought::Done);
     }
@@ -353,25 +419,54 @@ impl Claude {
         self.is_settled = false;
     }
 
-    fn send_interrupt(&mut self) {
-        self.has_interrupted = true;
-        self.ask(json!({"subtype": "interrupt", "cancel_queued": true}));
+    /// This one order takes too many steps. They are asked whether it shall go on, and the AI hears of that with their answer.
+    fn stop_and_ask(&mut self) {
+        self.turns.interrupt();
+        self.forget_closings();
+        (self.has_gone_on, self.shows_step) = (false, false);
+        self.send_interrupt();
+        if std::mem::take(&mut self.mid_sentence) {
+            self.past.say(" ");
+            self.think(Thought::Saying(" ".into()));
+        }
+        let question = self.brake.question();
+        self.past.say(&question);
+        self.past.ended();
+        self.think(Thought::Saying(question));
+        self.think(Thought::Done);
     }
 
-    fn ask(&mut self, request: Value) {
+    fn send_interrupt(&mut self) {
+        self.has_interrupted = true;
+        let id = self.ask(json!({"subtype": "interrupt", "cancel_queued": true}));
+        // While it starts it hears nothing yet.
+        if !self.limits.contains_key("start") {
+            self.has_to_hear(id);
+        }
+    }
+
+    fn has_to_hear(&mut self, id: String) {
+        if self.child.is_some() {
+            self.limits.insert(id, Instant::now() + HEARS_WITHIN);
+        }
+    }
+
+    fn ask(&mut self, request: Value) -> String {
         let id = self.new_id();
         self.send(json!({"type": "control_request", "request_id": id, "request": request}));
+        id
     }
 
     /// While it saves, nothing goes out before the sentence is over: half a sentence costs as much as a whole one.
     fn hold(&mut self) {
         let can_wait = self.child.is_some() && self.turns.are_over() && !self.saves;
         self.is_holding |= can_wait;
+        self.lets_harmless = false;
         self.think(Thought::Holds(can_wait));
     }
 
     fn release(&mut self) {
-        self.is_holding = false;
+        (self.is_holding, self.lets_harmless) = (false, false);
         for wish in std::mem::take(&mut self.waiting) {
             self.allow(wish);
         }
@@ -379,10 +474,29 @@ impl Claude {
 
     /// For what the person is never asked. It goes on at once, or when they have finished their sentence.
     fn go_on(&mut self, wish: Wish) {
-        if self.is_holding { self.waiting.push(wish) } else { self.allow(wish) }
+        if !self.is_holding {
+            return self.allow(wish);
+        }
+        self.waiting.push(wish);
+        self.let_harmless();
+    }
+
+    /// They are silent and lack no word, so what does no harm need not wait. One after the other, as the AI has written them.
+    fn let_harmless(&mut self) {
+        while self.lets_harmless
+            && self.waiting.first().is_some_and(|wish| wish.is_act() && does_no_harm(&wish.input, &self.past))
+        {
+            let wish = self.waiting.remove(0);
+            self.allow(wish);
+            self.think(Thought::WentOut);
+        }
     }
 
     fn allow(&mut self, mut wish: Wish) {
+        // What a helper does in the background has nothing to do with that.
+        if wish.tool == ACT && wish.agent.is_none() {
+            self.rest.goes_out(&wish.input);
+        }
         // A watch of the conversation itself belongs to no task, so that it goes on when only the words are stopped.
         let has_task = wish.tool == ACT || (wish.tool == WATCH && wish.agent.is_some());
         if !has_task || !wish.input.is_object() {
@@ -408,7 +522,7 @@ impl Claude {
         self.model = self.wanted_model();
         let server = json!({
             "command": self.setup.eyeline, "args": ["mcp"], "alwaysLoad": true,
-            "env": {"EYELINE_SEES": "1", "EYELINE_WAITS": "1", "EYELINE_TELLS": "1"},
+            "env": {"EYELINE_SEES": "1", "EYELINE_WAITS": "1", "EYELINE_TELLS": "1", rest::VARIABLE: self.rest.file()},
         });
         let agent = json!({
             "description": "Does one job of many steps on its own while you go on: in an app that nobody else uses \
@@ -423,8 +537,9 @@ impl Claude {
             "allow": [format!("Read(/{}/**)", from_root(&self.setup.memory))],
         }});
         let instructions = format!(
-            "{}\n\nThe user's home folder is {}.",
+            "{}\n\n{}\n\nThe user's home folder is {}.",
             self.briefing.start(Hands::Several(tasks::helpers())),
+            briefing::quick(System::THIS),
             system::home().display()
         );
         let commands = if cfg!(windows) { "Bash,PowerShell" } else { "Bash" };
@@ -473,8 +588,14 @@ impl Claude {
         if let Some(work) = self.works.iter_mut().find(|work| Some(&work.id) == agent.as_ref()) {
             work.doing = tasks::step(doing(tool, input), input);
         }
+        let tool_use = text(&request["tool_use_id"]).to_owned();
+        if tool == ACT && agent.is_none() && self.closings.get(&tool_use).is_some_and(|closing| !closing.is_newest) {
+            // The second of two acts, which it had written before they said "no, the blue one". Claude Code asks for it when the first
+            // one is over or was refused. Which of them `rest` would mean then, nobody knows.
+            self.rest.is_interrupted(std::slice::from_ref(input));
+            return self.reply(&id, json!({"behavior": "deny", "message": SPOKE}));
+        }
         if FREE.contains(&tool) || (["Edit", "Write"].contains(&tool) && self.is_note(input)) {
-            let tool_use = text(&request["tool_use_id"]).into();
             return self.go_on(Wish { id, tool: tool.into(), input: input.clone(), tool_use, agent });
         }
         self.think(Thought::Asks { id, what: question(tool, input) });
@@ -491,8 +612,9 @@ impl Claude {
                 self.past.did(name, input);
             }
             self.is_settled &= LOOKS.contains(&name);
-            if let (ACT, Some(words)) = (name, input["done"].as_str()) {
-                let closing = Closing { words: words.into(), is_newest: true };
+            self.steps.insert(text(&part["id"]).into());
+            if name == ACT {
+                let closing = Closing { words: self.rest.closings(input), is_newest: true };
                 self.closings.insert(text(&part["id"]).into(), closing);
             }
             match name {
@@ -505,6 +627,7 @@ impl Claude {
                 (true, _) => "Making a note".into(),
                 _ => doing(name, input),
             }));
+            self.shows_step = true;
         }
     }
 
@@ -514,7 +637,10 @@ impl Claude {
                 let all: Vec<_> = list(&said["tasks"]).iter().filter(|task| counts(task)).collect();
                 let id = |task: &Value| text(&task["task_id"]).to_owned();
                 let before: Vec<_> = self.works.iter().map(Work::task).collect();
-                self.works.retain(|work| all.iter().any(|task| id(task) == work.id));
+                let (goes_on, over): (Vec<_>, _) =
+                    self.works.drain(..).partition(|work| all.iter().any(|task| id(task) == work.id));
+                self.works = goes_on;
+                self.is_ready |= over.iter().any(|work| work.is_watch);
                 // What came of the one that ended is told next, without being asked.
                 if all.is_empty() || self.works.len() < before.len() {
                     self.turns.expect_more();
@@ -522,9 +648,10 @@ impl Claude {
                 for task in all {
                     if !self.works.iter().any(|work| work.id == id(task)) {
                         let name = text(&task["description"]);
+                        let is_watch = name.ends_with("tell_me_when");
                         // What it waits for is told right after this.
-                        let name = if name.ends_with("tell_me_when") { "Waiting" } else { name };
-                        self.works.push(Work::new(&id(task), name));
+                        let name = if is_watch { "Waiting" } else { name };
+                        self.works.push(Work::new(&id(task), name, is_watch));
                     }
                 }
                 if !self.works.iter().map(Work::task).eq(before) {
@@ -556,12 +683,20 @@ impl Claude {
 
     fn stream(&mut self, event: &Value) {
         match text(&event["type"]) {
-            "content_block_start" if self.mid_sentence => {
-                self.mid_sentence = false;
-                self.past.say(" ");
-                self.think(Thought::Saying(" ".into()));
+            "content_block_start" => {
+                if std::mem::take(&mut self.mid_sentence) {
+                    self.past.say(" ");
+                    self.think(Thought::Saying(" ".into()));
+                }
+                self.thought.clear();
+                if event["content_block"]["type"] == "thinking" {
+                    self.show_thought("");
+                }
             }
             "content_block_delta" => {
+                if let Some(more) = event["delta"]["thinking"].as_str() {
+                    return self.show_thought(more);
+                }
                 let Some(words) = event["delta"]["text"].as_str() else { return };
                 let words = std::mem::take(&mut self.muttered) + words;
                 if self.is_settled && NOTHING.starts_with(words.trim()) {
@@ -571,11 +706,25 @@ impl Claude {
                 }
                 self.is_settled = false;
                 self.past.say(&words);
-                self.mid_sentence = true;
+                (self.mid_sentence, self.shows_step) = (true, false);
                 self.think(Thought::Saying(words));
             }
             _ => {}
         }
+    }
+
+    /// `more`: what comes next of its thoughts.
+    fn show_thought(&mut self, more: &str) {
+        self.thought += more;
+        let thinks = words::thought(&self.thought);
+        if self.is_settled || self.thinks == thinks {
+            return;
+        }
+        if std::mem::take(&mut self.shows_step) {
+            self.think(Thought::Doing(THINKING.into()));
+        }
+        self.thinks.clone_from(&thinks);
+        self.think(Thought::Doing(thinks));
     }
 
     /// The person hears at once that it is done, and not only when the AI has seen it and said so, which takes it seconds.
@@ -599,22 +748,26 @@ impl Claude {
     }
 
     fn end(&mut self, result: &Value) {
+        let was_there = self.turns.are_there();
         let was_stale = self.turns.end();
         self.forget_closings();
         // Nobody has said that, so nobody waits for an answer.
         if self.anew.as_ref().is_some_and(|(_, is_at_it)| *is_at_it) {
             return;
         }
+        let cut_short = text(&result["terminal_reason"]).starts_with("aborted");
+        if was_there {
+            self.spent.over(cut_short);
+        }
         // The next message has cut this answer short, and its own answer follows.
         if result["queued_turn_count"].as_u64().is_some_and(|count| count > 0) {
             return;
         }
-        self.mid_sentence = false;
+        (self.mid_sentence, self.shows_step) = (false, false);
         if std::mem::take(&mut self.has_gone_on) && was_stale {
             return;
         }
         let problem = self.problem.take();
-        let cut_short = text(&result["terminal_reason"]).starts_with("aborted");
         // The person has heard that it is over at the moment when they interrupted it.
         self.has_interrupted &= cut_short;
         let failed = result["is_error"] == true;
@@ -631,8 +784,9 @@ impl Claude {
             if is_well && self.can_begin_anew(LONG) {
                 self.begin_anew();
             }
-            // For a note there is time when nobody speaks.
-            let has_time = !self.is_stopped && self.works.is_empty() && self.briefing.wants_note();
+            // For a note there is time when nobody speaks, and nobody was asked something: they are about to answer.
+            let has_time = !self.is_stopped && self.works.is_empty() && !self.is_asking();
+            let has_time = has_time && self.briefing.wants_note();
             self.briefing.rests = has_time.then(|| Instant::now() + QUIET);
             return;
         }
@@ -668,6 +822,36 @@ impl Claude {
         }
     }
 
+    /// At the beginning of a request it says what Claude has read for it, and at the end what it has written, thinking included.
+    fn count(&mut self, event: &Value) {
+        let (message, usage) = (&event["message"], &event["message"]["usage"]);
+        let of = |name: &str| usage[name].as_u64();
+        match text(&event["type"]) {
+            "message_start" => {
+                // Not always the model that was asked for.
+                self.spent.model = text(&message["model"]).into();
+                self.spent.asked();
+                let new = both(of("input_tokens"), of("cache_creation_input_tokens"));
+                self.spent.took(Tokens { new, cached: of("cache_read_input_tokens"), written: None });
+            }
+            "message_delta" => {
+                self.spent.took(Tokens { written: event["usage"]["output_tokens"].as_u64(), ..Tokens::default() });
+            }
+            _ => {}
+        }
+    }
+
+    /// Claude is asked once more, so all that it did before that is over.
+    fn begin_step(&mut self) {
+        self.steps.clear();
+        self.thinks.clear();
+        // A command or a helper of its own belongs to the order, and else it could begin one after the other for ever.
+        if self.turns.are_its_own() && std::mem::take(&mut self.is_ready) {
+            self.brake.lets_go();
+        }
+        self.brake.step();
+    }
+
     /// How long the conversation is: `usage` tells what Claude has read for this step.
     fn measure(&mut self, usage: &Value) {
         let of = |name: &str| usage[name].as_u64().unwrap_or(0);
@@ -687,6 +871,9 @@ impl Claude {
 
     fn end_with(&mut self, thought: Thought) {
         self.child = None;
+        self.limits.clear();
+        self.rest.forget();
+        self.spent.is_cut_off();
         self.works.clear();
         self.in_the_way = None;
         self.tell_tasks();
@@ -709,12 +896,23 @@ impl Adapter for Claude {
         match order {
             Order::Start => self.start(),
             Order::Tell { text, picture } => self.tell(&text, picture.as_deref()),
-            Order::Answer { id, allow } => self.answer(&id, allow),
+            Order::Answer { id, allow } => {
+                // The eye says yes by itself to whoever wants no questions.
+                if !self.briefing.works_alone {
+                    self.brake.answered();
+                }
+                self.answer(&id, allow);
+            }
             Order::Interrupt => self.interrupt(),
-            Order::StopTask(id) => self.ask(json!({"subtype": "stop_task", "task_id": id})),
+            Order::Forget => self.rest.is_old(),
+            Order::StopTask(id) => drop(self.ask(json!({"subtype": "stop_task", "task_id": id}))),
             Order::Hold => self.hold(),
-            Order::Wait => self.is_holding |= self.child.is_some(),
+            Order::Wait => (self.is_holding, self.lets_harmless) = (self.is_holding || self.child.is_some(), false),
             Order::Release => self.release(),
+            Order::Harmless(on) => {
+                self.lets_harmless = on && self.is_holding;
+                self.let_harmless();
+            }
             Order::WorksAlone(alone) => self.briefing.works_alone = alone,
             Order::SavesUsage(saves) => (self.saves, self.briefing.saves) = (saves, saves),
             Order::SignIn => self.login.open(&self.places, self.program.as_ref(), &["auth", "login"]),
@@ -724,6 +922,12 @@ impl Adapter for Claude {
 
     fn hear(&mut self, said: Value) {
         let id = text(&said["request_id"]).to_owned();
+        if said["type"] == "stream_event" {
+            self.count(&said["event"]);
+        }
+        for heard in [&said["response"]["request_id"], &said["command_uuid"]] {
+            self.limits.remove(text(heard));
+        }
         match text(&said["type"]) {
             "control_response" if said["response"]["request_id"] == "start" => {
                 let account = &said["response"]["response"]["account"];
@@ -735,12 +939,17 @@ impl Adapter for Claude {
             }
             "control_request" => self.request(id, &said["request"]),
             "control_cancel_request" => {
-                self.waiting.retain(|wish| wish.id != id);
+                // What they have said came before it, and has broken it off.
+                let lost = self.waiting.extract_if(.., |wish| wish.id == id).collect::<Vec<_>>();
+                self.rest.keep(&acts_of(lost).iter().map(|act| self.past.named(act)).collect::<Vec<_>>());
                 self.think(Thought::AskedNoMore(id));
             }
             "command_lifecycle" => {
                 let (message, state) = (text(&said["command_uuid"]), text(&said["state"]));
                 self.turns.follow(message, state);
+                if state == "started" {
+                    self.spent.is_note = self.note.as_deref() == Some(message);
+                }
                 if self.anew.as_ref().is_some_and(|(id, _)| id == message) {
                     self.anew = match state {
                         "completed" | "cancelled" => None,
@@ -758,6 +967,7 @@ impl Adapter for Claude {
             "stream_event" if said["event"]["type"] == "message_start" => {
                 if said["parent_tool_use_id"].is_null() {
                     self.measure(&said["event"]["message"]["usage"]);
+                    self.begin_step();
                 }
                 self.turns.is_running |= !self.turns.is_stale();
             }
@@ -776,12 +986,24 @@ impl Adapter for Claude {
                     self.in_the_way = None;
                 }
                 let is_own = said["parent_tool_use_id"].is_null();
+                let mut is_over = false;
                 for result in list(&said["message"]["content"]).iter().filter(|_| is_own) {
                     if result["is_error"] == true {
                         self.past.failed();
                     }
                     list(&result["content"]).iter().for_each(|part| self.past.read(text(&part["text"])));
                     self.settle(result);
+                    is_over |= self.steps.remove(text(&result["tool_use_id"]));
+                }
+                is_over &= self.steps.is_empty();
+                // Whoever is speaking says what comes next by themselves.
+                let can_ask = is_over && !self.spent.is_note && !self.is_holding;
+                if can_ask && self.brake.is_due(self.is_settled) {
+                    self.stop_and_ask();
+                } else if is_over && !self.is_settled && !self.turns.is_stale() && std::mem::take(&mut self.shows_step)
+                {
+                    // Nobody else says so, and the last step stood there for as long as it thought.
+                    self.think(Thought::Doing(THINKING.into()));
                 }
             }
             "system" => self.system(&said),
@@ -791,11 +1013,15 @@ impl Adapter for Claude {
     }
 
     fn limit(&self) -> Option<Instant> {
-        self.in_the_way.as_ref().map(|(_, until)| *until)
+        self.in_the_way.iter().map(|(_, until)| *until).chain(self.limits.values().copied()).min()
     }
 
-    /// The AI would sit and wait for what Eyeline watches. A message makes Claude Code move that to the background.
     fn late(&mut self) {
+        if self.limits.values().any(|until| *until <= Instant::now()) {
+            // It hangs. Only a new start helps, for which they say "try again".
+            return self.fail("Claude Code does not answer. Try again.".into());
+        }
+        // The AI would sit and wait for what Eyeline watches. A message makes Claude Code move that to the background.
         self.in_the_way = None;
         let id = self.send_message(GOES_ON, None, "now");
         self.turns.tell(&id);
@@ -810,6 +1036,9 @@ impl Adapter for Claude {
         // Behind what the person may be saying at this moment.
         let id = self.send_message(&note, None, "later");
         self.turns.tell(&id);
+        self.note = Some(id);
+        // Older versions do not say which message they begin with.
+        self.spent.is_note = true;
     }
 
     fn signed_in(&mut self, is_in: bool) {
@@ -835,6 +1064,11 @@ fn environment(command: &mut Command) {
         // Every message brings a picture. A long conversation is slower, and the summary takes six seconds.
         ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "200000"),
     ]);
+}
+
+/// What the conversation itself wants to do in apps. A helper in the background has nothing to do with that.
+fn acts_of(wishes: Vec<Wish>) -> Vec<Value> {
+    wishes.into_iter().filter(|wish| wish.tool == ACT && wish.agent.is_none()).map(|wish| wish.input).collect()
 }
 
 /// Whether the person thinks of this as a task. A step that went to the background only because they spoke is over in a
@@ -865,15 +1099,6 @@ fn everywhere(rule: &str) -> Vec<String> {
     }
     let path = path.strip_prefix("./").unwrap_or(path);
     vec![rule.into(), format!("{tool}(//**/{})", path.strip_prefix("**/").unwrap_or(path))]
-}
-
-/// What the person has been told, by a part of an answer of the connector that says nothing else first. It is just what the AI
-/// wanted to say, whatever words of the screen stand in there.
-fn told(part: &str, done: &str) -> Option<String> {
-    let mut rest = serde_json::Deserializer::from_str(part.strip_prefix(TOLD)?).into_iter::<String>();
-    let in_one_line = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
-    let words = in_one_line(&rest.next()?.ok()?);
-    (!words.is_empty() && words == in_one_line(done)).then_some(words)
 }
 
 fn doing(tool: &str, input: &Value) -> String {

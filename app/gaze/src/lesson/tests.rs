@@ -89,7 +89,7 @@ fn all_dots(sitter: &mut Sitter) -> Lesson {
     lesson
 }
 
-/// In the first real lesson the eyes were half shut at the start of each dot for checking, and one was over before they opened.
+/// Eyes can be half shut at the start of a dot for checking, and it must not be over before they open.
 #[test]
 fn it_waits_until_the_eyes_are_open_again() {
     let mut sitter = Sitter::perfect();
@@ -148,8 +148,8 @@ fn who_squints_later_is_not_waited_for_all_day() {
 #[test]
 fn looking_down_is_not_half_shut() {
     let usually = 0.15;
-    // As in the first real lesson.
-    assert!(is_open(0.092, usually, 0.92) && is_open(0.104, usually, 0.71) && is_open(0.17, usually, 0.08));
+    // Eyes that look down.
+    assert!(is_open(0.09, usually, 0.92) && is_open(0.10, usually, 0.71) && is_open(0.17, usually, 0.08));
     for (half, down) in [(0.09, 0.18), (0.09, 0.4), (0.08, 0.6), (0.07, 0.84)] {
         assert!(!is_open(half, usually, down), "{half} at {down}");
     }

@@ -17,14 +17,16 @@ pub(crate) fn helpers() -> usize {
 pub(crate) struct Work {
     pub id: String,
     pub name: String,
+    /// Eyeline watches something for the AI, and it is no work of its own.
+    pub is_watch: bool,
     began: Instant,
     /// Its last step, for the AI to tell when it is asked.
     pub doing: String,
 }
 
 impl Work {
-    pub fn new(id: &str, name: &str) -> Work {
-        Work { id: id.into(), name: name.into(), began: Instant::now(), doing: String::new() }
+    pub fn new(id: &str, name: &str, is_watch: bool) -> Work {
+        Work { id: id.into(), name: name.into(), is_watch, began: Instant::now(), doing: String::new() }
     }
 
     pub fn task(&self) -> Task {

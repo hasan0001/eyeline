@@ -7,16 +7,16 @@ use parts::{Heard, Thought};
 #[test]
 fn turns_away() {
     for text in [
-        "Hey Eyeline, I'm talking with my friends. You do your job, don't disturb me.",
+        "Hey Eyeline, I'm chatting with a neighbour. Keep doing your work, don't interrupt me.",
         "Don't listen to what I'm saying right now.",
         "I'm not talking to you.",
         "Hey island, don't mind what I say now because I'm not talking to you.",
         "Eyeline, I am on a call.",
-        "Eyeline, I’m on a call, you do your job.",
+        "Eyeline, I’m on a call, just go on with your work.",
         "I'm talking to a friend, keep working.",
         "Eyeline, don't talk to me.",
         "Stop listening.",
-        "I'm talking with my friends, you do your job. Don't disturb me and don't let that stop you.",
+        "I'm chatting with a neighbour, just do your work. Don't interrupt me, and there is no need to stop for us.",
         "Ignore me for a minute.",
         "This is not for you.",
         "Only listen when I say your name.",
@@ -101,7 +101,9 @@ fn knows_thanks_that_need_no_answer() {
     ] {
         assert!(aside::is_thanks(text), "{text}");
     }
-    for text in ["Thank you, and now open the calendar.", "So, you.", "Eyeline.", "Good question.", "Well", ""] {
+    // It has asked them to sign in and to say when they are done.
+    for text in ["Thank you, and now open the calendar.", "So, you.", "Eyeline.", "Good question.", "Well", "Done.", ""]
+    {
         assert!(!aside::is_thanks(text), "{text}");
     }
 }
@@ -126,12 +128,12 @@ fn they_come_back_with_its_name() {
 #[test]
 fn knows_whether_there_is_more_to_do() {
     for text in [
-        "Eyeline, start working on the slides, I'm talking to my friends.",
+        "Eyeline, start working on the slides, I'm chatting with a neighbour.",
         "Eyeline, make the thumbnails while I talk to Sam.",
     ] {
         assert!(aside::has_order(text), "{text}");
     }
-    assert!(!aside::has_order("Hey Eyeline, I'm talking with my friends. You do your job, don't disturb me."));
+    assert!(!aside::has_order("Hey Eyeline, I'm chatting with a neighbour. Keep doing your work, don't interrupt me."));
 }
 
 #[test]
@@ -139,7 +141,7 @@ fn it_works_on_in_silence_until_it_is_called() {
     let mut bar = Bar::new();
     bar.said("Make the thumbnails.");
     bar.think([saying("On it. "), Thought::Doing(text("Clicking"))]);
-    bar.hear_said("Eyeline I'm talking", "Eyeline, I'm talking to my friends, you do your job.");
+    bar.hear_said("Eyeline I'm chatting", "Eyeline, I'm chatting with a neighbour, keep doing your work.");
     assert!(bar.talk.state().is_aside);
     assert_eq!((bar.outside().interrupts, bar.outside().told.len()), (0, 1), "its work goes on");
 
@@ -148,7 +150,7 @@ fn it_works_on_in_silence_until_it_is_called() {
     bar.pause("Scroll down");
     bar.hear_said("stop it", "Stop it!");
     assert_eq!((bar.outside().interrupts, bar.outside().told.len()), (0, 1));
-    assert!(bar.outside().did.is_empty() && bar.talk.state().heard.contains("my friends"));
+    assert!(bar.outside().did.is_empty() && bar.talk.state().heard.contains("a neighbour"));
     bar.think([saying("The thumbnails are ready. "), Thought::Done]);
     assert_eq!(bar.outside().said, ["On it."]);
     assert!(bar.talk.state().reply.contains("ready"), "it is only shown");
@@ -190,9 +192,9 @@ fn an_order_in_the_sentence_that_ends_it_is_not_lost() {
 #[test]
 fn a_result_that_waited_for_the_end_of_the_sentence_is_not_spoken_either() {
     let mut bar = Bar::new();
-    bar.words("Eyeline I'm talking to");
+    bar.words("Eyeline I'm chatting with");
     bar.think([saying("The search is done. "), Thought::Done]);
-    bar.said("Eyeline, I'm talking to my friends.");
+    bar.said("Eyeline, I'm chatting with a neighbour.");
     assert!(bar.outside().said.is_empty());
     bar.said("Eyeline, I'm back.");
     assert_eq!(bar.outside().said, ["I'm here.", "The search is done."]);
@@ -201,7 +203,7 @@ fn a_result_that_waited_for_the_end_of_the_sentence_is_not_spoken_either() {
 #[test]
 fn an_order_in_the_same_sentence_is_carried_out() {
     let mut bar = Bar::new();
-    bar.said("Eyeline, start working on the slides, I'm talking to my friends.");
+    bar.said("Eyeline, start working on the slides, I'm chatting with a neighbour.");
     assert!(bar.talk.state().is_aside);
     assert_eq!(bar.outside().told.len(), 1);
     assert!(bar.outside().told[0].0.contains("(They talk to other people now."));
@@ -312,9 +314,9 @@ fn a_question_for_a_yes_is_asked_when_they_come_back() {
 fn nothing_goes_out_early_that_turns_away() {
     let mut bar = Bar::new();
     bar.set().can_hold = true;
-    bar.pause("Eyeline, I'm talking to my friends");
+    bar.pause("Eyeline, I'm chatting with a neighbour");
     assert!(bar.outside().told.is_empty());
-    bar.said("Eyeline, I'm talking to my friends.");
+    bar.said("Eyeline, I'm chatting with a neighbour.");
     bar.pause("Eyeline, what is this");
     assert!(bar.outside().told.is_empty() && bar.talk.state().is_aside);
 }

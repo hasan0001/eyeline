@@ -9,6 +9,7 @@ if command -v node >/dev/null; then
 else
   echo "no node, so the script of the window is not tested"
 fi
+[ "$(uname)" != Darwin ] || scripts/install-test.sh
 export EYELINE_MCP="'$PWD/target/debug/eyeline' mcp" PYTHONDONTWRITEBYTECODE=1
 cd clients/python
 logs=$(mktemp -d)
