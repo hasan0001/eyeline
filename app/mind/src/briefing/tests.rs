@@ -77,7 +77,7 @@ fn the_instructions_tell_how_to_spare_a_request_and_have_not_grown() {
 fn claude_and_chatgpt_are_told_how_to_be_quick() {
     let words = quick(System::Mac);
     for part in
-        ["with done", "no watch for that", "grid and rows", "area and times", "cmd p", "of what the screen shows"]
+        ["up to done", "no watch for that", "grid and rows", "area and times", "cmd p", "of what the screen shows"]
     {
         assert!(words.contains(part), "{part}");
     }

@@ -8,6 +8,8 @@ use crate::briefing::{self, Briefing, Hands, QUIET};
 use crate::child::{Child, Ends, Once};
 use crate::early::does_no_harm;
 use crate::find::{Places, Program};
+use crate::hands::{Hands as Doer, Next, Out};
+use crate::lines;
 use crate::login::Login;
 use crate::memory::Memory;
 use crate::models::{SMALL_CODEX, effort};
@@ -15,6 +17,7 @@ use crate::past::Past;
 use crate::rest::{self, Rest};
 use crate::running::{Adapter, Event, HEARS_WITHIN, STARTS_WITHIN};
 use crate::sight::Sight;
+use crate::skills::Skills;
 use crate::spent::{Spent, Tokens};
 use crate::system::{self, System};
 use crate::watch::{self, Watches};
@@ -74,6 +77,9 @@ const LOOKS: [&str; 4] = ["look", "elements", "watch", "wait_for_change"];
 const LISTING_TAKES: Duration = Duration::from_secs(3);
 
 /// What Codex was asked, until its answer comes.
+/// How it asks whether it may use `act`.
+const ASKS_TO_ACT: &str = "mcpServer/elicitation/request";
+
 enum Asked {
     /// Nothing depends on the answer.
     Nothing,
@@ -207,6 +213,13 @@ pub(crate) struct Codex {
     /// How full the plan is, as it was told last, and the two windows of it.
     plan: Vec<Window>,
     windows: [Option<Window>; 2],
+
+    /// Does the steps that it writes as lines.
+    hands: Doer,
+    /// It has written all of its answer, and its steps are still being done.
+    is_over: bool,
+    /// What it wanted to do with `act` after steps that are not done yet.
+    behind: Vec<(Value, Value)>,
 }
 
 impl Codex {
@@ -218,8 +231,12 @@ impl Codex {
         program: Option<Program>,
     ) -> Codex {
         let watches = Watches::new(queue.clone(), setup.eyeline.clone(), setup.folder.join("watch"));
+        let past = Past::with(Skills::new(&setup.memory));
         Codex {
             login: Login::new(queue.clone()),
+            hands: Doer::new(queue.clone(), setup.eyeline.clone()),
+            is_over: false,
+            behind: Vec::new(),
             queue,
             tell,
             places,
@@ -255,7 +272,7 @@ impl Codex {
             lets_harmless: false,
             waiting: Vec::new(),
             act: None,
-            past: Past::default(),
+            past,
             sight: Sight::default(),
             totals: HashMap::new(),
             brake: Brake::default(),
@@ -296,6 +313,9 @@ impl Codex {
             Ok(child) => self.child = Some(child),
             Err(why) => return self.think(Thought::Failed(format!("Codex could not be started. {why}"))),
         }
+        let same = ["EYELINE_SEES", "EYELINE_TELLS", "EYELINE_READS"].map(|name| (name.to_owned(), "1".to_owned()));
+        let rest = (rest::VARIABLE.to_owned(), self.rest.file().display().to_string());
+        self.hands.get_ready(same.into_iter().chain([rest]).collect());
         self.limits.insert(0, Instant::now() + STARTS_WITHIN);
         self.list_models(&program);
         let client = json!({"name": "eyeline", "title": "eyeline", "version": "1.0"});
@@ -316,7 +336,9 @@ impl Codex {
         self.is_stopped = false;
         self.brake.heard();
         self.rest.hears(message.picture.is_some());
-        if self.is_settled {
+        let left = self.hands.stop();
+        let was_over = std::mem::take(&mut self.is_over);
+        if self.is_settled || was_over {
             // The answer before is over for them. What they want now would else wait until it has had its look.
             self.past.ended();
             self.briefing.ended(true, self.background.is_empty());
@@ -328,13 +350,15 @@ impl Codex {
         // The eye lets the hands go on right behind the new words, also behind "no, the blue one".
         let late: Vec<_> = self.waiting.extract_if(.., |(_, answer)| is_yes_to_act(answer)).collect();
         let act = self.act.as_ref().map(|act| self.past.named(act)).unwrap_or_default();
-        self.rest.keep(&vec![act; late.len()]);
+        let left = left.map(|act| self.past.named(&act));
+        self.rest.keep(&vec![act; late.len()].into_iter().chain(left).collect::<Vec<_>>());
         let model = self.take_model();
         let before = self.before();
         let (picture, note) = self.sight.with(&message.text, message.picture.as_deref());
         self.past.hear(&message.text);
         let words = self.rest.before() + self.brake.before() + &before + &self.briefing.words(&message.text);
-        let words = words + note + &self.watches.list();
+        let skill = self.past.skill_for(words::theirs(&message.text));
+        let words = self.hands.before() + &words + note + &skill + &self.watches.list();
         let mut input = vec![said(&words)];
         if let Some(picture) = picture {
             input.push(json!({"type": "image", "url": format!("data:image/jpeg;base64,{picture}")}));
@@ -348,6 +372,7 @@ impl Codex {
         for (_, answer) in late {
             self.decline(&answer["id"]);
         }
+        self.refuse_behind();
     }
 
     /// Another model from this answer on, in the same conversation. Every model has to read all of it as new, so mostly the change
@@ -376,6 +401,7 @@ impl Codex {
     /// Whether nobody needs any more what was seen in this conversation.
     fn can_leave(&self) -> bool {
         self.turn.is_none()
+            && !self.is_over
             && !self.is_beginning
             && !self.is_stopped
             && self.background.is_empty()
@@ -419,6 +445,7 @@ impl Codex {
         self.is_new = true;
         self.rest.forget();
         self.sight.is_forgotten();
+        self.hands.forget();
     }
 
     fn answer(&mut self, id: &str, allow: bool) {
@@ -438,8 +465,10 @@ impl Codex {
         self.next.clear();
         (self.is_holding, self.lets_harmless) = (false, false);
         let was_ready = std::mem::take(&mut self.waiting).iter().any(|(_, answer)| is_yes_to_act(answer));
-        let act = self.act.as_ref().filter(|_| was_ready);
-        self.rest.is_interrupted(act.map_or(&[], std::slice::from_ref));
+        let acts = self.act.iter().filter(|_| was_ready).cloned().chain(self.hands.stop()).collect::<Vec<_>>();
+        self.rest.is_interrupted(&acts);
+        self.is_over = false;
+        self.refuse_behind();
         self.past.cut();
         self.brake.interrupted();
         self.is_stopped = true;
@@ -449,9 +478,12 @@ impl Codex {
 
     /// This one order takes too many steps. They are asked whether it shall go on, and the AI hears of that with their answer.
     fn stop_and_ask(&mut self) {
-        if self.end_turn().is_none() {
+        let was_over = std::mem::take(&mut self.is_over);
+        if self.end_turn().is_none() && !was_over {
             return;
         }
+        self.hands.stop();
+        self.refuse_behind();
         if self.has_spoken {
             self.past.say(" ");
             self.think(Thought::Saying("\n".into()));
@@ -496,7 +528,8 @@ impl Codex {
 
     /// While it saves, nothing goes out before the sentence is over: half a sentence costs as much as a whole one.
     fn hold(&mut self) {
-        let can_wait = self.thread.is_some() && self.turn.is_none() && !self.is_beginning && !self.saves;
+        let is_free = self.turn.is_none() && !self.is_over && !self.is_beginning;
+        let can_wait = self.thread.is_some() && is_free && !self.saves;
         self.is_holding |= can_wait;
         self.lets_harmless = false;
         self.think(Thought::Holds(can_wait));
@@ -507,6 +540,7 @@ impl Codex {
         for (_, answer) in std::mem::take(&mut self.waiting) {
             self.carry_out(answer);
         }
+        self.do_steps();
     }
 
     /// For what the person is never asked. It goes on at once, or when they have finished their sentence.
@@ -527,6 +561,77 @@ impl Codex {
             self.carry_out(answer);
             self.think(Thought::WentOut);
         }
+        self.do_steps();
+    }
+
+    fn refuse_behind(&mut self) {
+        for (_, request) in std::mem::take(&mut self.behind) {
+            self.decline(&request);
+        }
+    }
+
+    /// What it has written as lines goes out, one after the other, and then whatever has waited for that.
+    fn do_steps(&mut self) {
+        loop {
+            let (past, lets) = (&self.past, self.lets_harmless);
+            let may = |act: &Value| lets && does_no_harm(act, past);
+            match self.hands.next(if self.is_holding { Some(&may) } else { None }) {
+                Some(Out::Act(_, act)) => {
+                    self.rest.goes_out(&act);
+                    self.past.did("act", &act);
+                    self.briefing.did(words::count(&act));
+                    self.settles_no_more();
+                    self.thinks_anew();
+                    self.think(Thought::Doing(words::eyeline("act", &act)));
+                    self.shows_step = true;
+                    if self.is_holding {
+                        self.think(Thought::WentOut);
+                    }
+                }
+                Some(Out::Say(words)) => self.says(words),
+                Some(Out::Look) => {
+                    self.think(Thought::Doing(words::eyeline("elements", &Value::Null)));
+                    self.shows_step = true;
+                }
+                None => break,
+            }
+        }
+        if self.hands.is_busy() {
+            return;
+        }
+        for (params, request) in std::mem::take(&mut self.behind) {
+            self.asks(ASKS_TO_ACT, &params, request);
+        }
+        if !self.is_over {
+            return;
+        }
+        match self.hands.what_next() {
+            Next::Wait => {}
+            Next::Finished => {
+                self.is_over = false;
+                self.finished(true);
+            }
+            Next::Tell(words) => {
+                // The same order goes on.
+                self.is_over = false;
+                if std::mem::take(&mut self.shows_step) {
+                    self.think(Thought::Doing(THINKING.into()));
+                }
+                self.start_turn(json!({"input": [said(&words)]}));
+            }
+        }
+    }
+
+    fn says(&mut self, words: String) {
+        let words = std::mem::take(&mut self.muttered) + &words;
+        if self.is_settled && NOTHING.starts_with(words.trim()) {
+            self.muttered = words;
+            return;
+        }
+        self.is_settled = false;
+        (self.has_spoken, self.shows_step) = (true, false);
+        self.past.say(&words);
+        self.think(Thought::Saying(words));
     }
 
     fn decline(&self, request: &Value) {
@@ -550,6 +655,10 @@ impl Codex {
 
     fn stop(&mut self) {
         self.child = None;
+        self.hands.stop();
+        self.hands.forget();
+        self.is_over = false;
+        self.behind.clear();
         self.rest.forget();
         self.spent.is_cut_off();
         // After a failure too it knows what was before.
@@ -636,7 +745,7 @@ impl Codex {
         // Codex tells nobody any more which shell that is, and there it is not the usual one.
         let shell = if cfg!(windows) && !self.lacks_commands { " It is PowerShell that runs them." } else { "" };
         let zone = system::time_zone().map_or(String::new(), |zone| format!("\nThe user's time zone is {zone}."));
-        format!("{NOTES}{commands}{shell}{zone}\n\n{}", briefing::quick(System::THIS))
+        format!("{NOTES}{commands}{shell}{zone}\n\n{}\n\n{}", briefing::quick(System::THIS), lines::how(System::THIS))
     }
 
     /// Only for one question to the web. It has no hands and runs no commands, whatever a page may want.
@@ -892,6 +1001,7 @@ impl Codex {
                 self.settles_no_more();
                 self.unread = 0;
                 (self.has_spoken, self.shows_step) = (false, false);
+                self.hands.begin();
                 self.is_beginning = false;
                 if self.ends_at_once {
                     self.end();
@@ -906,6 +1016,9 @@ impl Codex {
             }
             // It says so when it takes them to the AI.
             "item/started" if is_current && item["type"] == "userMessage" => {
+                if self.unread > 0 {
+                    self.hands.begin();
+                }
                 self.unread = self.unread.saturating_sub(1);
             }
             "item/started" if is_current => self.begin(item),
@@ -926,15 +1039,11 @@ impl Codex {
             }
             "item/reasoning/summaryTextDelta" if is_current => self.show_thought(text(&params["delta"])),
             "item/agentMessage/delta" if is_current => {
-                let words = std::mem::take(&mut self.muttered) + text(&params["delta"]);
-                if self.is_settled && NOTHING.starts_with(words.trim()) {
-                    self.muttered = words;
-                    return;
+                let words = self.hands.hear(text(&params["delta"]));
+                self.do_steps();
+                if !words.is_empty() {
+                    self.says(words);
                 }
-                self.is_settled = false;
-                (self.has_spoken, self.shows_step) = (true, false);
-                self.past.say(&words);
-                self.think(Thought::Saying(words));
             }
             "thread/tokenUsage/updated" if params["threadId"].as_str() == self.thread.as_deref() => {
                 let last = &params["tokenUsage"]["last"];
@@ -1043,23 +1152,42 @@ impl Codex {
 
     fn finish(&mut self, ended: &Value) {
         self.turn = None;
+        let was_settled = self.is_settled;
         self.settles_no_more();
         self.end_searches();
         self.changes.clear();
         self.noted.clear();
         self.count_background();
         let status = text(&ended["status"]);
-        self.briefing.ended(status == "completed", self.background.is_empty());
+        if status == "completed" {
+            let words = self.hands.written();
+            if !words.is_empty() && !was_settled {
+                self.says(words);
+            }
+            self.is_over = true;
+            return self.do_steps();
+        }
+        self.hands.stop();
+        self.refuse_behind();
         let error = &ended["error"];
         if status == "failed" && error["codexErrorInfo"] == "unauthorized" {
+            self.briefing.ended(false, self.background.is_empty());
             return self.end_with(Thought::SignedOut);
         }
         if status == "failed" {
+            self.briefing.ended(false, self.background.is_empty());
             // For a used up plan it says so, and when it will go on.
             return self.think(Thought::Failed(format!("Codex says: {}", text(&error["message"]))));
         }
+        self.finished(false);
+    }
+
+    /// An answer is over, with all of its steps.
+    fn finished(&mut self, is_well: bool) {
+        self.settles_no_more();
+        self.briefing.ended(is_well, self.background.is_empty());
         self.think(Thought::Done);
-        if status == "completed" {
+        if is_well {
             self.past.ended();
             self.prepare();
         }
@@ -1072,7 +1200,9 @@ impl Codex {
         let (Some(id), Some(turn)) = (item["id"].as_str(), self.turn.clone()) else { return };
         let doing = match text(&item["type"]) {
             "agentMessage" => {
-                if self.has_spoken {
+                // The line before has no end when it was the last one of its message.
+                let words = self.hands.hear("\n");
+                if self.has_spoken && !words.is_empty() {
                     self.past.say(" ");
                     self.think(Thought::Saying("\n".into()));
                 }
@@ -1119,6 +1249,8 @@ impl Codex {
         if !LOOKS.contains(&text(&item["tool"])) {
             self.settles_no_more();
         }
+        self.hands.something_follows();
+        self.do_steps();
         self.thinks_anew();
         self.steps.insert(id.into(), true);
         self.shows_step = true;
@@ -1192,7 +1324,7 @@ impl Codex {
     }
 
     fn asks(&mut self, method: &str, params: &Value, request: Value) {
-        let is_act = method == "mcpServer/elicitation/request"
+        let is_act = method == ASKS_TO_ACT
             && params["serverName"] == "eyeline"
             && params["_meta"]["codex_approval_kind"] == "mcp_tool_call";
         // From an answer that was interrupted: it wants to do what nobody has said.
@@ -1205,6 +1337,10 @@ impl Codex {
                 // Also "no, the blue one". Which of its acts `rest` would mean then, nobody knows.
                 self.rest.is_interrupted(self.act.as_slice());
                 return self.decline(&request);
+            }
+            if self.hands.is_busy() {
+                // It goes by what it has written before that.
+                return self.behind.push((params.clone(), request));
             }
             return self.go_on(request, json!({"action": "accept", "content": null}));
         }
@@ -1340,6 +1476,29 @@ impl Adapter for Codex {
             self.count_background();
             self.bring(WATCH, &watch::news(&name, said));
         }
+    }
+
+    fn acted(&mut self, said: Option<Value>) {
+        let Some(came) = self.hands.acted(said.as_ref()) else {
+            self.past.read(&self.hands.list());
+            return self.do_steps();
+        };
+        if !came.is_well {
+            self.past.failed();
+        }
+        self.past.read(&came.text);
+        if let Some(words) = came.told {
+            if std::mem::take(&mut self.has_spoken) {
+                self.think(Thought::Saying("\n".into()));
+            }
+            self.past.say(&format!("{words} "));
+            self.think(Thought::Saying(words));
+            self.is_settled = true;
+            self.think(Thought::Settled);
+        } else if !self.is_holding && self.brake.is_due(self.is_settled) {
+            return self.stop_and_ask();
+        }
+        self.do_steps();
     }
 
     fn listed(&mut self, models: Option<PathBuf>) {

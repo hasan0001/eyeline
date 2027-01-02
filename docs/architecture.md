@@ -156,9 +156,19 @@ Each turn of an AI takes seconds, so the eye first asks the engine what a senten
   whole sentence once more at its end, so the eye asks about the name again then.
 - What they do not know goes to the AI in that same pause, also an order of several steps whose first one takes an AI. Nothing of it is
   said or done before the sentence is over, but for one thing: when they have been silent for 0.6 s (1 s where the words could go on), what
-  only opens or shows something is done at once (`app/mind/src/early.rs`, on the Mac also `Minds/Early.swift`). Then the AI is at work, and
+  only opens or shows something is done at once (`app/mind/src/early.rs`). Then the AI is at work, and
   what they say next is told to it. Nothing is done so for words that speak of sending, deleting or typing. A click counts only on a control
   that the AI was told of with this order, by its whole name and kind, since the connector presses "Delete album" for "album".
+- Every AI writes its steps as lines of its answer, such as `> click 211` (`app/mind/src/lines.rs`), and does not call `act` for them. A
+  call is only heard of when all of it is written, and the AI is asked once more after it. A line is done as soon as the next one
+  shows that it is not the last (`app/mind/src/hands.rs`), by a connector of the eye's own, so the engine looks after these steps as
+  after all others. The last step goes out together with `done`, so that they are told only what was seen to work. When something
+  goes wrong, the rest is dropped and the AI hears it. For a script, a grid or a place in a picture it still has `act`. The idea
+  is from BUA Dive (MIT, github.com/AliSharjeell/BUADive); none of its code is in here.
+- `app/mind/src/skills.rs` keeps a job that the AI has carried out as a skill, also one that types, sends or has many steps, which the
+  routines below leave to the AI. It is made of what the AI did (`past.rs`), by the names of the controls and with blanks for what was
+  typed. It is never done without the AI: an order that is much alike gets the steps along as a note under it. `POST /order/wrong` with
+  `all` deletes them too.
 - `orders/record.rs` keeps what the eye's AI does for a sentence, `orders/routines.rs` makes a routine of it. A typed text
   becomes a blank or ends the routine, so nothing that somebody wrote gets onto the disk.
 - `orders/tests.rs` has a long list of sentences that sound like orders and must do nothing.

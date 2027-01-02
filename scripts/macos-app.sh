@@ -77,12 +77,12 @@ if swift build --package-path bar -c release --product EyelineBar; then
   else
     echo "the natural voice was left out: it could not be built" >&2
   fi
-  # Every AI but Claude and Codex is used through this program, and it knows which ones are on this Mac.
+  # Every AI is used through this program, and it knows which ones are on this Mac.
   if cargo build --release --manifest-path app/Cargo.toml --target-dir app/target -p eye-mind; then
     cp app/target/release/eyeline-mind "$BAR/Contents/MacOS/"
     sign dev.eyeline.mind "$BAR/Contents/MacOS/eyeline-mind"
   else
-    echo "all AIs but Claude and Codex were left out: eyeline-mind could not be built" >&2
+    echo "all AIs were left out: eyeline-mind could not be built" >&2
   fi
   sign dev.eyeline.bar "$BAR"
 else

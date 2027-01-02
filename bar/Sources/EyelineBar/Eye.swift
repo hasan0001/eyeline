@@ -21,15 +21,10 @@ let names = [
     init(choices: Choices, mind id: String) {
         let folder = URL.homeDirectory.appending(path: ".eyeline"), work = folder.appending(path: "bar")
         try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-        let engine = Engine(), room = Room(), model = choices.model(of: id), mind: any Mind
-        switch id {
-        // These two in Swift, because they answer quickest that way.
-        case "claude": mind = ClaudeMind(eyeline: engine.program, folder: work, model: model)
-        case "codex": mind = CodexMind(eyeline: engine.program, folder: work, instructions: instructions(for: .other), model: model)
-        default:
-            mind = ProgramMind(
-                program: Catalogue.mindProgram, provider: id, name: choices.name, model: model, eyeline: engine.program, folder: work)
-        }
+        let engine = Engine(), room = Room(), model = choices.model(of: id)
+        // Every AI goes through the same program, which does its steps while it still writes the next ones.
+        let mind = ProgramMind(
+            program: Catalogue.mindProgram, provider: id, name: choices.name, model: model, eyeline: engine.program, folder: work)
         let token = {
             ProcessInfo.processInfo.environment["EYELINE_TOKEN"]
                 ?? (try? String(contentsOf: folder.appending(path: "token"), encoding: .utf8))?
@@ -38,7 +33,6 @@ let names = [
         hands = EngineHands(engine: engine.address, token: token, routines: folder.appending(path: "routines.json"))
         let ears = Listener(microphone: room, names: names)
         ears.hearsAnybody = UserDefaults.standard.bool(forKey: "hearsAnybody")
-        (mind as? ClaudeMind)?.onMoment = { [weak ears] in ears?.note($0) }
         conversation = Conversation(
             ears: ears, voice: Speaker(room: room), mind: mind,
             screen: EngineScreen(engine: engine.address, token: token, start: engine.start), hands: hands,

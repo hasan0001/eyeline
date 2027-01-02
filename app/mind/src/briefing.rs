@@ -63,7 +63,8 @@ fn at_once(hands: Hands) -> String {
 pub(crate) fn quick(system: System) -> String {
     let held = if system == System::Mac { "cmd" } else { "ctrl" };
     format!(
-        "Quick: the user waits for each step, so take as few as you can: all that an order needs in one act, with done. The \
+        "Quick: the user waits each time that you are asked again, so write all that an order needs into one answer, as steps up \
+         to done. The \
          picture after a click shows what it has opened, so give no watch for that: they wait all of its seconds. A board, a \
          table or a form is one type with grid and rows, also in a script, never a click and a key for each cell. Targets that \
          come up one after the other are one click with area and times, never one act for each. What an app can do has often no \
@@ -170,11 +171,11 @@ pub(crate) const NOTE_NOW: &str = "(Nobody said this, and the user waits for not
 
 /// Goes under every order, because only there it is heeded. On a job that needs working out Claude thought for 10 to 20 seconds
 /// before its first step, and no switch ends that. Among the instructions, or in gentler words, this changed nothing.
-pub(crate) const AT_ONCE: &str = "\n(They want to see it happen now. Put all that needs no look in between into one act, up to the last step. A button, \
-    a tab, a row or a field that they call by its name you click or fill by that name in the act that opens the app, \
-    before you have seen it: if it is not there, act shows you what is. A name that they have not said is never \
-    guessed: look first. When you have to see something first, all that is left goes into the next act, up to the last \
-    step. Do not try one step out before the others: each one is watched, and if it goes wrong the rest is not done \
+pub(crate) const AT_ONCE: &str = "\n(They want to see it happen now. Write all that needs no look in between as steps, each on its line, up to done. A \
+    button, a tab, a row or a field that they call by its name you click or fill by that name right after you have opened the \
+    app, before you have seen it: if it is not there, you are told what is. A name that they have not said is never \
+    guessed: look first. When you have to see something first, all that is left goes into your next answer, up to done. \
+    Do not try one step out before the others: each one is watched, and if it goes wrong the rest is not done \
     and you are told. What has to be worked out or repeated, the script of act does whole and at once: never do it in \
     your head.)";
 /// Who asks something waits for an answer, not for a step.

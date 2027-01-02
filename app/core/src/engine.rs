@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::{Shutdown, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -377,8 +378,9 @@ impl EngineHands {
         let hands = EngineHands { on_apps, ..EngineHands::on(System::here(), engine, tell) };
         hands.find_apps();
         hands.index.clone().get_ready(hands.system);
-        let routines = computer::home().map(|home| home.join(".eyeline").join("routines.json"));
-        hands.has_learnt.store(routines.is_some_and(|file| file.exists()), SeqCst);
+        let learnt = computer::home().map(|home| home.join(".eyeline"));
+        let is_there = |folder: &Path| folder.join("routines.json").exists() || folder.join("memory/skills").exists();
+        hands.has_learnt.store(learnt.is_some_and(|folder| is_there(&folder)), SeqCst);
         let (engine, stays_ready) = (hands.engine.clone(), hands.stays_ready.clone());
         computer::watch_front(move || {
             if stays_ready.load(SeqCst) {

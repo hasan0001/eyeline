@@ -355,6 +355,10 @@ fn has_place(action: &Value) -> bool {
     ["x", "y", "from", "to", "area"].iter().any(|place| action.get(place).is_some())
 }
 
+/// So many steps of the same answer went before these, and whether more of them follow at once. Then nobody waits for a picture.
+const BEFORE: &str = "before";
+const MORE: &str = "more";
+
 /// The arguments with the defaults filled in, or what is wrong with them.
 fn checked(tool: &Value, given: &Value) -> Result<Map<String, Value>, String> {
     let name = tool["name"].as_str().unwrap_or_default();
@@ -385,6 +389,12 @@ fn checked(tool: &Value, given: &Value) -> Result<Map<String, Value>, String> {
         }
         // Not for the AI, so no list has it: the program that runs this connector says which task acts.
         if matches!(name, "act" | "tell_me_when") && argument == "task" && value.is_object() {
+            args.insert(argument.clone(), value.clone());
+            continue;
+        }
+        // Nor these: the eye does the steps of one answer in several calls, while its AI still writes the next ones.
+        let is_part = (argument == BEFORE && value.is_u64()) || (argument == MORE && value.is_boolean());
+        if name == "act" && is_part {
             args.insert(argument.clone(), value.clone());
             continue;
         }
@@ -687,7 +697,9 @@ impl Eye<'_> {
         // Then it matters what came of the last step too.
         let tells = done_says.is_some() && watch.is_none();
         let claims = done_says.is_some_and(claims);
-        let order = Order { task: args.get("task"), before: 0, more: false, tells, claims, loads: false, watch };
+        let before = args.get(BEFORE).and_then(Value::as_u64).unwrap_or_default() as usize;
+        let more = args.get(MORE).is_some_and(|more| more == true) && done_says.is_none() && watch.is_none();
+        let order = Order { task: args.get("task"), before, more, tells, claims, loads: false, watch };
         let Some(code) = args.get("script").and_then(Value::as_str) else {
             let mut actions = args.get("actions").and_then(Value::as_array).cloned().unwrap_or_default();
             // What came of the steps is shown anyway.
@@ -845,14 +857,18 @@ impl Eye<'_> {
         let own = steps.len() - usize::from(is_ours);
         // Whoever hears that it is done, or looks on, waits for no picture. Else a page that is still loading would cost the AI
         // another look, and with it five seconds.
-        let loads = told.done.is_none() && watch.is_none() && steps.last().is_some_and(|last| last["type"] == "click");
+        let is_last = !order.more;
+        let loads = is_last
+            && told.done.is_none()
+            && watch.is_none()
+            && steps.last().is_some_and(|last| last["type"] == "click");
         // From this step on they were not done.
         let keep = |from: usize, fits: bool| keep(args, &steps[..own], from, fits);
         let limit = CALL_LIMIT.saturating_sub(began.elapsed() + REACTS + SETTLES);
         let (went, window) = std::thread::scope(|scope| {
             // Taken while the first action is on its way, so that nobody waits for it.
             let view = format!("{WINDOW}{UNSEEN}");
-            let window = shows.as_ref().filter(|_| !has_waited);
+            let window = shows.as_ref().filter(|_| !has_waited && is_last);
             let window = window.map(|app| scope.spawn(move || self.engine.window(&view, app).ok()));
             let went = self.engine.act(&steps, Order { watch: time, loads, ..order }, view_of(shows.as_deref()), limit);
             (went, window.and_then(|taken| taken.join().ok().flatten()))
@@ -921,6 +937,9 @@ impl Eye<'_> {
             }
         };
         let (went, is_proved, is_plain, mut answer) = went;
+        if !is_last {
+            return Ok(vec![text(went)]);
+        }
         let is_proved = is_proved && !told.fell_short;
         let changes = answer["changes"].take();
         let says = watch.map(|watch| match time {

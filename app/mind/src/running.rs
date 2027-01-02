@@ -27,6 +27,8 @@ pub(crate) enum Event {
     Listed(Option<PathBuf>),
     /// How full the person's plan is, from a program that is asked for it. None when it did not say.
     Plan(Option<Vec<Window>>),
+    /// What Eyeline's own connector says, which does the steps that the AI writes as lines. None: it has ended.
+    Acted(Option<Value>),
     /// Nobody needs the mind any more.
     Over,
 }
@@ -42,6 +44,7 @@ pub(crate) trait Adapter {
     fn turned_away(&mut self, _why: &str) {}
     fn listed(&mut self, _models: Option<PathBuf>) {}
     fn planned(&mut self, _plan: Option<Vec<Window>>) {}
+    fn acted(&mut self, _said: Option<Value>) {}
     /// How long it waits for an answer of the program. When that time comes, `late` is called.
     fn limit(&self) -> Option<Instant> {
         None
@@ -80,6 +83,7 @@ impl Running {
                     Ok(Event::TurnedAway(why)) => adapter.turned_away(&why),
                     Ok(Event::Listed(models)) => adapter.listed(models),
                     Ok(Event::Plan(plan)) => adapter.planned(plan),
+                    Ok(Event::Acted(said)) => adapter.acted(said),
                     Ok(Event::Said(..) | Event::Ended(_)) => {}
                     Err(RecvTimeoutError::Timeout) if adapter.limit().is_some_and(|limit| limit <= Instant::now()) => {
                         adapter.late();

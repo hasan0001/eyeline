@@ -1910,3 +1910,66 @@ fn one_that_hangs_is_ended_and_begins_anew() {
         eventually("a new one has begun", || stage.starts() == 2);
     }
 }
+
+const WRITES: &str =
+    r#"{"type":"stream_event","event":{"type":"message_start","message":{}},"parent_tool_use_id":null}"#;
+const WELL: &str = "They have just been told: \\\"Sent it.\\\"";
+
+/// `answers`: what it writes to a message with this word. `came`: what the connector says to each act.
+fn stage_with_hands(came: &[&str], answers: &[(&str, &str)]) -> Stage {
+    let branch = |(word, words): &(&str, &str)| {
+        format!("case \"$line\" in *'{word}'*) cat <<'END'\n{WRITES}\n{}\n{END}\nEND\nesac\n", delta(words))
+    };
+    let mut stage = Stage::new();
+    let branches = format!("{HELLO}\n{};;", answers.iter().map(branch).collect::<String>());
+    let program = stage.answers(&(START.replace("ACCOUNT", USUAL.account) + &branches));
+    let settings = stage.folder.join("settings.json");
+    fs::write(&settings, USUAL.settings).unwrap();
+    let setup = Setup { eyeline: stage.connector(came), ..stage.setup() };
+    stage.begin(|queue, tell| Claude::new(queue, tell, setup, Places::all(), Some(program), settings));
+    stage.start();
+    stage.tell("hello");
+    stage.until(&Done);
+    stage
+}
+
+#[test]
+fn does_the_steps_that_it_writes_as_lines_and_asks_it_nothing_more() {
+    let lines = "> in Mail\n> click 7\n> type 8 Hi\n> done Sent it.";
+    let mut claude = stage_with_hands(&["Done: 1.", WELL], &[("Say hi", lines)]);
+    claude.tell("Say hi.");
+    let said = claude.until(&Done);
+    assert!(said.contains(&saying("Sent it.")), "{said:?}");
+    assert!(!said.iter().any(|one| matches!(one, Thought::Saying(words) if words.contains('>'))), "{said:?}");
+    assert_eq!(claude.acts().iter().map(|act| list(&act["actions"]).len()).sum::<usize>(), 2);
+    claude.soon();
+    assert_eq!(told(&claude).len(), 2);
+}
+
+#[test]
+fn hears_what_came_of_its_lines_when_something_went_wrong() {
+    let answers =
+        [("Send it", "> click 7\n> done Sent it.\n"), ("a window has opened", "> click 9\n> done Sent it.\n")];
+    let mut claude = stage_with_hands(&["STOPPED before step 1 of 1: a window has opened.", WELL], &answers);
+    claude.tell("Send it.");
+    let said = claude.until(&Done);
+    assert_eq!(said.iter().filter(|one| **one == saying("Sent it.")).count(), 1, "{said:?}");
+    assert!(told(&claude)[2].contains("The user has not said anything"));
+}
+
+#[test]
+fn its_lines_wait_until_the_sentence_is_over_and_are_gone_when_they_say_stop() {
+    for stops in [false, true] {
+        let mut claude = stage_with_hands(&[WELL], &[("Send it", "> click 7\n> done Sent it.\nHm.")]);
+        claude.wait_until_it_holds();
+        claude.tell("Send it");
+        claude.until(&saying("Hm."));
+        claude.soon();
+        assert_eq!(claude.acts(), [json!(null); 0]);
+        claude.order(if stops { Order::Interrupt } else { Order::Release });
+        assert_eq!(claude.until(&Done).contains(&saying("Sent it.")), !stops);
+        claude.order(Order::Release);
+        claude.soon();
+        assert_eq!(claude.acts().len(), usize::from(!stops));
+    }
+}

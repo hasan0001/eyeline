@@ -171,8 +171,18 @@ weekly report", or "the same again, this time for orders five and six", and it c
 "What have you saved?" tells you the names. You can read, change and delete the files yourself. It also makes such notes by itself
 after longer jobs. It is told never to note passwords, codes, card numbers and what private messages say.
 
-This was tried with Claude and four practice apps, where it did the saved jobs again from a new conversation. Real apps change, so
-watch it the first time.
+It also learns jobs by itself, and no AI is asked for that. When a job in your apps went well, its steps are kept as a **skill**, one
+short file of plain text in `~/.eyeline/memory/skills/`. Order the same again, or something much alike ("tell Sam that lunch is at
+one" after "tell Kim that the meeting starts at ten"), and the AI gets these steps along, so it need not look for the app and its
+buttons first. What was typed is not in the file, only a blank where it stood. But what you said stands there without these words, and so
+do the names of the buttons that were pressed, such as somebody's name in a list. When you say "no, that was wrong", the skill is
+dropped again. You can change the files, delete them, or choose **Forget what you have learnt** in the menu. Jobs of a single step, with
+a password field, with a place that has no name or with a script of the AI's do not become one.
+
+These skills are newer than the downloads of Eyeline 1.1. Until the next version you get them only when you build Eyeline yourself.
+
+Both ways were tried in practice apps: the saved jobs with Claude, the skills with Claude, ChatGPT and Google's Antigravity, each time
+from a new conversation. Real apps change, so watch it the first time.
 
 ## Download
 
@@ -282,6 +292,7 @@ These files are on your computer, and you can delete them at any time. On Window
 | `~/.eyeline/control-7878` | the key of Eyeline's own window, new at every start. No AI gets it from Eyeline |
 | `~/.eyeline/settings.json` | paused or not, clicking allowed or not |
 | `~/.eyeline/memory/` | notes that the AI in the eye makes about you and how you like things done. The AI gets them at every start. Of a note with a phone number, an account or a mail address it gets only the name and what it is for, until it opens the file |
+| `~/.eyeline/memory/skills/` | the steps of jobs that went well, by the names of the buttons, and what you said for them without what was typed. The AI gets one along when an order is like it, and at its start the first lines of them |
 | `~/.eyeline/routines.json`, `habits.json` | orders that it has learnt to do without the AI: your words, the apps, and the names of the buttons and the web addresses that were used. Other text that was typed is not in there. **Forget what you have learnt** in the menu empties them |
 | `~/.eyeline/usage.json` | how many orders there were in a week, which plan you have and how full it is |
 | `~/.eyeline/spent/` | how much each answer of an AI has taken from your plan, in numbers and without a word of the talk, for 60 days. What was broken off with Google is reckoned |

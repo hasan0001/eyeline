@@ -8,13 +8,16 @@ use crate::briefing::{Briefing, Hands, QUIET};
 use crate::child::{Child, Ends, Once};
 use crate::early::does_no_harm;
 use crate::find::{Places, Program};
+use crate::hands::{self, Hands as Doer, Next, Out};
 use crate::kept::Kept;
+use crate::lines;
 use crate::login::Login;
 use crate::memory::Memory;
 use crate::past::Past;
 use crate::rest::{self, Rest};
 use crate::running::{Adapter, Event, HEARS_WITHIN, STARTS_WITHIN};
 use crate::sight::Sight;
+use crate::skills::Skills;
 use crate::spent::{Spent, Tokens};
 use crate::system::{self, System};
 use crate::watch::{self, Watches};
@@ -215,6 +218,13 @@ pub(crate) struct Acp {
     /// They are silent and lack no word: what does no harm goes out all the same.
     lets_harmless: bool,
     waiting: Vec<Question>,
+
+    /// Does the steps that it writes as lines.
+    hands: Doer,
+    /// It has written all of its answer, and its steps are still being done.
+    is_over: bool,
+    /// What it wanted to do with a tool after steps that are not done yet.
+    behind: Vec<(Value, Value)>,
 }
 
 impl Acp {
@@ -232,7 +242,11 @@ impl Acp {
         let mut briefing = Briefing::new(Memory::new(setup.memory.clone()));
         // With such an AI each step costs the same, however small, so only a whole job is worth a note.
         briefing.saves = agent.small.is_some();
+        let past = Past::with(Skills::new(&setup.memory));
         Acp {
+            hands: Doer::new(queue.clone(), setup.eyeline.clone()),
+            is_over: false,
+            behind: Vec::new(),
             login: Login::new(queue.clone()),
             kept: program
                 .as_ref()
@@ -260,7 +274,7 @@ impl Acp {
             has_answered: false,
             settings: VecDeque::new(),
             sets_until: None,
-            past: Past::default(),
+            past,
             brake: Brake::default(),
             tells_requests: false,
             step: 0,
@@ -405,9 +419,12 @@ impl Acp {
                 message.text += &self.briefing.memory.fitting(words::theirs(&message.said)).unwrap_or_default();
             }
         }
+        for message in &mut messages {
+            message.text += &self.past.skill_for(words::theirs(&message.said));
+        }
         // Once, however much they have said meanwhile.
         if let Some(first) = messages.first_mut() {
-            first.text.insert_str(0, &(self.rest.before() + self.brake.before()));
+            first.text.insert_str(0, &(self.hands.before() + &self.rest.before() + self.brake.before()));
         } else if let Some(first) = self.ready.first_mut() {
             first.insert_str(0, self.brake.before_news());
             self.brake.lets_go();
@@ -439,6 +456,8 @@ impl Acp {
         self.spent.goes_out();
         (self.speaking, self.shows_step) = (None, false);
         self.thinks_anew();
+        (self.is_over, self.is_settled) = (false, false);
+        self.hands.begin();
         self.ask("session/prompt", json!({"sessionId": self.session, "prompt": parts}), Asked::Prompt);
     }
 
@@ -459,7 +478,8 @@ impl Acp {
         last.into_iter().for_each(|picture| self.sight.is_held_back(picture));
         self.first.clear();
         let (is_theirs, is_no) = (self.works_for_them(), self.brake.interrupted());
-        self.is_in_the_middle = (self.withdraw(Fate::Stopped) || self.is_in_the_middle) && !self.is_settled;
+        let was_settled = self.is_settled;
+        self.is_in_the_middle = (self.withdraw(Fate::Stopped) || self.is_in_the_middle) && !was_settled;
         // Also when nothing was left to withdraw.
         self.rest.is_interrupted(&[]);
         if is_theirs || is_no {
@@ -483,15 +503,22 @@ impl Acp {
         if before != Fate::Wanted {
             return false;
         }
-        self.send(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session}}));
-        self.limit = Some(Instant::now() + HEARS_WITHIN);
+        let was_over = std::mem::take(&mut self.is_over);
+        if !was_over {
+            self.send(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session}}));
+            self.limit = Some(Instant::now() + HEARS_WITHIN);
+        }
+        let left = self.hands.stop();
+        for (_, request) in std::mem::take(&mut self.behind) {
+            self.reply(request, cancelled());
+        }
         if self.agent.keeps && was_read {
             // It has read the message all the same, and reads it again with every step.
             (self.instructions, self.is_new) = (None, false);
         }
         let waiting = std::mem::take(&mut self.waiting);
-        let acts: Vec<_> =
-            waiting.iter().filter_map(|question| question.act.as_ref()).map(|act| self.past.named(act)).collect();
+        let acts = waiting.iter().filter_map(|question| question.act.as_ref()).chain(&left);
+        let acts: Vec<_> = acts.map(|act| self.past.named(act)).collect();
         // It was ready, and only waited for the end of what they are saying. Whoever says stop wants nothing of it.
         if is_broken_off {
             self.rest.keep(&acts);
@@ -504,6 +531,10 @@ impl Acp {
         for (id, question) in std::mem::take(&mut self.questions) {
             self.reply(question.request, cancelled());
             self.think(Thought::AskedNoMore(id));
+        }
+        if was_over {
+            // Its program has nothing more to say to that.
+            self.close(false, false);
         }
         !is_note
     }
@@ -523,6 +554,7 @@ impl Acp {
         for question in std::mem::take(&mut self.waiting) {
             self.carry_out(question);
         }
+        self.do_steps();
     }
 
     /// For what the person is not asked. It goes on at once, or when they have finished their sentence.
@@ -541,6 +573,54 @@ impl Acp {
         for question in self.waiting.drain(..count).collect::<Vec<_>>() {
             self.carry_out(question);
             self.think(Thought::WentOut);
+        }
+        self.do_steps();
+    }
+
+    /// What it has written as lines goes out, one after the other, and then whatever has waited for that.
+    fn do_steps(&mut self) {
+        loop {
+            let (past, lets) = (&self.past, self.lets_harmless);
+            let may = |act: &Value| lets && does_no_harm(act, past);
+            match self.hands.next(if self.is_holding { Some(&may) } else { None }) {
+                Some(Out::Act(id, act)) => {
+                    self.rest.goes_out(&act);
+                    self.follow_call(&hands::call(&id, &act));
+                    if let Some(call) = self.calls.get_mut(&id) {
+                        call.has_asked = true;
+                    }
+                    if self.is_holding {
+                        self.think(Thought::WentOut);
+                    }
+                }
+                Some(Out::Say(words)) => self.says(&words, None),
+                Some(Out::Look) => self.think(Thought::Doing(words::eyeline("elements", &Value::Null))),
+                None => break,
+            }
+        }
+        if self.hands.is_busy() {
+            return;
+        }
+        for (params, request) in std::mem::take(&mut self.behind) {
+            self.permission(&params, request);
+        }
+        if !self.is_over {
+            return;
+        }
+        match self.hands.what_next() {
+            Next::Wait => {}
+            Next::Finished => self.finish(true, None),
+            Next::Tell(words) => {
+                // The same order goes on.
+                let is_note = self.prompt.as_ref().is_some_and(|prompt| prompt.is_note);
+                self.spent.over(false);
+                self.count_steps();
+                self.calls.clear();
+                if std::mem::take(&mut self.shows_step) {
+                    self.think(Thought::Doing(THINKING.into()));
+                }
+                self.send_prompt(vec![said(&words)], is_note);
+            }
         }
     }
 
@@ -582,7 +662,16 @@ impl Acp {
             Asked::Prompt if self.is_mute(reply) => self.start_plain(),
             Asked::Prompt => {
                 self.spent.has_taken(tokens(&reply["usage"]));
-                self.finish(text(&reply["stopReason"]) != "cancelled", None);
+                if text(&reply["stopReason"]) == "cancelled" || !self.is_wanted() {
+                    return self.finish(false, None);
+                }
+                self.limit = None;
+                let words = self.hands.written();
+                if !words.is_empty() {
+                    self.says(&words, None);
+                }
+                self.is_over = true;
+                self.do_steps();
             }
         }
     }
@@ -647,6 +736,10 @@ impl Acp {
             environment.push(json!({"name": "EYELINE_READS", "value": "1"}));
         }
         environment.push(json!({"name": rest::VARIABLE, "value": self.rest.file()}));
+        // Whatever its program can show it, of its lines it hears in words.
+        let more = ["EYELINE_TELLS", "EYELINE_READS"].map(|name| (name.to_owned(), "1".to_owned()));
+        let same = environment.iter().map(|one| (text(&one["name"]).into(), text(&one["value"]).into()));
+        self.hands.get_ready(same.chain(more).collect());
         // By its rules it asks before everything, so they can be heard before they have finished.
         self.asks_first |= self.agent.asks_by_rules;
         let mut session = json!({
@@ -670,6 +763,7 @@ impl Acp {
     }
 
     fn completed(&self, mut instructions: String) -> String {
+        instructions += &format!("\n\n{}", lines::how(System::THIS));
         instructions += &format!("\n\nThe user's home folder is {}.", system::home().display());
         if !self.sees {
             instructions += &format!("\n\n{BLIND}");
@@ -725,6 +819,7 @@ impl Acp {
         self.is_in_the_middle = false;
         self.spent.begins_anew();
         self.sight.is_forgotten();
+        self.hands.forget();
         self.is_new = self.agent.long.is_some() && !self.past.is_empty();
     }
 
@@ -942,31 +1037,21 @@ impl Acp {
                 (self.shows_step, self.has_answered) = (false, true);
                 (self.instructions, self.is_new) = (None, false);
                 let Some(words) = update["content"]["text"].as_str().filter(|words| !words.is_empty()) else { return };
-                let words = &(std::mem::take(&mut self.muttered) + words);
-                if self.is_settled && NOTHING.starts_with(words.trim()) {
-                    self.muttered.clone_from(words);
-                    return;
+                let words = self.hands.hear(words);
+                self.do_steps();
+                if !words.is_empty() {
+                    self.says(&words, update["messageId"].as_str());
                 }
-                self.is_settled = false;
-                let message = update["messageId"].as_str().map(str::to_owned);
-                let is_for_them = self.works_for_them();
-                if self.speaking.as_ref().is_some_and(|(last, is_apart)| *is_apart || *last != message) {
-                    self.think(Thought::Saying(" ".into()));
-                    if is_for_them {
-                        self.past.say(" ");
-                    }
-                }
-                self.speaking = Some((message, false));
-                if is_for_them {
-                    self.past.say(words);
-                }
-                self.think(Thought::Saying(words.clone()));
             }
             "tool_call" | "tool_call_update" => {
                 self.has_answered = true;
                 (self.instructions, self.is_new) = (None, false);
                 if let Some((_, is_apart)) = &mut self.speaking {
                     *is_apart = true;
+                }
+                if update["sessionUpdate"] == "tool_call" {
+                    self.hands.something_follows();
+                    self.do_steps();
                 }
                 self.follow_call(update);
             }
@@ -978,6 +1063,29 @@ impl Acp {
             }
             _ => {}
         }
+    }
+
+    /// The person hears this. `message`: in which of its messages it stands.
+    fn says(&mut self, words: &str, message: Option<&str>) {
+        let words = &(std::mem::take(&mut self.muttered) + words);
+        if self.is_settled && NOTHING.starts_with(words.trim()) {
+            self.muttered.clone_from(words);
+            return;
+        }
+        self.is_settled = false;
+        let message = message.map(str::to_owned);
+        let is_for_them = self.works_for_them();
+        if self.speaking.as_ref().is_some_and(|(last, is_apart)| *is_apart || *last != message) {
+            self.think(Thought::Saying(" ".into()));
+            if is_for_them {
+                self.past.say(" ");
+            }
+        }
+        self.speaking = Some((message, false));
+        if is_for_them {
+            self.past.say(words);
+        }
+        self.think(Thought::Saying(words.clone()));
     }
 
     /// The person hears at once that it is done, and not only when the AI has seen it and said so, which takes it seconds.
@@ -1081,9 +1189,13 @@ impl Acp {
         // Something slow can go on for as long as it likes, or nobody is told that it is over.
         let goes_on = |call: &Call| !call.is_over && call.step == self.step;
         if has_ended && !self.calls.values().any(goes_on) {
-            self.spent.goes_out();
+            // Nobody is asked after the steps that it has written as lines.
+            let asks = !hands::is_line(&id);
+            if asks {
+                self.spent.goes_out();
+            }
             // After each step it asks its AI, also when it does not say so.
-            if !self.tells_requests && self.works_for_them() {
+            if asks && !self.tells_requests && self.works_for_them() {
                 self.brake.step();
             }
             // Whoever is speaking says what comes next by themselves.
@@ -1119,6 +1231,10 @@ impl Acp {
     }
 
     fn permission(&mut self, params: &Value, request: Value) {
+        if self.is_wanted() && self.hands.is_busy() {
+            // It goes by what it has written before that.
+            return self.behind.push((params.clone(), request));
+        }
         let options = list(&params["options"]);
         let option =
             |kinds: [&str; 2]| kinds.iter().find_map(|kind| options.iter().find(|option| option["kind"] == *kind));
@@ -1170,9 +1286,17 @@ impl Acp {
         }
     }
 
-    fn finish(&mut self, well: bool, problem: Option<String>) {
-        let Some(prompt) = self.prompt.take() else { return };
-        self.spent.over(!well && problem.is_none());
+    /// An answer is over, and nothing of it is left.
+    fn close(&mut self, well: bool, has_failed: bool) -> Option<Prompt> {
+        let prompt = self.prompt.take()?;
+        if !well {
+            self.hands.stop();
+        }
+        self.is_over = false;
+        for (_, request) in std::mem::take(&mut self.behind) {
+            self.reply(request, cancelled());
+        }
+        self.spent.over(!well && !has_failed);
         self.tell_share();
         self.limit = None;
         self.is_settled = false;
@@ -1185,6 +1309,11 @@ impl Acp {
         for (id, _) in std::mem::take(&mut self.questions) {
             self.think(Thought::AskedNoMore(id));
         }
+        Some(prompt)
+    }
+
+    fn finish(&mut self, well: bool, problem: Option<String>) {
+        let Some(prompt) = self.close(well, problem.is_some()) else { return };
         if prompt.fate == Fate::Replaced {
             return self.tell_next();
         }
@@ -1377,6 +1506,10 @@ impl Acp {
         self.forget_conversation();
         self.rest.forget();
         self.prompt = None;
+        self.hands.stop();
+        self.hands.forget();
+        self.is_over = false;
+        self.behind.clear();
         self.next.clear();
         self.ready.clear();
         self.watches.clear();
@@ -1475,6 +1608,14 @@ impl Adapter for Acp {
         // Below that Gemini explains which variables a company has to set.
         let why = why.split("\n\n").next().unwrap_or_default();
         self.think(Thought::Failed(format!("{name} says: {why}\n{more}").trim_end().into()));
+    }
+
+    fn acted(&mut self, said: Option<Value>) {
+        if let Some(came) = self.hands.acted(said.as_ref()) {
+            self.follow_call(&hands::result(&came));
+        }
+        self.past.read(&self.hands.list());
+        self.do_steps();
     }
 
     fn planned(&mut self, plan: Option<Vec<Window>>) {

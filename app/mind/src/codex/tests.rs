@@ -1855,3 +1855,64 @@ fn one_that_starts_again_hears_nothing_of_an_act_that_it_does_not_know() {
     eventually("it hears that", || told(&codex).len() == 3);
     assert!(!told(&codex)[2].contains("has not been done"), "{:?}", told(&codex));
 }
+
+/// With a connector that answers so, one answer for each act.
+fn stage_with_hands(answers: &[&str], recording: &str) -> Stage {
+    let mut stage = Stage::new();
+    let program = stage.plays(&format!("{READY}{recording}"));
+    let setup = Setup { eyeline: stage.connector(answers), ..stage.setup() };
+    stage.begin(move |queue, tell| Codex::new(queue, tell, setup, Places::all(), Some(program)));
+    stage
+}
+
+const WELL: &str = "They have just been told: \\\"Sent it.\\\"";
+
+fn answer(turn: &str, words: &str) -> String {
+    format!("< turn*start\n> {}\n> {}\n> {}\n", started(turn), delta(turn, "m1", words), over(turn, "completed"))
+}
+
+#[test]
+fn does_the_steps_that_it_writes_as_lines_and_asks_it_nothing_more() {
+    let recording = answer("A", "> in Mail\n> click 7\n> type 8 Hi\n> done Sent it.");
+    let mut codex = stage_with_hands(&["Done: 1.", WELL], recording.trim_end());
+    codex.start();
+    codex.tell("Say hi.");
+    let said = codex.until(&Done);
+    assert!(said.contains(&saying("Sent it.")), "{said:?}");
+    assert!(!said.iter().any(|one| matches!(one, Thought::Saying(words) if words.contains('>'))), "{said:?}");
+    assert_eq!(codex.acts().iter().map(|act| list(&act["actions"]).len()).sum::<usize>(), 2);
+    codex.soon();
+    assert_eq!(told(&codex).len(), 1);
+}
+
+#[test]
+fn hears_what_came_of_its_lines_when_something_went_wrong() {
+    let recording = answer("A", "> click 7\n> done Sent it.\n") + &answer("B", "> click 9\n> done Sent it.\n");
+    let answers = ["STOPPED before step 1 of 1: a window has opened.", WELL];
+    let mut codex = stage_with_hands(&answers, recording.trim_end());
+    codex.start();
+    codex.tell("Send it.");
+    let said = codex.until(&Done);
+    assert_eq!(said.iter().filter(|one| **one == saying("Sent it.")).count(), 1, "{said:?}");
+    let words = &told(&codex)[1];
+    assert!(words.contains("a window has opened") && words.contains("The user has not said anything"), "{words}");
+}
+
+#[test]
+fn its_lines_wait_until_the_sentence_is_over_and_are_gone_when_they_say_stop() {
+    for stops in [false, true] {
+        let recording = answer("A", "> click 7\n> done Sent it.\nHm.");
+        let mut codex = stage_with_hands(&[WELL], recording.trim_end());
+        codex.start();
+        assert!(codex.holds());
+        codex.tell("Send it");
+        codex.until(&saying("Hm."));
+        codex.soon();
+        assert_eq!(codex.acts(), [json!(null); 0]);
+        codex.order(if stops { Order::Interrupt } else { Order::Release });
+        assert_eq!(codex.until(&Done).contains(&saying("Sent it.")), !stops);
+        codex.order(Order::Release);
+        codex.soon();
+        assert_eq!(codex.acts().len(), usize::from(!stops));
+    }
+}

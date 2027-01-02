@@ -201,3 +201,30 @@ fn remembers_what_it_has_filled_many_cells_with() {
         assert!(words.contains(&format!("[fill cells with \"{says}\" in Chat]")), "{words}");
     }
 }
+
+/// What the AI has pressed by its number is kept by its name, wherever it has heard of that.
+#[test]
+fn a_job_that_went_well_becomes_a_skill_and_one_that_did_not_is_forgotten() {
+    let folder = std::env::temp_dir().join(format!("eye-past-skills-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut past = Past::with(Skills::new(&folder));
+    let steps = json!({"actions": [
+        {"type": "type", "element": 210, "text": "It rains.", "app": "Chat"}, {"type": "click", "element": 211, "app": "Chat"},
+    ]});
+    let carry_out = |past: &mut Past| {
+        past.hear("Tell Kim that it rains.");
+        past.read("Chat:\n210 field \"Message\"\n211 button \"Send\"");
+        past.did("act", &steps);
+    };
+    carry_out(&mut past);
+    past.failed();
+    past.ended();
+    assert_eq!(past.skill_for("Tell Sam that it snows."), "");
+    carry_out(&mut past);
+    past.say("Done.");
+    past.ended();
+    assert!(past.skill_for("Tell Sam that it snows.").contains("> type \"Message\" {1}\n> click \"Send\""));
+    past.hear("No, that was wrong.");
+    assert_eq!(past.skill_for("Tell Sam that it snows."), "");
+    let _ = std::fs::remove_dir_all(&folder);
+}

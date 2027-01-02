@@ -3,6 +3,8 @@
 //! Nearly all that a long conversation costs is what was seen in it, because every step reads it again. So the AI's program
 //! begins anew now and then. It gets these words then: they are short, and nobody has to write a summary and wait for it.
 
+use crate::skills::Skills;
+use crate::system;
 use crate::tasks;
 use crate::words::{CONTROLS, ELSEWHERE, HINT, NOTHING, PERHAPS, actions, file, list, text, wants_rest};
 use serde_json::Value;
@@ -28,6 +30,10 @@ pub(crate) struct Past {
     now: HashMap<u64, (String, String)>,
     /// The app in which it has done or looked at something last.
     app: Option<String>,
+    /// What it has done in apps for the sentence at hand, with the names of the controls. None when something went wrong, or when it was
+    /// done in a way that nobody can do again.
+    acts: Option<Vec<Value>>,
+    skills: Option<Skills>,
 }
 
 struct Exchange {
@@ -37,6 +43,16 @@ struct Exchange {
 }
 
 impl Past {
+    /// Jobs that go well are kept as skills.
+    pub fn with(skills: Skills) -> Past {
+        Past { skills: Some(skills), ..Past::default() }
+    }
+
+    /// What goes under an order that is much like one that was carried out before.
+    pub fn skill_for(&self, words: &str) -> String {
+        self.skills.as_ref().and_then(|skills| skills.fitting(words)).unwrap_or_default()
+    }
+
     pub fn hear(&mut self, words: &str) {
         self.now.clear();
         let words = words.split_once(PERHAPS).map_or(words, |(words, _)| words);
@@ -48,6 +64,10 @@ impl Past {
         for list in [controls, elsewhere] {
             self.learn(list.split_once(": ").map_or("", |(_, list)| list).split(" | "));
         }
+        if let Some(skills) = &mut self.skills {
+            if objects(words) { skills.was_wrong() } else { skills.was_right() }
+        }
+        self.acts = Some(Vec::new());
         self.all.push_back(Exchange { person: in_one_line(words), ai: String::new() });
         while self.all.len() > 200 {
             self.all.pop_front();
@@ -134,6 +154,17 @@ impl Past {
         if let Some(app) = apps.filter_map(Value::as_str).next_back() {
             self.app = Some(app.into());
         }
+        match tool {
+            "mcp__eyeline__act" | "act" => {
+                let named = self.named(input);
+                let act =
+                    serde_json::json!({"actions": actions(&named), "script": input["script"], "rest": input["rest"]});
+                self.acts.iter_mut().for_each(|acts| acts.push(act.clone()));
+            }
+            // Whoever does that again needs more than clicks.
+            "Bash" | "PowerShell" | "Edit" | "Write" | "Agent" => self.acts = None,
+            _ => {}
+        }
         if let Some(what) = done(tool, input, &self.names) {
             self.last().push_str(&format!(" [{what}] "));
         }
@@ -141,6 +172,7 @@ impl Past {
 
     /// What it did last was refused, or went wrong.
     pub fn failed(&mut self) {
+        self.acts = None;
         self.last().push_str(" [that did not work] ");
     }
 
@@ -153,6 +185,7 @@ impl Past {
 
     /// The person has cut it short. Of a sentence that had not come to anything nothing stays: they say it again, whole.
     pub fn cut(&mut self) {
+        self.acts = None;
         if self.all.back().is_some_and(|last| last.ai.trim().is_empty()) {
             self.all.pop_back();
         } else if let Some(last) = self.all.back_mut() {
@@ -169,6 +202,10 @@ impl Past {
 
     /// An answer is over. What was not meant for the AI is no part of the conversation.
     pub fn ended(&mut self) {
+        let acts = self.acts.take().filter(|acts| !acts.is_empty() && !self.is_asking());
+        if let (Some(acts), Some(skills), Some(last)) = (acts, &mut self.skills, self.all.back()) {
+            skills.record(&last.person, &acts, &system::today());
+        }
         let Some(last) = self.all.back_mut() else { return };
         last.ai = in_one_line(&last.ai.replace(NOTHING, ""));
         if last.ai.is_empty() {
@@ -212,6 +249,18 @@ impl Past {
             lines.join("\n")
         )
     }
+}
+
+/// They say that what was done just now was not what they wanted.
+fn objects(words: &str) -> bool {
+    let words = words.to_lowercase();
+    let words: Vec<&str> =
+        words.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|word| !word.is_empty()).collect();
+    let first = words.first().is_some_and(|word| ["no", "nope", "wrong", "undo", "not"].contains(word));
+    first
+        || words.windows(2).take(3).any(|two| {
+            two == ["not", "what"] || two == ["was", "wrong"] || two == ["is", "wrong"] || two == ["that's", "wrong"]
+        })
 }
 
 /// So that nothing in it looks like somebody else's words.

@@ -477,6 +477,18 @@ class Acting(WithEngine):
         mcp.tool("act", actions=[{"type": "click", "x": 5, "y": 6}])
         self.assertEqual(self.engine.acts, [[{"type": "click", "x": 5, "y": 6, "w": 1000, "h": 700}]])
 
+    def test_steps_that_others_follow_at_once_wait_for_no_picture(self):
+        """The eye does the steps of one answer in several calls, while its AI still writes the next ones."""
+        mcp, click = Connector(self.engine.url, self.home, EYELINE_TELLS="1", EYELINE_READS="1"), {"type": "click", "name": "Send", "app": "Mail"}
+        self.addCleanup(mcp.close)
+        r = mcp.tool("act", actions=[click], more=True)
+        self.assertEqual((images(r), words(r)), ([], "Done: 1."))
+        r = mcp.tool("act", actions=[click], before=1, done="Sent.")
+        self.assertIn('They have just been told: "Sent."', words(r))
+        self.assertIn("The words in the window of Mail", words(r))
+        # Whoever is told something waits until it is seen, whatever else follows.
+        self.assertIn("They have just been told", words(mcp.tool("act", actions=[click], more=True, done="Sent.")))
+
     def test_an_action_in_an_app_shows_the_window_of_that_app_and_says_how_it_went(self):
         r = self.mcp.tool("act", actions=[{"type": "click", "name": "Send", "app": "Mail"}])
         self.assertEqual(images(r), [window("Mail")])

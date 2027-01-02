@@ -54,6 +54,22 @@ done
 while IFS= read -r line; do printf '%s\n' "$line" >> heard; done
 "#;
 
+/// Eyeline's connector, as far as `hands` needs it.
+const CONNECTOR: &str = r#"
+cd "${0%/*}"
+env > environment
+exec 3< answers
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> heard
+    case $line in *tools/call*) ;; *) continue ;; esac
+    id=$(printf '%s' "$line" | sed -n 's/.*"id":"\(lines-[0-9]*\)".*/\1/p')
+    IFS= read -r answer <&3 || continue
+    [ "$answer" = exit ] && exit 1
+    [ "$answer" = wait ] && continue
+    printf '{"jsonrpc":"2.0","id":"%s","result":{"content":[{"type":"text","text":"%s"}]}}\n' "$id" "$answer"
+done
+"#;
+
 /// A folder of a test's own, with an AI's program in it.
 pub(crate) struct Stage {
     pub folder: PathBuf,
@@ -120,6 +136,41 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Ready 
         let link = folder.join("eyeline");
         std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stand-in"), &link).unwrap();
         link
+    }
+
+    /// A connector that answers each act with the next of these, in the form in which they stand in JSON. "exit": it ends instead. "wait": it never answers.
+    pub fn connector(&self, answers: &[&str]) -> PathBuf {
+        let folder = self.folder.join("connector");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("answers"), answers.iter().map(|answer| format!("{answer}\n")).collect::<String>())
+            .unwrap();
+        fs::write(folder.join("script"), CONNECTOR).unwrap();
+        let link = folder.join("eyeline");
+        std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stand-in"), &link).unwrap();
+        link
+    }
+
+    /// What the connector was asked to do, one after the other, without what it is told besides.
+    pub fn acts(&self) -> Vec<Value> {
+        let said = fs::read_to_string(self.folder.join("connector/heard")).unwrap_or_default();
+        let all = said.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+        let all = all.filter(|said| said["method"] == "tools/call").map(|said| said["params"]["arguments"].clone());
+        let without = |mut act: Value| {
+            let parts = act.as_object_mut().unwrap();
+            parts.remove("before");
+            parts.remove("more");
+            act
+        };
+        all.map(without).collect()
+    }
+
+    /// Until this stands in the file.
+    pub fn wait_for(&self, file: &str, words: &str) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !fs::read_to_string(self.folder.join(file)).is_ok_and(|text| text.contains(words)) {
+            assert!(Instant::now() < until, "{words} never stood in {file}");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     pub fn is_ready(&self) {

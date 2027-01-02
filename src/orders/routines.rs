@@ -10,7 +10,7 @@ use crate::input::{Button, Do, Modifier, Place, Which};
 use crate::token::write_private_file;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -199,6 +199,10 @@ impl Routines {
         let mut kept = lock(&self.kept);
         *kept = Kept::default();
         self.save(&kept);
+        // The jobs that the eye's AI has carried out, see `app/mind/src/skills.rs`.
+        if let Some(folder) = self.file.as_deref().and_then(Path::parent) {
+            let _ = std::fs::remove_dir_all(folder.join("memory/skills"));
+        }
     }
 
     /// What cannot be written is known until the program ends. The eyes tell by the file whether something is learnt, so

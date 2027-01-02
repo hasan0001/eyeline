@@ -485,3 +485,7 @@ in two ways, such as with a blank for a cell, are refused before anything is don
 | `EYELINE_REST=FILE` | where that program writes down an act that it has held back because the user began to speak: `{"args": <its arguments>, "at": <seconds since 1970>}`. `act` with `"rest": true` then does that one if it is newer than what a stop has left, and removes the file. Without arguments, `{"args": {}, "at": ...}`, that act was given up, and what an older stop has left is not done either. A script is run anew, up to a step that may send, buy or delete something |
 | `EYELINE_WAITS=1` | that program lets a tool go on in the background and tells the AI what came of it. The AI then gets `tell_me_when` too, which watches an app or a file for up to 25 minutes, and `act` takes the `task` of `POST /act` from the program |
 | `EYELINE_WAITS=FOLDER` | for an AI whose program cannot do that. `tell_me_when` answers at once and writes what is wanted into this folder, as a JSON file. The program watches the folder, runs a connector of its own with `EYELINE_WAITS=1` and tells the AI what that one says |
+
+`act` also takes two arguments that stand in no list, because they are not for an AI but for the program that runs the connector: `before`, how
+many steps of the same answer went before these, and `more: true` when others follow at once. Then it answers without a picture and without
+waiting for the window to come to rest. With `done` or `watch`, `more` changes nothing.

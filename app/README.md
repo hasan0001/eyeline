@@ -18,8 +18,7 @@ on a Mac so that it can be tried there. `../bar` shows how everything has to beh
 
 Eyeline has no login, takes no keys and pays nobody. It uses an AI program that the person already has:
 
-- **Claude** (`claude`) and **ChatGPT** (`codex`), each in its own protocol, as `../bar/Sources/Minds` does. They are the
-  quickest.
+- **Claude** (`claude`) and **ChatGPT** (`codex`), each in its own protocol, also on the Mac.
 - **Everything else** through the Agent Client Protocol (agentclientprotocol.com): Antigravity, Gemini, OpenCode, Goose, Copilot,
   Qwen, Kimi and any other program that speaks it. OpenCode brings local models and many services.
 - **Another program** that the person names, if it speaks that protocol.

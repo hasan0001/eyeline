@@ -2613,3 +2613,110 @@ fn no_new_conversation_takes_over_between_a_stop_and_go_on() {
     let sessions: Vec<_> = prompts.iter().map(|prompt| text(&prompt["sessionId"])).collect();
     assert_eq!(sessions, ["S", "S", "T"]);
 }
+
+/// With a connector that answers so, one answer for each act.
+fn stage_with_hands(answers: &[&str], recording: &str) -> Stage {
+    let mut stage = Stage::new();
+    let program = stage.plays((usual() + recording).trim_end());
+    let setup = Setup { eyeline: stage.connector(answers), ..stage.setup() };
+    stage.begin(move |queue, tell| Acp::new(queue, tell, setup, Places::all(), some_agent(), Some(program)));
+    stage
+}
+
+const WELL: &str = "They have just been told: \\\"Sent it.\\\"";
+
+#[test]
+fn does_the_steps_that_it_writes_as_lines_and_asks_it_nothing_more() {
+    let recording = "< session/prompt\n".to_owned()
+        + &chunk("> in Mail\n> click 7\n> ty")
+        + &chunk("pe 8 Hi\n> done Sent it.")
+        + &over("ID", "end_turn");
+    let mut agent = stage_with_hands(&["Done: 1.", WELL], &recording);
+    agent.start();
+    agent.tell("Say hi.");
+    let said = agent.until(&Done);
+    assert!(said.contains(&saying("Sent it.")), "{said:?}");
+    assert!(!said.iter().any(|one| matches!(one, Thought::Saying(words) if words.contains('>'))), "{said:?}");
+    let click = json!({"type": "click", "element": 7, "app": "Mail"});
+    let types = json!({"type": "type", "element": 8, "text": "Hi", "app": "Mail"});
+    let all: Vec<_> = agent.acts().iter().flat_map(|act| list(&act["actions"]).to_vec()).collect();
+    assert_eq!(all, [click, types]);
+    assert_eq!(agent.acts().last().unwrap()["done"], "Sent it.");
+    agent.soon();
+    assert_eq!(told(&agent, 1).len(), 1);
+}
+
+#[test]
+fn hears_what_came_of_its_lines_when_something_went_wrong() {
+    let recording = "< session/prompt\n".to_owned()
+        + &chunk("> click 7\n> done Sent it.\n")
+        + &over("ID", "end_turn")
+        + "< session/prompt\n"
+        + &chunk("> click 9\n> done Sent it.\n")
+        + &over("ID", "end_turn");
+    let mut agent = stage_with_hands(&["STOPPED before step 1 of 1: a window has opened.", WELL], &recording);
+    agent.start();
+    agent.tell("Send it.");
+    let said = agent.until(&Done);
+    assert_eq!(said.iter().filter(|one| **one == saying("Sent it.")).count(), 1, "{said:?}");
+    let words = told(&agent, 2)[1].join(" ");
+    assert!(words.contains("a window has opened") && words.contains("The user has not said anything"), "{words}");
+}
+
+#[test]
+fn its_lines_wait_until_the_sentence_is_over_and_are_gone_when_they_say_stop() {
+    for stops in [false, true] {
+        let recording = "< session/prompt\n".to_owned()
+            + &may(0, "c1", act(1))
+            + "< once\n"
+            + &over("3", "end_turn")
+            + "< session/prompt\n"
+            + &chunk("> click 7\n> done Sent it.\n")
+            + &chunk("Hm.")
+            + &over("ID", "end_turn");
+        let mut agent = stage_with_hands(&[WELL], &recording);
+        agent.start();
+        agent.tell("Click.");
+        agent.until(&Done);
+        assert!(agent.holds());
+        agent.tell("Send it");
+        agent.until(&saying("Hm."));
+        agent.soon();
+        assert_eq!(agent.acts(), [json!(null); 0]);
+        if stops {
+            agent.order(Order::Interrupt);
+            assert!(agent.until(&Done).ends_with(&[Done]));
+            agent.order(Order::Release);
+            agent.soon();
+            assert_eq!(agent.acts(), [json!(null); 0]);
+        } else {
+            agent.order(Order::Release);
+            assert!(agent.until(&Done).contains(&saying("Sent it.")));
+            assert_eq!(agent.acts().len(), 1);
+        }
+    }
+}
+
+/// What it has written for the order before is never done for the next one.
+#[test]
+fn whoever_says_something_else_gets_none_of_the_old_lines() {
+    let recording = "< session/prompt\n".to_owned()
+        + &chunk("> click 7\n> click 8\n> click 9\n")
+        + "< session/cancel\n"
+        + &chunk("> click 10\n> done Sent it.\n")
+        + &over("3", "cancelled")
+        + "< session/prompt\n"
+        + &chunk("> click 20\n> done Sent it.\n")
+        + &over("ID", "end_turn");
+    // The first act never ends. It has the two steps that something followed.
+    let mut agent = stage_with_hands(&["wait", WELL], &recording);
+    agent.start();
+    agent.tell("Send them.");
+    agent.wait_for("connector/heard", "tools/call");
+    agent.tell("No, the blue one.");
+    agent.until(&Done);
+    let numbers: Vec<_> = agent.acts().iter().flat_map(|act| list(&act["actions"]).to_vec()).collect();
+    let numbers: Vec<_> = numbers.iter().map(|step| step["element"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, [7, 8, 20]);
+    assert!(told(&agent, 2)[1].join(" ").contains("stopped in the middle"));
+}

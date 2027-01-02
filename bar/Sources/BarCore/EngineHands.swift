@@ -159,7 +159,12 @@ import AppKit
         tell("order/wrong", all ? ["all": true] : [:])
     }
 
-    public var hasLearnt: Bool { isLearnt || routines.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+    public var hasLearnt: Bool {
+        guard !isLearnt, let routines else { return isLearnt }
+        // The jobs that the AI has carried out lie beside its notes: `app/mind/src/skills.rs`.
+        let skills = routines.deletingLastPathComponent().appending(path: "memory/skills")
+        return [routines, skills].contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
     /// Since the start.
     private var isLearnt = false
 

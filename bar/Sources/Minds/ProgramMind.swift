@@ -1,7 +1,7 @@
 import BarCore
 import Foundation
 
-/// Every AI but Claude and Codex, through the program `eyeline-mind`, which lies beside this one. It finds the person's own
+/// Every AI, through the program `eyeline-mind`, which lies beside this one. It finds the person's own
 /// program and talks to it. Orders go in and thoughts come back as JSON, one value a line: `Order` and `Thought` in
 /// `app/parts`. The source of the program is `app/mind`.
 @MainActor public final class ProgramMind: Mind {
@@ -9,7 +9,7 @@ import Foundation
     /// The owner's switch "Work without asking".
     public var worksAlone = false { didSet { if worksAlone != oldValue { order(["works_alone": worksAlone]) } } }
 
-    /// The small model does the talk. Only Antigravity's is known.
+    /// The small model does the talk, where it is known which one that is.
     public var savesUsage: Bool {
         get { saves }
         set {
@@ -65,7 +65,7 @@ import Foundation
         program: URL?, provider: String, name: String, model: String, eyeline: URL, folder: URL, memory: Memory = Memory()
     ) {
         (self.program, self.name, self.folder, self.memory) = (program, name, folder, memory)
-        canSaveUsage = provider == "antigravity"
+        canSaveUsage = ["antigravity", "claude", "codex"].contains(provider)
         arguments = ["run", provider] + (model.isEmpty ? [] : [model])
             + ["--eyeline", eyeline.path, "--folder", folder.path, "--memory", memory.folder.path]
     }
