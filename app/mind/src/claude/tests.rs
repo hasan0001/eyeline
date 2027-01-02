@@ -1730,6 +1730,11 @@ fn a_new_sentence_keeps_what_has_waited_for_its_end() {
     claude.order(Order::Release);
     claude.until(&AskedNoMore("a".into()));
     assert!(told(&claude)[1].starts_with("(Your last act with 1 step has not been done."), "{:?}", told(&claude));
+    // The program takes its question back before it has read the answer to it.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while answers(&claude).is_empty() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert_eq!(answers(&claude), ["a deny"]);
     let kept: Value = serde_json::from_slice(&fs::read(claude.folder.join("work/rest.json")).unwrap()).unwrap();
     assert_eq!(kept["args"]["actions"][0]["name"], "Send", "the connector has to know what it presses");

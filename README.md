@@ -179,8 +179,6 @@ do the names of the buttons that were pressed, such as somebody's name in a list
 dropped again. You can change the files, delete them, or choose **Forget what you have learnt** in the menu. Jobs of a single step, with
 a password field, with a place that has no name or with a script of the AI's do not become one.
 
-These skills are newer than the downloads of Eyeline 1.1. Until the next version you get them only when you build Eyeline yourself.
-
 Both ways were tried in practice apps: the saved jobs with Claude, the skills with Claude, ChatGPT and Google's Antigravity, each time
 from a new conversation. Real apps change, so watch it the first time.
 
